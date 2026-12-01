@@ -106,6 +106,7 @@ import eu.kanade.tachiyomi.data.audio.Work
 import eu.kanade.tachiyomi.data.audio.WorkEdition
 import eu.kanade.tachiyomi.data.audio.downloadKey
 import eu.kanade.tachiyomi.data.audio.isVideoSource
+import eu.kanade.tachiyomi.data.audio.trackKey
 import eu.kanade.tachiyomi.ui.audio.AudioDetailDownloadAction
 import eu.kanade.tachiyomi.ui.audio.AudioDetailState
 import eu.kanade.tachiyomi.ui.audio.AudioDownloadUiMapper
@@ -125,6 +126,8 @@ fun AudioDetailContent(
     state: AudioDetailState,
     playlistUrls: Set<String>,
     isFavorite: Boolean,
+    currentTrackKey: String? = null,
+    isCurrentTrackPlaying: Boolean = false,
     bottomBar: @Composable () -> Unit,
     navigateUp: () -> Unit,
     onClickHome: () -> Unit,
@@ -145,7 +148,7 @@ fun AudioDetailContent(
     onDownloadAction: (AudioDetailDownloadAction) -> Unit = {},
     onOpenDownloads: () -> Unit = {},
 ) {
-    var expanded by remember(state.rootNodes) { mutableStateOf(emptySet<String>()) }
+    var expanded by remember(work.id) { mutableStateOf(emptySet<String>()) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedKeys by remember { mutableStateOf(emptySet<String>()) }
     var pendingDelete by remember { mutableStateOf<PendingLocalTrackDelete?>(null) }
@@ -351,19 +354,26 @@ fun AudioDetailContent(
                         } else {
                             val index = audioIndexByUrl[row.audioUrl] ?: -1
                             val item = state.flatTracks.getOrNull(index)
-                            val trackKey = item?.downloadKey
-                            val trackSelection = if (selectionMode && trackKey != null) {
-                                if (trackKey in selectedKeys) ToggleableState.On else ToggleableState.Off
+                            val downloadKey = item?.downloadKey
+                            val itemTrackKey = item?.trackKey
+                            val isActivePlayingTrack = itemTrackKey != null && itemTrackKey == currentTrackKey
+                            val isLastListenedTrack = itemTrackKey != null &&
+                                currentTrackKey == null &&
+                                itemTrackKey == state.lastListenedTrackKey
+                            val trackSelection = if (selectionMode && downloadKey != null) {
+                                if (downloadKey in selectedKeys) ToggleableState.On else ToggleableState.Off
                             } else {
                                 null
                             }
                             AudioTrackRow(
                                 title = row.title,
                                 durationMs = row.durationMs,
+                                isCurrent = isActivePlayingTrack || isLastListenedTrack,
+                                isPlaying = isActivePlayingTrack && isCurrentTrackPlaying,
                                 depth = row.depth,
                                 selectionState = trackSelection,
-                                onToggleSelection = { trackKey?.let { toggleKeys(listOf(it)) } },
-                                onLongClick = { trackKey?.let { toggleKeys(listOf(it)) } },
+                                onToggleSelection = { downloadKey?.let { toggleKeys(listOf(it)) } },
+                                onLongClick = { downloadKey?.let { toggleKeys(listOf(it)) } },
                                 onClick = { if (index >= 0) onClickTrack(index) },
                                 actions = if (selectionMode || item == null) {
                                     null

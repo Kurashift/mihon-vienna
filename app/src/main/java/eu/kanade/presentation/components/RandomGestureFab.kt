@@ -177,11 +177,13 @@ fun RandomGestureFab(
     idleIcon: ImageVector,
     modifier: Modifier = Modifier,
     gesturesEnabled: Boolean = false,
+    enableUpGesture: Boolean = true,
     // Set once the list behind the button has run out of downward scroll and came to rest
     // there: the last row is the one row that cannot be slid out from under the button, so
     // the plate dims past FLOATING_CONTROL_PLATE_ALPHA to hand it back.
     atListEnd: Boolean = false,
     idleContentDescription: String? = null,
+    randomRightLabel: String = stringResource(MR.strings.action_open_random_manga),
     onRandomManga: () -> Unit = {},
     onRandomGoodDoujin: () -> Unit = {},
 ) {
@@ -257,7 +259,7 @@ fun RandomGestureFab(
 
     val randomMangaIcon = Icons.Outlined.Casino
     val randomGoodDoujinIcon = ImageVector.vectorResource(R.drawable.ic_dice_heart_24dp)
-    val randomMangaLabel = stringResource(MR.strings.action_open_random_manga)
+    val randomMangaLabel = randomRightLabel
     val randomGoodDoujinLabel = stringResource(MR.strings.action_open_random_good_doujin)
 
     val density = LocalDensity.current
@@ -311,7 +313,7 @@ fun RandomGestureFab(
                     // action — see the constant for why that matters in the bottom corner.
                     val upward = -delta.y
                     val sideways = abs(delta.x)
-                    val current = if (upward > sideways * UPWARD_DOMINANCE_RATIO) {
+                    val current = if (enableUpGesture && upward > sideways * UPWARD_DOMINANCE_RATIO) {
                         FabDragDirection.RandomGoodDoujin
                     } else {
                         FabDragDirection.RandomManga
@@ -374,16 +376,18 @@ fun RandomGestureFab(
     Box(modifier = modifier.then(dragModifier), contentAlignment = Alignment.Center) {
         // Direction hints: only for a resting finger, never together with the target.
         if (gesturesEnabled && hintAlpha > 0f) {
-            Icon(
-                imageVector = Icons.Outlined.KeyboardArrowUp,
-                contentDescription = randomGoodDoujinLabel,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = (-40).dp)
-                    .size(20.dp)
-                    .graphicsLayer { alpha = hintAlpha * 0.35f },
-            )
+            if (enableUpGesture) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowUp,
+                    contentDescription = randomGoodDoujinLabel,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-40).dp)
+                        .size(20.dp)
+                        .graphicsLayer { alpha = hintAlpha * 0.35f },
+                )
+            }
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                 contentDescription = randomMangaLabel,

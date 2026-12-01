@@ -266,8 +266,10 @@ class AudioTrackDownloader(
         onProgress: (AudioTrackDownloadProgress) -> Unit,
     ): Long {
         var downloaded = resumeOffset
-        var lastReportBytes = downloaded
-        var lastReportTime = clockMs()
+        var lastProgressTime = clockMs()
+        var lastSpeedTime = lastProgressTime
+        var lastSpeedBytes = downloaded
+        var displayedSpeed = 0L
         onProgress(AudioTrackDownloadProgress(downloaded, totalBytes, 0L))
 
         tmpFile.openOutputStream(append).use { output ->
@@ -279,18 +281,29 @@ class AudioTrackDownloader(
                 output.write(buffer, 0, read)
                 downloaded += read
                 val now = clockMs()
-                val bytesDelta = downloaded - lastReportBytes
-                val timeDelta = now - lastReportTime
-                if (bytesDelta >= PROGRESS_STEP_BYTES || timeDelta >= PROGRESS_INTERVAL_MS) {
-                    val speed = if (timeDelta > 0L) (bytesDelta * 1000L) / timeDelta else 0L
-                    lastReportBytes = downloaded
-                    lastReportTime = now
-                    onProgress(AudioTrackDownloadProgress(downloaded, totalBytes, speed))
+                val speedElapsed = now - lastSpeedTime
+                val shouldUpdateSpeed = speedElapsed >= SPEED_SAMPLE_INTERVAL_MS ||
+                    (displayedSpeed == 0L && speedElapsed >= PROGRESS_INTERVAL_MS)
+                if (shouldUpdateSpeed && speedElapsed > 0L) {
+                    val sampleBytes = (downloaded - lastSpeedBytes).coerceAtLeast(0L)
+                    val instantSpeed = (sampleBytes * 1000L) / speedElapsed
+                    displayedSpeed = smoothSpeed(displayedSpeed, instantSpeed)
+                    lastSpeedBytes = downloaded
+                    lastSpeedTime = now
+                }
+                if (now - lastProgressTime >= PROGRESS_INTERVAL_MS) {
+                    lastProgressTime = now
+                    onProgress(AudioTrackDownloadProgress(downloaded, totalBytes, displayedSpeed))
                 }
             }
             output.flush()
         }
         return downloaded
+    }
+
+    private fun smoothSpeed(previous: Long, instant: Long): Long {
+        if (previous <= 0L) return instant
+        return (instant * SPEED_EMA_ALPHA + previous * (1.0 - SPEED_EMA_ALPHA)).toLong().coerceAtLeast(0L)
     }
 
     private fun buildRequest(url: String, existingBytes: Long): Request {
@@ -391,8 +404,9 @@ class AudioTrackDownloader(
         private const val MAX_RETRIES = 3
         private const val DEFAULT_RETRY_BASE_DELAY_MS = 2_000L
         private const val STREAM_BUFFER_BYTES = 32 * 1024
-        private const val PROGRESS_STEP_BYTES = 256L * 1024
-        private const val PROGRESS_INTERVAL_MS = 250L
+        private const val PROGRESS_INTERVAL_MS = 400L
+        private const val SPEED_SAMPLE_INTERVAL_MS = 1_000L
+        private const val SPEED_EMA_ALPHA = 0.35
         private const val MIN_FREE_STORAGE_BYTES = 200L * 1024 * 1024
         private const val STORAGE_SAFETY_BUFFER_BYTES = 100L * 1024 * 1024
         private const val HTTP_PARTIAL_CONTENT = 206

@@ -187,6 +187,44 @@ class AudioTrackDownloaderTest {
         assertArrayEquals(payload, saved.openInputStream().use { it.readBytes() })
     }
 
+    @Test
+    fun `throttles speed updates by time instead of spamming on every chunk`() = runBlocking {
+        // 1 MiB read in 8 KiB Okio chunks (= 128 reads); at 2ms per read (= 256ms total, < 400ms),
+        // the old 256 KiB byte trigger spammed 4+ spikes whereas time-only throttling emits only
+        // the initial and completion callbacks.
+        val payload = ByteArray(1024 * 1024) { 5 }
+        val downloadsDir = File(tempDir, "downloads").apply { mkdirs() }
+        val provider = AudioDownloadProvider(
+            downloadsDirProvider = { jvmUniFile(downloadsDir) },
+            disallowNonAsciiProvider = { false },
+            json = json,
+        )
+        var fakeClock = 1_000L
+        val downloader = AudioTrackDownloader(
+            baseClient = mockClient { request -> okResponse(request, payload) },
+            provider = provider,
+            authTokenProvider = { "" },
+            subtitleFetcher = { _, _ -> "" },
+            urlRefresher = { _, _, _ -> null },
+            clockMs = {
+                fakeClock += 2L
+                fakeClock
+            },
+            retryBaseDelayMs = 1L,
+        )
+        val callbacks = mutableListOf<AudioTrackDownloadProgress>()
+        downloader.downloadTrack(
+            task = sampleTask("https://cdn.example/media/fast.flac", "flac"),
+            existingWorkDirName = null,
+            hasLocalCover = true,
+            onProgress = { callbacks += it },
+        )
+
+        assertEquals(2, callbacks.size)
+        assertEquals(0L, callbacks.first().downloadedBytes)
+        assertEquals(payload.size.toLong(), callbacks.last().downloadedBytes)
+    }
+
     private fun sampleTask(
         url: String,
         ext: String,

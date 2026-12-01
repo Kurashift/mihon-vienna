@@ -1,5 +1,6 @@
 package eu.kanade.presentation.audio.components
 
+import android.content.Context
 import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,9 +12,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -28,14 +33,20 @@ import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,7 +56,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.data.audio.download.AudioDownloadPauseReason
@@ -54,9 +68,13 @@ import eu.kanade.tachiyomi.data.audio.download.AudioDownloadTask
 import eu.kanade.tachiyomi.ui.audio.AudioActiveWorkGroup
 import eu.kanade.tachiyomi.ui.audio.AudioDownloadBadgeInfo
 import eu.kanade.tachiyomi.ui.audio.AudioDownloadBadgeState
+import eu.kanade.tachiyomi.ui.audio.AudioDownloadSort
 import eu.kanade.tachiyomi.ui.audio.AudioDownloadedWorkRow
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+
+/** Tabular numerals prevent speed and byte readouts from jittering horizontally as digits change. */
+internal fun TextStyle.withTabularNums(): TextStyle = copy(fontFeatureSettings = "tnum")
 
 /**
  * Compact download status icon shared by work headers, folder rows and track rows.
@@ -291,6 +309,10 @@ private fun CompletedStatusMenuItems(
     }
 }
 
+/**
+ * Matches [WorkGridItem] on the ASMR browse screen: a clean surfaceContainerLow rounded card with
+ * square cover artwork and no trailing row clutter.
+ */
 @Composable
 fun AudioDownloadedWorkListItem(
     row: AudioDownloadedWorkRow,
@@ -317,39 +339,52 @@ fun AudioDownloadedWorkListItem(
         )
     }
 
-    Row(
+    Card(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (selected) {
-                    Modifier.background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
-                } else {
-                    Modifier
-                },
-            )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(CARD_CORNER))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        shape = RoundedCornerShape(CARD_CORNER),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
+        ),
     ) {
-        if (selectionMode) {
-            Checkbox(
-                checked = selected,
-                onCheckedChange = null,
-                modifier = Modifier.padding(end = 10.dp),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.size(DOWNLOADED_COVER_SIZE)) {
+                AudioCover(
+                    coverUrl = row.coverUri,
+                    contentDescription = row.work.title,
+                    cornerSize = 6.dp,
+                    modifier = Modifier.matchParentSize(),
+                )
+                if (selectionMode) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = null,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(2.dp),
+                    )
+                }
+            }
+            DownloadedWorkInfoColumn(
+                row = row,
+                statsText = statsText,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp),
             )
         }
-        AudioCover(
-            coverUrl = row.coverUri,
-            contentDescription = row.work.title,
-            modifier = Modifier.size(56.dp),
-        )
-        DownloadedWorkInfoColumn(
-            row = row,
-            statsText = statsText,
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp),
-        )
     }
 }
 
@@ -361,7 +396,7 @@ private fun DownloadedWorkInfoColumn(
 ) {
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Text(
             text = row.work.title.ifBlank { "RJ${row.work.id}" },
@@ -384,7 +419,7 @@ private fun DownloadedWorkInfoColumn(
         ) {
             Text(
                 text = statsText,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.withTabularNums(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -397,7 +432,61 @@ private fun DownloadedWorkInfoColumn(
 }
 
 @Composable
-fun AudioActiveWorkGroupHeader(
+fun AudioActiveWorkCard(
+    group: AudioActiveWorkGroup,
+    expanded: Boolean,
+    pauseReason: AudioDownloadPauseReason?,
+    onToggleExpand: () -> Unit,
+    onOpenWork: () -> Unit,
+    onPauseOrResumeWork: () -> Unit,
+    onMoveToTop: () -> Unit,
+    onRetryWork: () -> Unit,
+    onCancelWork: () -> Unit,
+    onPauseOrResumeTask: (AudioDownloadTask) -> Unit,
+    onCancelTask: (AudioDownloadTask) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(CARD_CORNER),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            AudioActiveWorkGroupHeader(
+                group = group,
+                expanded = expanded,
+                pauseReason = pauseReason,
+                onToggleExpand = onToggleExpand,
+                onOpenWork = onOpenWork,
+                onPauseOrResume = onPauseOrResumeWork,
+                onMoveToTop = onMoveToTop,
+                onRetryWork = onRetryWork,
+                onCancelWork = onCancelWork,
+            )
+            if (expanded) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                group.tasks.forEach { task ->
+                    AudioActiveTaskRow(
+                        task = task,
+                        pauseReason = pauseReason,
+                        onPauseOrResume = { onPauseOrResumeTask(task) },
+                        onCancel = { onCancelTask(task) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioActiveWorkGroupHeader(
     group: AudioActiveWorkGroup,
     expanded: Boolean,
     pauseReason: AudioDownloadPauseReason?,
@@ -407,17 +496,16 @@ fun AudioActiveWorkGroupHeader(
     onMoveToTop: () -> Unit,
     onRetryWork: () -> Unit,
     onCancelWork: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val coverUrl = group.work.mainCoverUrl ?: group.work.thumbnailCoverUrl ?: group.work.samCoverUrl
     val summaryLine = buildGroupSummaryText(context, group, pauseReason)
 
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onToggleExpand)
-            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 8.dp),
+            .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -435,7 +523,7 @@ fun AudioActiveWorkGroupHeader(
                 coverUrl = coverUrl,
                 contentDescription = group.work.title,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clickable(onClick = onOpenWork),
             )
             Column(
@@ -451,7 +539,7 @@ fun AudioActiveWorkGroupHeader(
                 )
                 Text(
                     text = summaryLine,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.withTabularNums(),
                     color = if (group.hasFailed && !group.hasDownloading) {
                         MaterialTheme.colorScheme.error
                     } else {
@@ -469,12 +557,12 @@ fun AudioActiveWorkGroupHeader(
                 onCancelWork = onCancelWork,
             )
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
             progress = { group.progress },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 26.dp, end = 12.dp)
+                .padding(start = 26.dp, end = 10.dp)
                 .height(3.dp)
                 .clip(RoundedCornerShape(2.dp)),
         )
@@ -539,20 +627,19 @@ private fun ActiveWorkGroupActions(
 }
 
 @Composable
-fun AudioActiveTaskRow(
+private fun AudioActiveTaskRow(
     task: AudioDownloadTask,
     pauseReason: AudioDownloadPauseReason?,
     onPauseOrResume: () -> Unit,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val subtitle = buildTaskStatusText(context, task, pauseReason)
 
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 38.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 36.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -576,7 +663,7 @@ fun AudioActiveTaskRow(
                 }
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.withTabularNums(),
                     color = if (task.status == AudioDownloadStatus.FAILED) {
                         MaterialTheme.colorScheme.error
                     } else {
@@ -614,10 +701,77 @@ fun AudioActiveTaskRow(
                 progress = { task.progressFraction },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 12.dp, top = 4.dp)
+                    .padding(end = 10.dp, top = 4.dp)
                     .height(2.dp)
                     .clip(RoundedCornerShape(1.dp)),
             )
+        }
+    }
+}
+
+/**
+ * Mirrors [AudioSortSheet] on the ASMR browse screen: a ModalBottomSheet with full-width
+ * CircleShape radio pills.
+ */
+@Composable
+fun AudioDownloadSortSheet(
+    current: AudioDownloadSort,
+    onDismiss: () -> Unit,
+    onSelect: (AudioDownloadSort) -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+        ) {
+            Text(
+                text = stringResource(MR.strings.audio_sort),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 12.dp),
+            )
+            Column(modifier = Modifier.selectableGroup()) {
+                AudioDownloadSort.entries.forEach { option ->
+                    val selected = option == current
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = SORT_OPTION_HEIGHT)
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                            )
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(option) },
+                            )
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selected,
+                            onClick = null,
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = MaterialTheme.colorScheme.primary,
+                                unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                        Text(
+                            text = stringResource(option.label),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.padding(start = 12.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
         }
     }
 }
@@ -631,18 +785,18 @@ private fun FormatBadgeChip(text: String) {
         maxLines = 1,
         modifier = Modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 5.dp, vertical = 1.dp),
     )
 }
 
 @Composable
 private fun buildGroupSummaryText(
-    context: android.content.Context,
+    context: Context,
     group: AudioActiveWorkGroup,
     pauseReason: AudioDownloadPauseReason?,
 ): String {
-    val parts = mutableListOf("${group.tasks.size}")
+    val parts = mutableListOf(stringResource(MR.strings.audio_downloads_active_count, group.tasks.size))
     if (group.totalBytes > 0L) {
         val done = Formatter.formatShortFileSize(context, group.downloadedBytes)
         val total = Formatter.formatShortFileSize(context, group.totalBytes)
@@ -661,7 +815,7 @@ private fun buildGroupSummaryText(
 
 @Composable
 private fun buildTaskStatusText(
-    context: android.content.Context,
+    context: Context,
     task: AudioDownloadTask,
     pauseReason: AudioDownloadPauseReason?,
 ): String {
@@ -688,9 +842,13 @@ private fun buildTaskStatusText(
 }
 
 @Composable
-private fun pauseReasonLabel(reason: AudioDownloadPauseReason?): String = when (reason) {
+internal fun pauseReasonLabel(reason: AudioDownloadPauseReason?): String = when (reason) {
     AudioDownloadPauseReason.WIFI_REQUIRED -> stringResource(MR.strings.audio_downloads_status_wifi_required)
     AudioDownloadPauseReason.NO_NETWORK -> stringResource(MR.strings.audio_downloads_status_no_network)
     AudioDownloadPauseReason.STORAGE_LOW -> stringResource(MR.strings.audio_downloads_status_storage_low)
     AudioDownloadPauseReason.USER, null -> stringResource(MR.strings.audio_downloads_status_paused)
 }
+
+private val CARD_CORNER = 8.dp
+private val DOWNLOADED_COVER_SIZE = 72.dp
+private val SORT_OPTION_HEIGHT = 48.dp

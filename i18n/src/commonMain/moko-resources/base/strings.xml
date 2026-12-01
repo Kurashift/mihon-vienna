@@ -1619,4 +1619,6 @@
     <string name="pref_audio_downloads_usage">ASMR downloads</string>
     <string name="pref_clear_audio_cache">Clear ASMR temporary cache</string>
     <string name="audio_cache_cleared">Cleared ASMR temporary cache (%1$s freed)</string>
+    <string name="audio_downloads_active_count">%1$d remaining</string>
+    <string name="audio_downloads_random_play">Play random downloaded work</string>
 </resources>

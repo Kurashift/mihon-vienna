@@ -77,10 +77,14 @@ data class AudioDownloadScreenState(
     val downloadedWorks: List<AudioDownloadedWorkRow> = emptyList(),
     val totalWorkCount: Int = 0,
     val totalSizeBytes: Long = 0L,
+    val lastListenedWorkId: Long? = null,
     val activeGroups: List<AudioActiveWorkGroup> = emptyList(),
     val activeTaskCount: Int = 0,
     val failedTaskCount: Int = 0,
     val hasRunningOrQueued: Boolean = false,
+    val totalActiveDownloadedBytes: Long = 0L,
+    val totalActiveTotalBytes: Long = 0L,
+    val totalActiveSpeedBytesPerSec: Long = 0L,
     val pauseReason: AudioDownloadPauseReason? = null,
     val isVerifying: Boolean = false,
 )
@@ -124,10 +128,24 @@ internal object AudioDownloadUiMapper {
         }
     }
 
-    fun groupActiveTasks(tasks: List<AudioDownloadTask>): List<AudioActiveWorkGroup> {
+    fun groupActiveTasks(
+        tasks: List<AudioDownloadTask>,
+        query: String = "",
+    ): List<AudioActiveWorkGroup> {
         if (tasks.isEmpty()) return emptyList()
+        val needle = query.trim().lowercase()
+        val filtered = if (needle.isEmpty()) {
+            tasks
+        } else {
+            tasks.filter { task ->
+                "rj${task.work.id}".contains(needle) ||
+                    task.work.title.lowercase().contains(needle) ||
+                    task.work.name.lowercase().contains(needle) ||
+                    task.trackTitle.lowercase().contains(needle)
+            }
+        }
         val byWork = linkedMapOf<Long, MutableList<AudioDownloadTask>>()
-        for (task in tasks) {
+        for (task in filtered) {
             byWork.getOrPut(task.work.id) { mutableListOf() }.add(task)
         }
         return byWork.values.map { workTasks ->
