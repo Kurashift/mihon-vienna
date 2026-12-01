@@ -11,6 +11,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -18,11 +19,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.screen.data.StorageInfo
 import eu.kanade.presentation.more.settings.widget.BasePreferenceWidget
 import eu.kanade.presentation.more.settings.widget.PrefsHorizontalPadding
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadIndex
+import eu.kanade.tachiyomi.data.audio.download.AudioTempCacheManager
 import eu.kanade.tachiyomi.data.cache.ChapterCache
+import eu.kanade.tachiyomi.ui.audio.AudioDownloadScreen
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.launch
 import logcat.LogPriority
@@ -53,6 +59,7 @@ object SettingsStorageScreen : SearchableSettings {
         val storagePreferences = Injekt.get<StoragePreferences>()
         return getStorageLocationItems(storagePreferences) + listOf(
             getDataGroup(),
+            audioStorageGroup(),
             coverMaintenanceGroup(),
         )
     }
@@ -222,6 +229,65 @@ object SettingsStorageScreen : SearchableSettings {
                 Preference.PreferenceItem.SwitchPreference(
                     preference = libraryPreferences.autoClearChapterCache,
                     title = stringResource(MR.strings.pref_auto_clear_chapter_cache),
+                ),
+            ),
+        )
+    }
+
+    @Composable
+    private fun audioStorageGroup(): Preference.PreferenceGroup {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val navigator = LocalNavigator.currentOrThrow
+        val downloadIndex = remember { Injekt.get<AudioDownloadIndex>() }
+        val tempCacheManager = remember { Injekt.get<AudioTempCacheManager>() }
+        val downloadedWorks by downloadIndex.works.collectAsState()
+        var tempCacheBytes by remember { mutableLongStateOf(0L) }
+        var cacheRefreshTick by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(cacheRefreshTick) {
+            tempCacheBytes = withIOContext { tempCacheManager.totalCacheBytes() }
+        }
+
+        val downloadedCount = downloadedWorks.size
+        val downloadedBytes = remember(downloadedWorks) {
+            downloadedWorks.values.sumOf { it.totalSizeBytes }
+        }
+        val downloadedSummary = stringResource(
+            MR.strings.audio_downloads_summary,
+            downloadedCount,
+            Formatter.formatShortFileSize(context, downloadedBytes),
+        )
+        val tempCacheReadable = remember(tempCacheBytes) {
+            Formatter.formatShortFileSize(context, tempCacheBytes)
+        }
+
+        return Preference.PreferenceGroup(
+            title = stringResource(MR.strings.pref_category_audio_storage),
+            preferenceItems = listOf(
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(MR.strings.pref_audio_downloads_usage),
+                    subtitle = downloadedSummary,
+                    onClick = { navigator.push(AudioDownloadScreen()) },
+                ),
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(MR.strings.pref_clear_audio_cache),
+                    subtitle = stringResource(MR.strings.used_cache, tempCacheReadable),
+                    onClick = {
+                        scope.launchNonCancellable {
+                            try {
+                                val freedBytes = withIOContext { tempCacheManager.clear() }
+                                withUIContext {
+                                    val freedLabel = Formatter.formatShortFileSize(context, freedBytes)
+                                    context.toast(context.stringResource(MR.strings.audio_cache_cleared, freedLabel))
+                                    cacheRefreshTick++
+                                }
+                            } catch (e: Throwable) {
+                                logcat(LogPriority.ERROR, e)
+                                withUIContext { context.toast(MR.strings.cache_delete_error) }
+                            }
+                        }
+                    },
                 ),
             ),
         )

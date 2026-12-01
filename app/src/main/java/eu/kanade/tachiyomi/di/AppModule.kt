@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.di
 
 import android.app.Application
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import app.cash.sqldelight.db.SqlDriver
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteConfiguration
@@ -28,6 +30,7 @@ import eu.kanade.tachiyomi.data.audio.download.AudioDownloadProvider
 import eu.kanade.tachiyomi.data.audio.download.AudioDownloadQueueStore
 import eu.kanade.tachiyomi.data.audio.download.AudioDownloadService
 import eu.kanade.tachiyomi.data.audio.download.AudioOfflineMediaResolver
+import eu.kanade.tachiyomi.data.audio.download.AudioTempCacheManager
 import eu.kanade.tachiyomi.data.audio.download.AudioTrackDownloader
 import eu.kanade.tachiyomi.data.cache.ChapterCache
 import eu.kanade.tachiyomi.data.cache.CoverCache
@@ -193,6 +196,7 @@ class AppModule(
         addSingletonFactory { AudioPlaylistStore(get(), get()) }
         addSingletonFactory { AudioPlayerController(get(), get(), get(), get(), get(), get()) }
         addSingletonFactory { AudioOfflineMediaResolver(get()) }
+        registerAudioTempCache()
         addSingletonFactory {
             val storageManager = get<StorageManager>()
             val libraryPreferences = get<LibraryPreferences>()
@@ -280,5 +284,23 @@ class AppModule(
         }
         addSingletonFactory { StorageManager(app, get()) }
         addSingletonFactory { LocalRandomScope(get(), get()) }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun InjektRegistrar.registerAudioTempCache() {
+        addSingletonFactory {
+            AudioTempCacheManager(
+                cacheDir = app.cacheDir,
+                mediaCacheClearer = {
+                    val mediaCache = get<AudioPlayerController>().mediaCache
+                    mediaCache.keys.toList().forEach { key ->
+                        mediaCache.removeResource(key)
+                    }
+                },
+                networkCacheEvictor = {
+                    get<OkHttpClient>().cache?.evictAll()
+                },
+            )
+        }
     }
 }

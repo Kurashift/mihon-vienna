@@ -201,7 +201,7 @@ class AudioPlayerController(
     }
     private var becomingNoisyRegistered = false
 
-    private val cache = SimpleCache(
+    internal val mediaCache = SimpleCache(
         File(context.cacheDir, AUDIO_CACHE_DIRECTORY),
         LeastRecentlyUsedCacheEvictor(AUDIO_CACHE_MAX_BYTES),
         StandaloneDatabaseProvider(context),
@@ -241,7 +241,7 @@ class AudioPlayerController(
     private val upstreamFactory = OkHttpDataSource.Factory(playbackClient)
         .setUserAgent(USER_AGENT)
     private val cacheDataSourceFactory = CacheDataSource.Factory()
-        .setCache(cache)
+        .setCache(mediaCache)
         .setUpstreamDataSourceFactory(upstreamFactory)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     private val audioSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
