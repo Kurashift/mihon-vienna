@@ -88,6 +88,7 @@ class AudioBrowseScreen(
         val audioController = remember { Injekt.get<AudioPlayerController>() }
         val downloadManager = remember { Injekt.get<AudioDownloadManager>() }
         val activeDownloadCount by downloadManager.activeCount.collectAsState()
+        val downloadedWorks by downloadManager.downloadedWorks.collectAsState()
         val state by viewModel.state.collectAsState()
         val sort by viewModel.sort.collectAsState()
         val workListSort by viewModel.workListSort.collectAsState()
@@ -118,6 +119,7 @@ class AudioBrowseScreen(
             backend = backend,
             audioQuality = audioController.state.audioQuality,
             activeDownloadCount = activeDownloadCount,
+            downloadedWorkCount = downloadedWorks.size,
             showTabs = categoryTitle == null,
             bottomBar = { AudioMiniPlayerNavigationBar() },
             onClickWork = { work -> navigator.push(AudioDetailScreen(work)) },

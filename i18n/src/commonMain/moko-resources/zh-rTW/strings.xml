@@ -1465,4 +1465,7 @@
     <string name="audio_cache_cleared">已清理 ASMR 暫存快取（釋放 %1$s）</string>
     <string name="audio_downloads_active_count">剩餘 %1$d 首</string>
     <string name="audio_downloads_random_play">隨機播放已下載作品</string>
+    <string name="audio_local_open_online">查看線上詳情</string>
+    <string name="audio_local_delete_work">刪除本地作品</string>
+    <string name="audio_browse_open_downloads">查看已下載</string>
 </resources>

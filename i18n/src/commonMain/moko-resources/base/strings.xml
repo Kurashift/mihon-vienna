@@ -1621,4 +1621,7 @@
     <string name="audio_cache_cleared">Cleared ASMR temporary cache (%1$s freed)</string>
     <string name="audio_downloads_active_count">%1$d remaining</string>
     <string name="audio_downloads_random_play">Play random downloaded work</string>
+    <string name="audio_local_open_online">Online details</string>
+    <string name="audio_local_delete_work">Delete local work</string>
+    <string name="audio_browse_open_downloads">View downloads</string>
 </resources>

@@ -319,6 +319,7 @@ fun AudioDownloadedWorkListItem(
     selectionMode: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
+    onClickCover: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -360,7 +361,21 @@ fun AudioDownloadedWorkListItem(
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.size(DOWNLOADED_COVER_SIZE)) {
+            Box(
+                modifier = Modifier
+                    .size(DOWNLOADED_COVER_SIZE)
+                    .clip(RoundedCornerShape(6.dp))
+                    .then(
+                        if (selectionMode) {
+                            Modifier
+                        } else {
+                            Modifier.clickable(
+                                onClickLabel = stringResource(MR.strings.audio_local_open_online),
+                                onClick = onClickCover,
+                            )
+                        },
+                    ),
+            ) {
                 AudioCover(
                     coverUrl = row.coverUri,
                     contentDescription = row.work.title,
@@ -777,7 +792,7 @@ fun AudioDownloadSortSheet(
 }
 
 @Composable
-private fun FormatBadgeChip(text: String) {
+internal fun FormatBadgeChip(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall,
