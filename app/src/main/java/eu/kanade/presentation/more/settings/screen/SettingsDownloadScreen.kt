@@ -9,9 +9,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.util.fastMap
+import eu.kanade.domain.base.BasePreferences
 import eu.kanade.presentation.category.visualName
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.widget.TriStateListDialog
+import eu.kanade.tachiyomi.data.audio.AudioQualityMode
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.download.service.DownloadPreferences
@@ -34,6 +36,7 @@ object SettingsDownloadScreen : SearchableSettings {
         val allCategories by getCategories.subscribe().collectAsState(initial = emptyList())
 
         val downloadPreferences = remember { Injekt.get<DownloadPreferences>() }
+        val basePreferences = remember { Injekt.get<BasePreferences>() }
         val parallelSourceLimit by downloadPreferences.parallelSourceLimit.collectAsState()
         val parallelPageLimit by downloadPreferences.parallelPageLimit.collectAsState()
         return listOf(
@@ -72,6 +75,7 @@ object SettingsDownloadScreen : SearchableSettings {
                 allCategories = allCategories,
             ),
             getDownloadAheadGroup(downloadPreferences = downloadPreferences),
+            getAudioDownloadGroup(basePreferences = basePreferences),
         )
     }
 
@@ -202,6 +206,38 @@ object SettingsDownloadScreen : SearchableSettings {
                     title = stringResource(MR.strings.auto_download_while_reading),
                 ),
                 Preference.PreferenceItem.InfoPreference(stringResource(MR.strings.download_ahead_info)),
+            ),
+        )
+    }
+
+    @Composable
+    private fun getAudioDownloadGroup(
+        basePreferences: BasePreferences,
+    ): Preference.PreferenceGroup {
+        val audioDownloadConcurrency by basePreferences.audioDownloadConcurrency.collectAsState()
+        return Preference.PreferenceGroup(
+            title = stringResource(MR.strings.pref_category_audio_downloads),
+            preferenceItems = listOf(
+                Preference.PreferenceItem.ListPreference(
+                    preference = basePreferences.audioDownloadQuality,
+                    entries = mapOf(
+                        AudioQualityMode.QUALITY_FIRST.preferenceValue to
+                            stringResource(MR.strings.audio_download_quality_high),
+                        AudioQualityMode.FLUENT_FIRST.preferenceValue to
+                            stringResource(MR.strings.audio_download_quality_fluent),
+                    ),
+                    title = stringResource(MR.strings.pref_audio_download_quality),
+                ),
+                Preference.PreferenceItem.SliderPreference(
+                    value = audioDownloadConcurrency.coerceIn(1, 3),
+                    valueRange = 1..3,
+                    title = stringResource(MR.strings.pref_audio_download_concurrency),
+                    onValueChanged = { basePreferences.audioDownloadConcurrency.set(it.coerceIn(1, 3)) },
+                ),
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = basePreferences.audioDownloadOnlyOverWifi,
+                    title = stringResource(MR.strings.pref_audio_download_only_wifi),
+                ),
             ),
         )
     }

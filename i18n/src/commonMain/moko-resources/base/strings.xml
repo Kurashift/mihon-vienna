@@ -1552,4 +1552,18 @@
     <string name="stats_online_downloads">Online downloads</string>
     <string name="stats_logged_in_trackers">Signed-in services</string>
     <string name="backup_history_and_statistics">Reading history and statistics</string>
+    <string name="pref_category_audio_downloads">ASMR downloads</string>
+    <string name="pref_audio_download_quality">Download quality</string>
+    <string name="audio_download_quality_high">High quality first</string>
+    <string name="audio_download_quality_fluent">Fluent first</string>
+    <string name="pref_audio_download_concurrency">Concurrent tracks</string>
+    <string name="pref_audio_download_only_wifi">Only on Wi-Fi</string>
+    <string name="audio_download_notifier_title">ASMR downloads</string>
+    <string name="audio_download_notifier_downloading">Downloading %1$s</string>
+    <string name="audio_download_notifier_downloading_hidden">Downloading %1$d tracks</string>
+    <string name="audio_download_notifier_paused">Paused · %1$d remaining</string>
+    <string name="audio_download_notifier_wifi_required">Waiting for Wi-Fi</string>
+    <string name="audio_download_notifier_no_network">No network connection</string>
+    <string name="audio_download_notifier_failed">ASMR download failed</string>
+    <string name="audio_download_notifier_storage_low">Low storage space</string>
 </resources>

@@ -21,6 +21,7 @@ object Constants {
     const val RETURN_FROM_READER = "eu.kanade.tachiyomi.RETURN_FROM_READER"
     const val SHOW_AUDIO_PLAYER = "eu.kanade.tachiyomi.SHOW_AUDIO_PLAYER"
     const val SHOW_AUDIO_DETAIL = "eu.kanade.tachiyomi.SHOW_AUDIO_DETAIL"
+    const val SHOW_AUDIO_DOWNLOADS = "eu.kanade.tachiyomi.SHOW_AUDIO_DOWNLOADS"
     const val SHORTCUT_UPDATES = "eu.kanade.tachiyomi.SHOW_RECENTLY_UPDATED"
     const val SHORTCUT_HISTORY = "eu.kanade.tachiyomi.SHOW_RECENTLY_READ"
     const val SHORTCUT_SOURCES = "eu.kanade.tachiyomi.SHOW_CATALOGUES"
