@@ -109,6 +109,8 @@ import eu.kanade.tachiyomi.data.updater.AppUpdateProgress
 import eu.kanade.tachiyomi.data.updater.AppUpdateState
 import eu.kanade.tachiyomi.extension.api.ExtensionApi
 import eu.kanade.tachiyomi.ui.audio.AudioDetailScreen
+import eu.kanade.tachiyomi.ui.audio.AudioDownloadScreen
+import eu.kanade.tachiyomi.ui.audio.AudioDownloadTab
 import eu.kanade.tachiyomi.ui.audio.AudioPlayerScreen
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
@@ -814,6 +816,12 @@ class MainActivity : BaseActivity() {
                         finishActivityOnBack = intent.getBooleanExtra(Constants.AUDIO_RETURN_TO_READER_EXTRA, false),
                     ),
                 )
+                null
+            }
+            Constants.SHOW_AUDIO_DOWNLOADS -> {
+                if (navigator.lastItem !is AudioDownloadScreen) {
+                    navigator.push(AudioDownloadScreen(initialTab = AudioDownloadTab.ACTIVE))
+                }
                 null
             }
             Constants.SHORTCUT_UPDATES -> HomeScreen.Tab.Updates

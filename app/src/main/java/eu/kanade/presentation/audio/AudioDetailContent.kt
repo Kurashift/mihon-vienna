@@ -1,6 +1,7 @@
 package eu.kanade.presentation.audio
 
 import android.text.TextUtils
+import android.text.format.Formatter
 import android.util.TypedValue
 import android.view.textclassifier.TextClassifier
 import android.widget.TextView
@@ -36,20 +37,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAddCheck
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FlipToBack
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,14 +80,20 @@ import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
+import eu.kanade.presentation.audio.components.AudioBottomAction
+import eu.kanade.presentation.audio.components.AudioBottomActionMenu
+import eu.kanade.presentation.audio.components.AudioDownloadStatusButton
 import eu.kanade.presentation.audio.components.AudioFolderRow
 import eu.kanade.presentation.audio.components.AudioTrackRow
 import eu.kanade.presentation.components.AppBar
+import eu.kanade.presentation.components.AppBarActions
+import eu.kanade.presentation.components.AppBarTitle
 import eu.kanade.presentation.components.TitleSelectionAction
 import eu.kanade.presentation.components.TitleSelectionCallback
 import eu.kanade.presentation.components.TitleSelectionController
@@ -88,7 +104,11 @@ import eu.kanade.tachiyomi.data.audio.TagRef
 import eu.kanade.tachiyomi.data.audio.TrackNode
 import eu.kanade.tachiyomi.data.audio.Work
 import eu.kanade.tachiyomi.data.audio.WorkEdition
+import eu.kanade.tachiyomi.data.audio.downloadKey
+import eu.kanade.tachiyomi.data.audio.isVideoSource
+import eu.kanade.tachiyomi.ui.audio.AudioDetailDownloadAction
 import eu.kanade.tachiyomi.ui.audio.AudioDetailState
+import eu.kanade.tachiyomi.ui.audio.AudioDownloadUiMapper
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
@@ -121,19 +141,50 @@ fun AudioDetailContent(
     onClickNeighbor: (Work) -> Unit,
     onClickEdition: (WorkEdition) -> Unit,
     onToggleNeighbors: () -> Unit,
+    onEnqueueSelected: (List<AudioPlayItem>) -> Unit = {},
+    onDownloadAction: (AudioDetailDownloadAction) -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
 ) {
     var expanded by remember(state.rootNodes) { mutableStateOf(emptySet<String>()) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf(emptySet<String>()) }
+    var pendingDelete by remember { mutableStateOf<PendingLocalTrackDelete?>(null) }
+
     val audioIndexByUrl = remember(state.flatTracks) {
         state.flatTracks.mapIndexed { index, item -> item.mediaStreamUrl to index }.toMap()
+    }
+    val allTrackKeys = remember(state.flatTracks) {
+        state.flatTracks.mapTo(mutableSetOf()) { it.downloadKey }
     }
     val visibleRows = remember(state.rootNodes, expanded) {
         buildVisibleRows(state.rootNodes, expanded)
     }
 
+    fun exitSelection() {
+        selectionMode = false
+        selectedKeys = emptySet()
+    }
+
+    fun toggleKeys(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        selectionMode = true
+        val keySet = keys.toSet()
+        selectedKeys = if (keySet.all { it in selectedKeys }) selectedKeys - keySet else selectedKeys + keySet
+    }
+
+    LaunchedEffect(allTrackKeys) {
+        if (allTrackKeys.isEmpty()) {
+            exitSelection()
+        } else if (selectedKeys.isNotEmpty() && selectedKeys.none { it in allTrackKeys }) {
+            selectedKeys = emptySet()
+        }
+    }
+
     // 标题选区由原生 TextView 的 ActionMode 管理，与漫画详情页一致：返回键走 BackHandler，
     // 点标题外走 Scaffold 上的 pointerInput（只在选区激活时运行，点标题内让位、点标题外 clear）。
     val titleSelection = remember { TitleSelectionController() }
-    BackHandler(enabled = titleSelection.isActive) { titleSelection.clear() }
+    BackHandler(enabled = selectionMode) { exitSelection() }
+    BackHandler(enabled = titleSelection.isActive && !selectionMode) { titleSelection.clear() }
 
     Scaffold(
         modifier = Modifier.pointerInput(titleSelection.isActive) {
@@ -145,70 +196,74 @@ fun AudioDetailContent(
             }
         },
         topBar = { scrollBehavior ->
-            AppBar(
-                // No title: the header below already carries the work title, and a static
-                // section name here repeated what the back stack makes obvious.
-                title = null,
-                navigateUp = navigateUp,
-                navigationActions = {
-                    // Landing on the details from the reader or a notification leaves no ASMR
-                    // home underneath, so offer an explicit way into it. Sits next to the up
-                    // button because it is a navigation target, not a command on this work.
-                    IconButton(onClick = onClickHome) {
-                        Icon(
-                            Icons.Outlined.Home,
-                            contentDescription = stringResource(MR.strings.audio_title),
-                        )
-                    }
-                },
+            AudioDetailTopBar(
+                state = state,
+                playlistUrls = playlistUrls,
+                isFavorite = isFavorite,
+                selectionMode = selectionMode,
+                selectedCount = selectedKeys.size,
                 scrollBehavior = scrollBehavior,
-                actions = {
-                    if (state.flatTracks.isNotEmpty()) {
-                        val queuedCount = state.flatTracks.count { it.mediaStreamUrl in playlistUrls }
-                        val allQueued = queuedCount == state.flatTracks.size
-                        IconButton(onClick = onToggleWorkPlaylist) {
-                            Icon(
-                                imageVector = if (allQueued) {
-                                    Icons.AutoMirrored.Outlined.PlaylistAddCheck
-                                } else {
-                                    Icons.AutoMirrored.Outlined.PlaylistAdd
-                                },
-                                contentDescription = stringResource(
-                                    if (allQueued) {
-                                        MR.strings.audio_playlist_remove_work
-                                    } else {
-                                        MR.strings.audio_add_work_to_playlist
-                                    },
-                                ),
-                                tint = if (queuedCount > 0) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-                        IconButton(onClick = onToggleFavorite) {
-                            Icon(
-                                imageVector = if (isFavorite) {
-                                    Icons.Outlined.Favorite
-                                } else {
-                                    Icons.Outlined.FavoriteBorder
-                                },
-                                contentDescription = stringResource(
-                                    if (isFavorite) MR.strings.audio_favorite_remove else MR.strings.audio_favorite_add,
-                                ),
-                                tint = if (isFavorite) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
+                navigateUp = navigateUp,
+                onClickHome = onClickHome,
+                onCancelSelection = ::exitSelection,
+                onSelectAll = { selectedKeys = allTrackKeys.toSet() },
+                onInvertSelection = { selectedKeys = allTrackKeys - selectedKeys },
+                onToggleWorkPlaylist = onToggleWorkPlaylist,
+                onToggleFavorite = onToggleFavorite,
+                onDownloadAction = onDownloadAction,
+                onOpenDownloads = onOpenDownloads,
+                onRequestDeleteWork = {
+                    val count = state.downloadedKeys.size
+                    val bytes = state.downloadedTrackSizes.values.sum()
+                    pendingDelete = PendingLocalTrackDelete(count, bytes) {
+                        onDownloadAction(AudioDetailDownloadAction.DeleteWork)
                     }
                 },
             )
         },
-        bottomBar = bottomBar,
+        bottomBar = {
+            if (selectionMode) {
+                val selectedItems = state.flatTracks.filter { it.downloadKey in selectedKeys }
+                val deletableKeys = selectedKeys.filterTo(hashSetOf()) { it in state.downloadedKeys }
+                AudioBottomActionMenu(
+                    visible = true,
+                    actions = listOf(
+                        AudioBottomAction(
+                            title = stringResource(MR.strings.audio_download_selected),
+                            icon = Icons.Outlined.Download,
+                            enabled = selectedItems.isNotEmpty(),
+                            onClick = {
+                                onDownloadAction(AudioDetailDownloadAction.DownloadSelected(selectedItems))
+                                exitSelection()
+                            },
+                        ),
+                        AudioBottomAction(
+                            title = stringResource(MR.strings.audio_add_to_playlist),
+                            icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                            enabled = selectedItems.isNotEmpty(),
+                            onClick = {
+                                onEnqueueSelected(selectedItems)
+                                exitSelection()
+                            },
+                        ),
+                        AudioBottomAction(
+                            title = stringResource(MR.strings.audio_download_delete_local),
+                            icon = Icons.Outlined.Delete,
+                            enabled = deletableKeys.isNotEmpty(),
+                            onClick = {
+                                val bytes = deletableKeys.sumOf { state.downloadedTrackSizes[it] ?: 0L }
+                                pendingDelete = PendingLocalTrackDelete(deletableKeys.size, bytes) {
+                                    onDownloadAction(AudioDetailDownloadAction.DeleteSelected(deletableKeys))
+                                    exitSelection()
+                                }
+                            },
+                        ),
+                    ),
+                )
+            } else {
+                bottomBar()
+            }
+        },
     ) { contentPadding ->
         when {
             state.loading -> LoadingScreen(Modifier.padding(contentPadding))
@@ -244,41 +299,90 @@ fun AudioDetailContent(
                             onClickTag = onClickTag,
                             onClickEdition = onClickEdition,
                         )
+                        if (state.isOfflineFallback) {
+                            OfflineFallbackBanner()
+                        }
                         HorizontalDivider()
                     }
                     items(visibleRows, key = { it.key }) { row ->
                         if (row.isFolder) {
-                            val folderTracks = state.flatTracks.filter { it.folderPath == row.key }
+                            val folderTracks = state.flatTracks.filter { it.isInFolder(row.key) }
+                            val folderKeys = folderTracks.map { it.downloadKey }
+                            val folderBulkKeys = bulkDownloadKeysFor(folderTracks)
+                            val folderState = if (selectionMode) {
+                                selectionStateFor(folderKeys, selectedKeys)
+                            } else {
+                                null
+                            }
                             val allQueued = folderTracks.isNotEmpty() &&
                                 folderTracks.all { it.mediaStreamUrl in playlistUrls }
                             AudioFolderRow(
                                 title = row.title,
                                 expanded = row.key in expanded,
                                 depth = row.depth,
+                                selectionState = folderState,
+                                onToggleSelection = { toggleKeys(folderKeys) },
+                                onLongClick = { toggleKeys(folderKeys) },
                                 onClick = {
                                     expanded = if (row.key in expanded) expanded - row.key else expanded + row.key
                                 },
-                                actions = {
-                                    PlaylistToggleIcon(
-                                        added = allQueued,
-                                        onClick = { onToggleFolderPlaylist(row.key) },
-                                    )
+                                actions = if (selectionMode) {
+                                    null
+                                } else {
+                                    {
+                                        FolderRowActions(
+                                            folderPath = row.key,
+                                            folderKeys = folderKeys,
+                                            folderBulkKeys = folderBulkKeys,
+                                            allQueued = allQueued,
+                                            state = state,
+                                            onToggleFolderPlaylist = onToggleFolderPlaylist,
+                                            onDownloadAction = onDownloadAction,
+                                            onOpenDownloads = onOpenDownloads,
+                                            onRequestDelete = { deletable, bytes ->
+                                                pendingDelete = PendingLocalTrackDelete(deletable.size, bytes) {
+                                                    onDownloadAction(AudioDetailDownloadAction.DeleteFolder(row.key))
+                                                }
+                                            },
+                                        )
+                                    }
                                 },
                             )
                         } else {
                             val index = audioIndexByUrl[row.audioUrl] ?: -1
+                            val item = state.flatTracks.getOrNull(index)
+                            val trackKey = item?.downloadKey
+                            val trackSelection = if (selectionMode && trackKey != null) {
+                                if (trackKey in selectedKeys) ToggleableState.On else ToggleableState.Off
+                            } else {
+                                null
+                            }
                             AudioTrackRow(
                                 title = row.title,
                                 durationMs = row.durationMs,
                                 depth = row.depth,
+                                selectionState = trackSelection,
+                                onToggleSelection = { trackKey?.let { toggleKeys(listOf(it)) } },
+                                onLongClick = { trackKey?.let { toggleKeys(listOf(it)) } },
                                 onClick = { if (index >= 0) onClickTrack(index) },
-                                actions = {
-                                    PlaylistToggleIcon(
-                                        added = row.audioUrl in playlistUrls,
-                                        onClick = {
-                                            state.flatTracks.getOrNull(index)?.let(onTogglePlaylist)
-                                        },
-                                    )
+                                actions = if (selectionMode || item == null) {
+                                    null
+                                } else {
+                                    {
+                                        TrackRowActions(
+                                            item = item,
+                                            addedToPlaylist = row.audioUrl in playlistUrls,
+                                            state = state,
+                                            onTogglePlaylist = onTogglePlaylist,
+                                            onDownloadAction = onDownloadAction,
+                                            onOpenDownloads = onOpenDownloads,
+                                            onRequestDelete = { key, bytes ->
+                                                pendingDelete = PendingLocalTrackDelete(1, bytes) {
+                                                    onDownloadAction(AudioDetailDownloadAction.DeleteTrack(key))
+                                                }
+                                            },
+                                        )
+                                    }
                                 },
                             )
                         }
@@ -305,6 +409,339 @@ fun AudioDetailContent(
                 }
             }
         }
+    }
+
+    pendingDelete?.let { request ->
+        DeleteLocalTracksDialog(
+            trackCount = request.trackCount,
+            totalBytes = request.totalBytes,
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                pendingDelete = null
+                request.onConfirm()
+            },
+        )
+    }
+}
+
+@Composable
+private fun AudioDetailTopBar(
+    state: AudioDetailState,
+    playlistUrls: Set<String>,
+    isFavorite: Boolean,
+    selectionMode: Boolean,
+    selectedCount: Int,
+    scrollBehavior: androidx.compose.material3.TopAppBarScrollBehavior,
+    navigateUp: () -> Unit,
+    onClickHome: () -> Unit,
+    onCancelSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onInvertSelection: () -> Unit,
+    onToggleWorkPlaylist: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDownloadAction: (AudioDetailDownloadAction) -> Unit,
+    onOpenDownloads: () -> Unit,
+    onRequestDeleteWork: () -> Unit,
+) {
+    AppBar(
+        titleContent = {
+            if (selectionMode) {
+                AppBarTitle(selectedCount.toString())
+            }
+        },
+        navigateUp = navigateUp,
+        navigationActions = {
+            if (!selectionMode) {
+                // Landing on the details from the reader or a notification leaves no ASMR
+                // home underneath, so offer an explicit way into it. Sits next to the up
+                // button because it is a navigation target, not a command on this work.
+                IconButton(onClick = onClickHome) {
+                    Icon(
+                        Icons.Outlined.Home,
+                        contentDescription = stringResource(MR.strings.audio_title),
+                    )
+                }
+            }
+        },
+        isActionMode = selectionMode,
+        onCancelActionMode = onCancelSelection,
+        scrollBehavior = scrollBehavior,
+        actions = {
+            if (selectionMode) {
+                AppBarActions(
+                    listOf(
+                        AppBar.Action(
+                            title = stringResource(MR.strings.action_select_all),
+                            icon = Icons.Outlined.SelectAll,
+                            onClick = onSelectAll,
+                        ),
+                        AppBar.Action(
+                            title = stringResource(MR.strings.action_select_inverse),
+                            icon = Icons.Outlined.FlipToBack,
+                            onClick = onInvertSelection,
+                        ),
+                    ),
+                )
+            } else if (state.flatTracks.isNotEmpty()) {
+                AudioDetailNormalActions(
+                    state = state,
+                    playlistUrls = playlistUrls,
+                    isFavorite = isFavorite,
+                    onToggleWorkPlaylist = onToggleWorkPlaylist,
+                    onToggleFavorite = onToggleFavorite,
+                    onDownloadAction = onDownloadAction,
+                    onOpenDownloads = onOpenDownloads,
+                    onRequestDeleteWork = onRequestDeleteWork,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun AudioDetailNormalActions(
+    state: AudioDetailState,
+    playlistUrls: Set<String>,
+    isFavorite: Boolean,
+    onToggleWorkPlaylist: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDownloadAction: (AudioDetailDownloadAction) -> Unit,
+    onOpenDownloads: () -> Unit,
+    onRequestDeleteWork: () -> Unit,
+) {
+    val workBulkKeys = remember(state.flatTracks) { bulkDownloadKeysFor(state.flatTracks) }
+    val workBadge = AudioDownloadUiMapper.badgeForKeys(
+        downloadKeys = workBulkKeys,
+        downloadedKeys = state.downloadedKeys,
+        tasksByKey = state.activeTasksByKey,
+        upgradeableKeys = state.upgradeableDownloadKeys,
+    )
+    val activeWorkKeys = state.activeTasksByKey.keys
+    AudioDownloadStatusButton(
+        badge = workBadge,
+        downloadLabel = stringResource(MR.strings.audio_download_work),
+        onDownload = { onDownloadAction(AudioDetailDownloadAction.DownloadWork()) },
+        onRetry = { onDownloadAction(AudioDetailDownloadAction.RetryKeys(activeWorkKeys)) },
+        onRedownloadQuality = {
+            onDownloadAction(AudioDetailDownloadAction.DownloadWork(replaceExisting = true))
+        },
+        onDeleteLocal = if (state.downloadedKeys.isNotEmpty()) onRequestDeleteWork else null,
+        onPause = { onDownloadAction(AudioDetailDownloadAction.PauseKeys(activeWorkKeys)) },
+        onResume = { onDownloadAction(AudioDetailDownloadAction.ResumeKeys(activeWorkKeys)) },
+        onCancel = { onDownloadAction(AudioDetailDownloadAction.CancelKeys(activeWorkKeys)) },
+        onViewQueue = onOpenDownloads,
+    )
+    val queuedCount = state.flatTracks.count { it.mediaStreamUrl in playlistUrls }
+    val allQueued = queuedCount == state.flatTracks.size
+    IconButton(onClick = onToggleWorkPlaylist) {
+        Icon(
+            imageVector = if (allQueued) {
+                Icons.AutoMirrored.Outlined.PlaylistAddCheck
+            } else {
+                Icons.AutoMirrored.Outlined.PlaylistAdd
+            },
+            contentDescription = stringResource(
+                if (allQueued) {
+                    MR.strings.audio_playlist_remove_work
+                } else {
+                    MR.strings.audio_add_work_to_playlist
+                },
+            ),
+            tint = if (queuedCount > 0) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
+    IconButton(onClick = onToggleFavorite) {
+        Icon(
+            imageVector = if (isFavorite) {
+                Icons.Outlined.Favorite
+            } else {
+                Icons.Outlined.FavoriteBorder
+            },
+            contentDescription = stringResource(
+                if (isFavorite) MR.strings.audio_favorite_remove else MR.strings.audio_favorite_add,
+            ),
+            tint = if (isFavorite) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+    }
+}
+
+@Composable
+private fun FolderRowActions(
+    folderPath: String,
+    folderKeys: List<String>,
+    folderBulkKeys: List<String>,
+    allQueued: Boolean,
+    state: AudioDetailState,
+    onToggleFolderPlaylist: (String) -> Unit,
+    onDownloadAction: (AudioDetailDownloadAction) -> Unit,
+    onOpenDownloads: () -> Unit,
+    onRequestDelete: (Set<String>, Long) -> Unit,
+) {
+    val badge = AudioDownloadUiMapper.badgeForKeys(
+        downloadKeys = folderBulkKeys,
+        downloadedKeys = state.downloadedKeys,
+        tasksByKey = state.activeTasksByKey,
+        upgradeableKeys = state.upgradeableDownloadKeys,
+    )
+    val activeKeys = folderKeys.filterTo(hashSetOf()) { it in state.activeTasksByKey }
+    val downloadedInFolder = folderKeys.filterTo(hashSetOf()) { it in state.downloadedKeys }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        AudioDownloadStatusButton(
+            badge = badge,
+            onDownload = { onDownloadAction(AudioDetailDownloadAction.DownloadFolder(folderPath)) },
+            onRetry = { onDownloadAction(AudioDetailDownloadAction.RetryKeys(activeKeys)) },
+            onRedownloadQuality = {
+                onDownloadAction(
+                    AudioDetailDownloadAction.DownloadFolder(folderPath, replaceExisting = true),
+                )
+            },
+            onDeleteLocal = if (downloadedInFolder.isNotEmpty()) {
+                {
+                    val bytes = downloadedInFolder.sumOf { state.downloadedTrackSizes[it] ?: 0L }
+                    onRequestDelete(downloadedInFolder, bytes)
+                }
+            } else {
+                null
+            },
+            onPause = { onDownloadAction(AudioDetailDownloadAction.PauseKeys(activeKeys)) },
+            onResume = { onDownloadAction(AudioDetailDownloadAction.ResumeKeys(activeKeys)) },
+            onCancel = { onDownloadAction(AudioDetailDownloadAction.CancelKeys(activeKeys)) },
+            onViewQueue = onOpenDownloads,
+        )
+        PlaylistToggleIcon(
+            added = allQueued,
+            onClick = { onToggleFolderPlaylist(folderPath) },
+        )
+    }
+}
+
+@Composable
+private fun TrackRowActions(
+    item: AudioPlayItem,
+    addedToPlaylist: Boolean,
+    state: AudioDetailState,
+    onTogglePlaylist: (AudioPlayItem) -> Unit,
+    onDownloadAction: (AudioDetailDownloadAction) -> Unit,
+    onOpenDownloads: () -> Unit,
+    onRequestDelete: (String, Long) -> Unit,
+) {
+    val key = item.downloadKey
+    val badge = AudioDownloadUiMapper.badgeForTrack(
+        downloadKey = key,
+        downloadedKeys = state.downloadedKeys,
+        tasksByKey = state.activeTasksByKey,
+        upgradeableKeys = state.upgradeableDownloadKeys,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        AudioDownloadStatusButton(
+            badge = badge,
+            onDownload = { onDownloadAction(AudioDetailDownloadAction.DownloadTrack(item)) },
+            onRetry = { onDownloadAction(AudioDetailDownloadAction.RetryKeys(setOf(key))) },
+            onRedownloadQuality = {
+                onDownloadAction(AudioDetailDownloadAction.DownloadTrack(item, replaceExisting = true))
+            },
+            onDeleteLocal = if (key in state.downloadedKeys) {
+                { onRequestDelete(key, state.downloadedTrackSizes[key] ?: 0L) }
+            } else {
+                null
+            },
+            onPause = { onDownloadAction(AudioDetailDownloadAction.PauseKeys(setOf(key))) },
+            onResume = { onDownloadAction(AudioDetailDownloadAction.ResumeKeys(setOf(key))) },
+            onCancel = { onDownloadAction(AudioDetailDownloadAction.CancelKeys(setOf(key))) },
+            onViewQueue = onOpenDownloads,
+        )
+        PlaylistToggleIcon(
+            added = addedToPlaylist,
+            onClick = { onTogglePlaylist(item) },
+        )
+    }
+}
+
+@Composable
+private fun OfflineFallbackBanner() {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.CloudOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = stringResource(MR.strings.audio_download_offline_mode),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeleteLocalTracksDialog(
+    trackCount: Int,
+    totalBytes: Long,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val context = LocalContext.current
+    val sizeText = remember(totalBytes) { Formatter.formatShortFileSize(context, totalBytes) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(MR.strings.audio_download_delete_works_title)) },
+        text = { Text(stringResource(MR.strings.audio_download_delete_tracks_confirm, trackCount, sizeText)) },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(MR.strings.action_cancel))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(MR.strings.action_delete))
+            }
+        },
+    )
+}
+
+private data class PendingLocalTrackDelete(
+    val trackCount: Int,
+    val totalBytes: Long,
+    val onConfirm: () -> Unit,
+)
+
+private fun AudioPlayItem.isInFolder(folderPath: String): Boolean {
+    return this.folderPath == folderPath ||
+        (folderPath.isNotEmpty() && this.folderPath.startsWith("$folderPath/"))
+}
+
+private fun bulkDownloadKeysFor(tracks: List<AudioPlayItem>): List<String> {
+    if (tracks.isEmpty()) return emptyList()
+    val hasAudio = tracks.any { !it.isVideoSource }
+    val target = if (hasAudio) tracks.filter { !it.isVideoSource } else tracks
+    return target.map { it.downloadKey }
+}
+
+private fun selectionStateFor(keys: List<String>, selected: Set<String>): ToggleableState {
+    if (keys.isEmpty()) return ToggleableState.Off
+    val matched = keys.count { it in selected }
+    return when (matched) {
+        0 -> ToggleableState.Off
+        keys.size -> ToggleableState.On
+        else -> ToggleableState.Indeterminate
     }
 }
 

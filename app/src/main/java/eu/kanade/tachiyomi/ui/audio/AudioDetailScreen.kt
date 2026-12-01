@@ -27,16 +27,24 @@ import eu.kanade.tachiyomi.data.audio.KikoeruApi
 import eu.kanade.tachiyomi.data.audio.TrackNode
 import eu.kanade.tachiyomi.data.audio.Work
 import eu.kanade.tachiyomi.data.audio.WorkEdition
+import eu.kanade.tachiyomi.data.audio.buildAudioDownloadCandidates
 import eu.kanade.tachiyomi.data.audio.buildAudioTrackCatalog
 import eu.kanade.tachiyomi.data.audio.download.AudioDownloadIndex
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadManager
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadPlanner
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadQueueCommand
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadTask
 import eu.kanade.tachiyomi.data.audio.download.AudioDownloadedWork
 import eu.kanade.tachiyomi.data.audio.download.AudioOfflineCatalogBuilder
 import eu.kanade.tachiyomi.data.audio.download.AudioOfflineMediaResolver
+import eu.kanade.tachiyomi.data.audio.downloadKey
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -144,6 +152,9 @@ class AudioDetailScreen(
                 }
             },
             onToggleNeighbors = viewModel::toggleNeighbors,
+            onEnqueueSelected = viewModel::enqueueFolder,
+            onDownloadAction = viewModel::onDownloadAction,
+            onOpenDownloads = { navigator.push(AudioDownloadScreen(initialTab = AudioDownloadTab.ACTIVE)) },
         )
     }
 }
@@ -181,7 +192,28 @@ data class AudioDetailState(
     val rawNodes: List<TrackNode> = emptyList(),
     /** Download keys whose locally saved format/quality differs from the current download quality. */
     val upgradeableDownloadKeys: Set<String> = emptySet(),
+    /** Download keys currently saved on local storage for this work. */
+    val downloadedKeys: Set<String> = emptySet(),
+    /** Saved byte sizes keyed by downloadKey, used to report freed space on delete confirmation. */
+    val downloadedTrackSizes: Map<String, Long> = emptyMap(),
+    /** Active or failed queue tasks for this work keyed by downloadKey. */
+    val activeTasksByKey: Map<String, AudioDownloadTask> = emptyMap(),
 )
+
+sealed interface AudioDetailDownloadAction {
+    data class DownloadWork(val replaceExisting: Boolean = false) : AudioDetailDownloadAction
+    data object DeleteWork : AudioDetailDownloadAction
+    data class DownloadFolder(val folderPath: String, val replaceExisting: Boolean = false) : AudioDetailDownloadAction
+    data class DeleteFolder(val folderPath: String) : AudioDetailDownloadAction
+    data class DownloadTrack(val item: AudioPlayItem, val replaceExisting: Boolean = false) : AudioDetailDownloadAction
+    data class DeleteTrack(val downloadKey: String) : AudioDetailDownloadAction
+    data class RetryKeys(val keys: Set<String>) : AudioDetailDownloadAction
+    data class PauseKeys(val keys: Set<String>) : AudioDetailDownloadAction
+    data class ResumeKeys(val keys: Set<String>) : AudioDetailDownloadAction
+    data class CancelKeys(val keys: Set<String>) : AudioDetailDownloadAction
+    data class DownloadSelected(val items: List<AudioPlayItem>) : AudioDetailDownloadAction
+    data class DeleteSelected(val keys: Set<String>) : AudioDetailDownloadAction
+}
 
 class AudioDetailViewModel(
     private val api: KikoeruApi = Injekt.get(),
@@ -190,6 +222,7 @@ class AudioDetailViewModel(
     private val accountSync: AudioAccountSync = Injekt.get(),
     private val basePreferences: BasePreferences = Injekt.get(),
     private val downloadIndex: AudioDownloadIndex = Injekt.get(),
+    private val downloadManager: AudioDownloadManager = Injekt.get(),
     private val offlineResolver: AudioOfflineMediaResolver = Injekt.get(),
 ) : ViewModel() {
 
@@ -203,6 +236,7 @@ class AudioDetailViewModel(
     val isFavorite: StateFlow<Boolean> = _isFavorite.asStateFlow()
 
     private var loadGeneration = 0
+    private var downloadObserverJob: Job? = null
 
     fun load(work: Work) {
         _isFavorite.value = isFavorite(work)
@@ -213,6 +247,7 @@ class AudioDetailViewModel(
         // Synchronous, ahead of every coroutine: the header must know which work is on screen
         // before the metadata fetch below can possibly answer.
         _state.update { it.copy(work = initialWork) }
+        observeDownloads(work.id)
         // The work feeds attach tags and VAs to every row, but entries from the player, the mini
         // bar, history, playlists or the reader hand-off only carry a bare snapshot — those pages
         // used to show up without their tags. One call fills them in; failing is silent because
@@ -222,6 +257,146 @@ class AudioDetailViewModel(
         }
         viewModelScope.launchIO {
             loadTracksAndExtras(work, generation)
+        }
+    }
+
+    fun onDownloadAction(action: AudioDetailDownloadAction) {
+        val currentWork = _state.value.work ?: return
+        when (action) {
+            is AudioDetailDownloadAction.PauseKeys -> {
+                action.keys.forEach { downloadManager.dispatch(AudioDownloadQueueCommand.PauseTask(it)) }
+            }
+            is AudioDetailDownloadAction.ResumeKeys -> {
+                action.keys.forEach { downloadManager.dispatch(AudioDownloadQueueCommand.ResumeTask(it)) }
+            }
+            is AudioDetailDownloadAction.RetryKeys -> {
+                action.keys.forEach { downloadManager.dispatch(AudioDownloadQueueCommand.ResumeTask(it)) }
+            }
+            is AudioDetailDownloadAction.CancelKeys -> {
+                action.keys.forEach { downloadManager.dispatch(AudioDownloadQueueCommand.CancelTask(it)) }
+            }
+            else -> viewModelScope.launchIO { executeDownloadAction(currentWork, action) }
+        }
+    }
+
+    private suspend fun executeDownloadAction(work: Work, action: AudioDetailDownloadAction) {
+        val nodes = _state.value.rawNodes.takeIf { it.isNotEmpty() }
+        when (action) {
+            is AudioDetailDownloadAction.DownloadWork -> {
+                runCatching {
+                    downloadManager.enqueueWork(work, nodes, replaceExisting = action.replaceExisting)
+                }.onFailure { logcat(LogPriority.WARN, it) { "Failed to enqueue work ${work.id}" } }
+            }
+            AudioDetailDownloadAction.DeleteWork -> downloadManager.deleteWorks(setOf(work.id))
+            is AudioDetailDownloadAction.DownloadFolder -> {
+                runCatching {
+                    downloadManager.enqueueFolder(
+                        work = work,
+                        folderPath = action.folderPath,
+                        nodes = nodes,
+                        replaceExisting = action.replaceExisting,
+                    )
+                }.onFailure { logcat(LogPriority.WARN, it) { "Failed to enqueue folder ${action.folderPath}" } }
+            }
+            is AudioDetailDownloadAction.DeleteFolder -> {
+                val keys = folderDownloadKeys(action.folderPath)
+                downloadManager.deleteTracks(work.id, keys)
+            }
+            is AudioDetailDownloadAction.DownloadTrack -> {
+                enqueueSelectedItems(work, listOf(action.item), replaceExisting = action.replaceExisting)
+            }
+            is AudioDetailDownloadAction.DeleteTrack -> {
+                downloadManager.deleteTracks(work.id, setOf(action.downloadKey))
+            }
+            is AudioDetailDownloadAction.DownloadSelected -> {
+                enqueueSelectedItems(work, action.items, replaceExisting = false)
+            }
+            is AudioDetailDownloadAction.DeleteSelected -> {
+                downloadManager.deleteTracks(work.id, action.keys)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun enqueueSelectedItems(
+        work: Work,
+        items: List<AudioPlayItem>,
+        replaceExisting: Boolean,
+    ) {
+        if (items.isEmpty()) return
+        val targetKeys = items.mapTo(hashSetOf()) { it.downloadKey }
+        val nodes = _state.value.rawNodes.takeIf { it.isNotEmpty() }
+            ?: runCatching { api.fetchTracks(work.id) }.getOrNull()
+            ?: return
+        val quality = AudioQualityMode.fromPreference(basePreferences.audioDownloadQuality.get())
+        val allCandidates = nodes.buildAudioDownloadCandidates(work, quality)
+        val matched = allCandidates.filter { it.downloadKey in targetKeys }
+        val catalogTrackCount = AudioDownloadPlanner.selectBulkCandidates(allCandidates, includeVideos = false).size
+        downloadManager.enqueueCandidates(
+            work = work,
+            candidates = matched,
+            totalCatalogTrackCount = catalogTrackCount,
+            replaceExisting = replaceExisting,
+        )
+    }
+
+    private fun folderDownloadKeys(folderPath: String): Set<String> {
+        return _state.value.flatTracks
+            .filter {
+                it.folderPath == folderPath ||
+                    (folderPath.isNotEmpty() && it.folderPath.startsWith("$folderPath/"))
+            }
+            .mapTo(hashSetOf()) { it.downloadKey }
+    }
+
+    private fun observeDownloads(workId: Long) {
+        downloadObserverJob?.cancel()
+        downloadObserverJob = viewModelScope.launch {
+            combine(
+                downloadManager.downloadedWorks,
+                downloadManager.queueState,
+                basePreferences.audioDownloadQuality.changes(),
+            ) { works, queue, qualityPref ->
+                Triple(works[workId], queue.filter { it.work.id == workId }, qualityPref)
+            }.collect { (downloadedWork, workTasks, qualityPref) ->
+                val quality = AudioQualityMode.fromPreference(qualityPref)
+                val downloadedKeys = downloadedWork?.tracks?.keys.orEmpty()
+                val trackSizes = downloadedWork?.tracks?.mapValues { it.value.sizeBytes }.orEmpty()
+                val activeByKey = workTasks.associateBy { it.id }
+                _state.update { current ->
+                    if (current.work?.id != workId) return@update current
+                    val upgradeable = if (current.rawNodes.isNotEmpty()) {
+                        AudioOfflineCatalogBuilder.resolveUpgradeableKeys(
+                            nodes = current.rawNodes,
+                            work = current.work,
+                            downloadQuality = quality,
+                            downloadedWork = downloadedWork,
+                        )
+                    } else {
+                        emptySet()
+                    }
+                    if (current.isOfflineFallback) {
+                        val rebuilt = downloadedWork?.takeIf { it.tracks.isNotEmpty() }?.let {
+                            AudioOfflineCatalogBuilder.buildOfflineCatalog(it, current.work.mainCoverUrl)
+                        }
+                        current.copy(
+                            downloadedKeys = downloadedKeys,
+                            downloadedTrackSizes = trackSizes,
+                            activeTasksByKey = activeByKey,
+                            upgradeableDownloadKeys = upgradeable,
+                            rootNodes = rebuilt?.rootNodes.orEmpty(),
+                            flatTracks = rebuilt?.tracks.orEmpty(),
+                        )
+                    } else {
+                        current.copy(
+                            downloadedKeys = downloadedKeys,
+                            downloadedTrackSizes = trackSizes,
+                            activeTasksByKey = activeByKey,
+                            upgradeableDownloadKeys = upgradeable,
+                        )
+                    }
+                }
+            }
         }
     }
 

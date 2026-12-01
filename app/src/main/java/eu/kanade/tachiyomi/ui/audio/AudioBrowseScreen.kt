@@ -33,6 +33,7 @@ import eu.kanade.tachiyomi.data.audio.AuthResponse
 import eu.kanade.tachiyomi.data.audio.KikoeruApi
 import eu.kanade.tachiyomi.data.audio.Work
 import eu.kanade.tachiyomi.data.audio.WorksResponse
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadManager
 import eu.kanade.tachiyomi.data.audio.recommenderUuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,8 @@ class AudioBrowseScreen(
         val navigator = LocalNavigator.currentOrThrow
         val viewModel = viewModel<AudioBrowseViewModel>()
         val audioController = remember { Injekt.get<AudioPlayerController>() }
+        val downloadManager = remember { Injekt.get<AudioDownloadManager>() }
+        val activeDownloadCount by downloadManager.activeCount.collectAsState()
         val state by viewModel.state.collectAsState()
         val sort by viewModel.sort.collectAsState()
         val workListSort by viewModel.workListSort.collectAsState()
@@ -114,9 +117,11 @@ class AudioBrowseScreen(
             auth = auth,
             backend = backend,
             audioQuality = audioController.state.audioQuality,
+            activeDownloadCount = activeDownloadCount,
             showTabs = categoryTitle == null,
             bottomBar = { AudioMiniPlayerNavigationBar() },
             onClickWork = { work -> navigator.push(AudioDetailScreen(work)) },
+            onClickDownloads = { navigator.push(AudioDownloadScreen()) },
             onClickHistory = { navigator.push(AudioHistoryScreen()) },
             onClickCategories = { navigator.push(AudioCategoryScreen()) },
             // The tag strip is the fastest way from a row that looks promising to more of the
@@ -137,6 +142,10 @@ class AudioBrowseScreen(
             onSelectBackend = viewModel::selectBackend,
             onMeasureBackends = viewModel::measureBackends,
             onCycleAudioQuality = audioController::cycleAudioQuality,
+            onDownloadSelected = { ids ->
+                val selectedWorks = state.works.filter { it.id in ids }
+                downloadManager.enqueueWorksBatch(selectedWorks)
+            },
             onUncollectSelected = viewModel::uncollect,
         )
     }

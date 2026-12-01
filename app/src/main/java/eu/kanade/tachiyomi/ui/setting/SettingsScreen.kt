@@ -15,6 +15,7 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.more.settings.screen.SettingsAppearanceScreen
 import eu.kanade.presentation.more.settings.screen.SettingsBackupScreen
 import eu.kanade.presentation.more.settings.screen.SettingsDataScreen
+import eu.kanade.presentation.more.settings.screen.SettingsDownloadScreen
 import eu.kanade.presentation.more.settings.screen.SettingsMainScreen
 import eu.kanade.presentation.more.settings.screen.SettingsTrackingScreen
 import eu.kanade.presentation.more.settings.screen.about.AboutScreen
@@ -40,6 +41,7 @@ class SettingsScreen(
                     Destination.DataAndStorage.id -> SettingsDataScreen
                     Destination.Backup.id -> SettingsBackupScreen
                     Destination.Tracking.id -> SettingsTrackingScreen
+                    Destination.Download.id -> SettingsDownloadScreen
                     else -> SettingsMainScreen
                 },
                 onBackPressed = null,
@@ -62,6 +64,7 @@ class SettingsScreen(
                     Destination.DataAndStorage.id -> SettingsDataScreen
                     Destination.Backup.id -> SettingsBackupScreen
                     Destination.Tracking.id -> SettingsTrackingScreen
+                    Destination.Download.id -> SettingsDownloadScreen
                     else -> SettingsAppearanceScreen
                 },
                 onBackPressed = null,
@@ -87,5 +90,6 @@ class SettingsScreen(
         data object DataAndStorage : Destination(1)
         data object Tracking : Destination(2)
         data object Backup : Destination(3)
+        data object Download : Destination(4)
     }
 }
