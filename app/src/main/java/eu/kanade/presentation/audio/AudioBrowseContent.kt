@@ -41,6 +41,8 @@ import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -115,9 +117,11 @@ fun AudioBrowseContent(
     auth: AudioAuthState,
     backend: AudioBackendState,
     audioQuality: AudioQualityMode,
+    activeDownloadCount: Int = 0,
     showTabs: Boolean,
     bottomBar: @Composable () -> Unit,
     onClickWork: (Work) -> Unit,
+    onClickDownloads: () -> Unit = {},
     onClickHistory: () -> Unit,
     onClickCategories: () -> Unit,
     /** Opens one tag's works. Tapping a tag leaves the row it sits on, so it is not a work tap. */
@@ -142,6 +146,8 @@ fun AudioBrowseContent(
     onSelectBackend: (String) -> Unit,
     onMeasureBackends: () -> Unit,
     onCycleAudioQuality: () -> Unit,
+    /** Enqueues the selected favourite works for offline download. */
+    onDownloadSelected: (Set<Long>) -> Unit = {},
     /** Drops the selected works from the account's collection, one row per work. */
     onUncollectSelected: (Set<Long>) -> Unit,
 ) {
@@ -263,6 +269,28 @@ fun AudioBrowseContent(
                     },
                     actions = {
                         if (favoriteSelectionMode) return@SearchToolbar
+                        IconButton(onClick = onClickDownloads) {
+                            BadgedBox(
+                                badge = {
+                                    if (activeDownloadCount > 0) {
+                                        Badge {
+                                            Text(
+                                                text = if (activeDownloadCount > 99) {
+                                                    "99+"
+                                                } else {
+                                                    activeDownloadCount.toString()
+                                                },
+                                            )
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Download,
+                                    contentDescription = stringResource(MR.strings.audio_downloads),
+                                )
+                            }
+                        }
                         IconButton(onClick = onClickHistory) {
                             Icon(
                                 imageVector = Icons.Outlined.History,
@@ -395,6 +423,15 @@ fun AudioBrowseContent(
                 AudioBottomActionMenu(
                     visible = true,
                     actions = listOf(
+                        AudioBottomAction(
+                            title = stringResource(MR.strings.audio_download_batch),
+                            icon = Icons.Outlined.Download,
+                            enabled = selectedWorkIds.isNotEmpty(),
+                            onClick = {
+                                onDownloadSelected(selectedWorkIds)
+                                exitFavoriteSelection()
+                            },
+                        ),
                         AudioBottomAction(
                             title = stringResource(MR.strings.audio_favorite_remove),
                             icon = Icons.Outlined.Delete,
