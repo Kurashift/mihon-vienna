@@ -6,6 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.net.toUri
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadManager
+import eu.kanade.tachiyomi.data.audio.download.clearQueue
+import eu.kanade.tachiyomi.data.audio.download.pauseAll
+import eu.kanade.tachiyomi.data.audio.download.startDownloads
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
@@ -46,8 +50,10 @@ class NotificationReceiver : BroadcastReceiver() {
     private val getChapter: GetChapter by injectLazy()
     private val updateChapter: UpdateChapter by injectLazy()
     private val downloadManager: DownloadManager by injectLazy()
+    private val audioDownloadManager: AudioDownloadManager by injectLazy()
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (handleAudioDownloadAction(intent.action)) return
         when (intent.action) {
             // Dismiss notification
             ACTION_DISMISS_NOTIFICATION -> dismissNotification(context, intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1))
@@ -108,6 +114,16 @@ class NotificationReceiver : BroadcastReceiver() {
                 }
             }
         }
+    }
+
+    private fun handleAudioDownloadAction(action: String?): Boolean {
+        when (action) {
+            ACTION_RESUME_AUDIO_DOWNLOADS -> audioDownloadManager.startDownloads()
+            ACTION_PAUSE_AUDIO_DOWNLOADS -> audioDownloadManager.pauseAll()
+            ACTION_CLEAR_AUDIO_DOWNLOADS -> audioDownloadManager.clearQueue()
+            else -> return false
+        }
+        return true
     }
 
     /**
@@ -252,6 +268,9 @@ class NotificationReceiver : BroadcastReceiver() {
         private const val ACTION_RESUME_DOWNLOADS = "$ID.$NAME.ACTION_RESUME_DOWNLOADS"
         private const val ACTION_PAUSE_DOWNLOADS = "$ID.$NAME.ACTION_PAUSE_DOWNLOADS"
         private const val ACTION_CLEAR_DOWNLOADS = "$ID.$NAME.ACTION_CLEAR_DOWNLOADS"
+        private const val ACTION_RESUME_AUDIO_DOWNLOADS = "$ID.$NAME.ACTION_RESUME_AUDIO_DOWNLOADS"
+        private const val ACTION_PAUSE_AUDIO_DOWNLOADS = "$ID.$NAME.ACTION_PAUSE_AUDIO_DOWNLOADS"
+        private const val ACTION_CLEAR_AUDIO_DOWNLOADS = "$ID.$NAME.ACTION_CLEAR_AUDIO_DOWNLOADS"
 
         private const val ACTION_DISMISS_NOTIFICATION = "$ID.$NAME.ACTION_DISMISS_NOTIFICATION"
 
@@ -307,6 +326,42 @@ class NotificationReceiver : BroadcastReceiver() {
         internal fun clearDownloadsPendingBroadcast(context: Context): PendingIntent {
             val intent = Intent(context, NotificationReceiver::class.java).apply {
                 action = ACTION_CLEAR_DOWNLOADS
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        internal fun resumeAudioDownloadsPendingBroadcast(context: Context): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = ACTION_RESUME_AUDIO_DOWNLOADS
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        internal fun pauseAudioDownloadsPendingBroadcast(context: Context): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = ACTION_PAUSE_AUDIO_DOWNLOADS
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        internal fun clearAudioDownloadsPendingBroadcast(context: Context): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = ACTION_CLEAR_AUDIO_DOWNLOADS
             }
             return PendingIntent.getBroadcast(
                 context,

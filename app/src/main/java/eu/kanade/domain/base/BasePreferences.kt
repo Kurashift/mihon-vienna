@@ -132,6 +132,21 @@ class BasePreferences(
     /** Preferred audio stream quality for the ASMR backend. */
     val audioQuality: Preference<String> = preferenceStore.getString("audio_quality", "fluent_first")
 
+    /** Preferred audio quality when downloading ASMR tracks for offline playback. */
+    val audioDownloadQuality: Preference<String> = preferenceStore.getString(
+        "audio_download_quality",
+        "quality_first",
+    )
+
+    /** Maximum number of ASMR tracks downloaded in parallel (1..3). */
+    val audioDownloadConcurrency: Preference<Int> = preferenceStore.getInt("audio_download_concurrency", 2)
+
+    /** Whether ASMR downloads wait for an unmetered Wi-Fi connection; off by default. */
+    val audioDownloadOnlyOverWifi: Preference<Boolean> = preferenceStore.getBoolean(
+        "audio_download_only_over_wifi",
+        false,
+    )
+
     /**
      * Whether the work lists are narrowed to works that ship subtitles.
      *

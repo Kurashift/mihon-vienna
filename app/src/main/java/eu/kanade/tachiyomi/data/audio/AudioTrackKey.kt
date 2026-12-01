@@ -17,6 +17,19 @@ internal val AudioPlayItem.trackKey: String
     get() = (listOf(workId.toString()) + folderPath.trackFolders() + trackTitle.trackBaseName())
         .joinToString("\u0000") { it.normalizedKey() }
 
+/**
+ * Stable identity for one downloadable track entry.
+ *
+ * Splits audio and video rows that share the same [trackKey] so downloading `本編.mp4` does not
+ * collide with `本編.flac`, while different audio encodings (`mp3` vs `flac`) intentionally share
+ * the same key to support local-first playback and quality upgrades.
+ */
+internal fun audioDownloadKey(trackKey: String, isVideo: Boolean): String =
+    "$trackKey\u0000${if (isVideo) "video" else "audio"}"
+
+internal val AudioPlayItem.downloadKey: String
+    get() = audioDownloadKey(trackKey = trackKey, isVideo = isVideoSource)
+
 /** Folder segments of [this] path, minus the ones that only name an encoding or a subtitle set. */
 private fun String.trackFolders(): List<String> = split("/")
     .filter { it.isNotBlank() && !it.isVariantContainer() }

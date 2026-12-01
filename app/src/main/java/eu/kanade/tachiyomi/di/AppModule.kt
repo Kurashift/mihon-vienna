@@ -8,6 +8,7 @@ import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteConfiguration
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteDatabaseType
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteDriver
 import com.eygraber.sqldelight.androidx.driver.FileProvider
+import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.track.store.DelayedTrackingStore
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.data.audio.AudioAccountSync
@@ -19,6 +20,14 @@ import eu.kanade.tachiyomi.data.audio.AudioPageCache
 import eu.kanade.tachiyomi.data.audio.AudioPlaylistStore
 import eu.kanade.tachiyomi.data.audio.AudioTrackCache
 import eu.kanade.tachiyomi.data.audio.KikoeruApi
+import eu.kanade.tachiyomi.data.audio.Work
+import eu.kanade.tachiyomi.data.audio.buildAudioDownloadCandidates
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadIndex
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadManager
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadProvider
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadQueueStore
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadService
+import eu.kanade.tachiyomi.data.audio.download.AudioTrackDownloader
 import eu.kanade.tachiyomi.data.cache.ChapterCache
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.database.DatabaseSnapshot
@@ -57,6 +66,7 @@ import tachiyomi.data.MemoColumnAdapter
 import tachiyomi.data.StringListColumnAdapter
 import tachiyomi.data.UpdateStrategyColumnAdapter
 import tachiyomi.domain.chapter.repository.ChapterRepository
+import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.storage.service.StorageManager
@@ -181,6 +191,56 @@ class AppModule(
         addSingletonFactory { AudioHistoryStore(get(), get()) }
         addSingletonFactory { AudioPlaylistStore(get(), get()) }
         addSingletonFactory { AudioPlayerController(get(), get(), get(), get(), get()) }
+        addSingletonFactory {
+            val storageManager = get<StorageManager>()
+            val libraryPreferences = get<LibraryPreferences>()
+            AudioDownloadProvider(
+                downloadsDirProvider = { storageManager.getDownloadsDirectory() },
+                disallowNonAsciiProvider = { libraryPreferences.disallowNonAsciiFilenames.get() },
+                json = get(),
+            )
+        }
+        addSingletonFactory {
+            AudioDownloadIndex(
+                indexFile = File(app.filesDir, "audio/downloads_index.json"),
+                provider = get(),
+                json = get(),
+            )
+        }
+        addSingletonFactory {
+            AudioDownloadQueueStore(
+                queueFile = File(app.filesDir, "audio/download_queue.json"),
+                json = get(),
+            )
+        }
+        addSingletonFactory {
+            val api = get<KikoeruApi>()
+            val basePreferences = get<BasePreferences>()
+            val index = get<AudioDownloadIndex>()
+            AudioTrackDownloader(
+                baseClient = get(),
+                provider = get(),
+                authTokenProvider = { basePreferences.audioAuthToken.get() },
+                subtitleFetcher = { url, fallback -> api.fetchSubtitle(url, fallback) },
+                urlRefresher = { workId, downloadKey, quality ->
+                    val work = index.getWork(workId)?.work ?: Work(id = workId)
+                    api.fetchTracks(workId, refresh = true)
+                        .buildAudioDownloadCandidates(work, quality)
+                        .firstOrNull { it.downloadKey == downloadKey }
+                },
+            )
+        }
+        addSingletonFactory {
+            AudioDownloadManager(
+                api = get(),
+                basePreferences = get(),
+                provider = get(),
+                index = get(),
+                queueStore = get(),
+                downloader = get(),
+                serviceLauncher = { AudioDownloadService.start(app) },
+            )
+        }
         addSingletonFactory { SearchHistoryStore(get(), get()) }
 
         addSingletonFactory<SourceManager> { AndroidSourceManager(app, get(), get()) }

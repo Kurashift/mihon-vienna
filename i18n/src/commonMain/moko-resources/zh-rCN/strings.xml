@@ -1400,4 +1400,18 @@
     <string name="stats_online_downloads">在线下载</string>
     <string name="stats_logged_in_trackers">已登录服务</string>
     <string name="backup_history_and_statistics">阅读历史与统计</string>
+    <string name="pref_category_audio_downloads">ASMR 下载</string>
+    <string name="pref_audio_download_quality">下载音质</string>
+    <string name="audio_download_quality_high">高音质优先</string>
+    <string name="audio_download_quality_fluent">流畅优先</string>
+    <string name="pref_audio_download_concurrency">同时下载曲目数</string>
+    <string name="pref_audio_download_only_wifi">仅在 Wi-Fi 下下载</string>
+    <string name="audio_download_notifier_title">ASMR 下载</string>
+    <string name="audio_download_notifier_downloading">正在下载 %1$s</string>
+    <string name="audio_download_notifier_downloading_hidden">正在下载 %1$d 首曲目</string>
+    <string name="audio_download_notifier_paused">已暂停 · 剩余 %1$d 首</string>
+    <string name="audio_download_notifier_wifi_required">需要 Wi-Fi 连接</string>
+    <string name="audio_download_notifier_no_network">无网络连接</string>
+    <string name="audio_download_notifier_failed">ASMR 下载失败</string>
+    <string name="audio_download_notifier_storage_low">存储空间不足</string>
 </resources>

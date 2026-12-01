@@ -64,6 +64,13 @@ object Notifications {
     const val ID_LOCAL_TRANSFER_PROGRESS = -801
     const val ID_LOCAL_TRANSFER_COMPLETE = -802
 
+    /** Notification channels and ids used by the ASMR audio downloader. */
+    private const val GROUP_AUDIO_DOWNLOADER = "group_audio_downloader"
+    const val CHANNEL_AUDIO_DOWNLOADER_PROGRESS = "audio_downloader_progress_channel"
+    const val ID_AUDIO_DOWNLOAD_PROGRESS = -901
+    const val CHANNEL_AUDIO_DOWNLOADER_ERROR = "audio_downloader_error_channel"
+    const val ID_AUDIO_DOWNLOAD_ERROR = -902
+
     /**
      * Notification channel and ids used for extension updates.
      */
@@ -131,6 +138,9 @@ object Notifications {
                 buildNotificationChannelGroup(GROUP_LOCAL_TRANSFER) {
                     setName(context.stringResource(MR.strings.action_import_local_chapters))
                 },
+                buildNotificationChannelGroup(GROUP_AUDIO_DOWNLOADER) {
+                    setName(context.stringResource(MR.strings.audio_download_notifier_title))
+                },
             ),
         )
 
@@ -188,6 +198,16 @@ object Notifications {
                 buildNotificationChannel(CHANNEL_LOCAL_TRANSFER_PROGRESS, IMPORTANCE_LOW) {
                     setName(context.stringResource(MR.strings.channel_progress))
                     setGroup(GROUP_LOCAL_TRANSFER)
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_AUDIO_DOWNLOADER_PROGRESS, IMPORTANCE_LOW) {
+                    setName(context.stringResource(MR.strings.channel_progress))
+                    setGroup(GROUP_AUDIO_DOWNLOADER)
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_AUDIO_DOWNLOADER_ERROR, IMPORTANCE_LOW) {
+                    setName(context.stringResource(MR.strings.channel_errors))
+                    setGroup(GROUP_AUDIO_DOWNLOADER)
                     setShowBadge(false)
                 },
             ),

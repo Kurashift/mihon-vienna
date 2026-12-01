@@ -5,10 +5,113 @@ internal data class AudioTrackCatalog(
     val tracks: List<AudioPlayItem>,
 )
 
+/**
+ * Downloadable view of one selected track from a work's tree, sharing the exact grouping,
+ * variant-container flattening and subtitle matching used by [buildAudioTrackCatalog].
+ */
+data class AudioDownloadCandidate(
+    val playItem: AudioPlayItem,
+    val downloadKey: String,
+    val trackKey: String,
+    val downloadUrl: String,
+    val isVideo: Boolean,
+    val formatExtension: String,
+    val qualityMode: AudioQualityMode,
+    val sizeBytes: Long,
+)
+
 internal fun List<TrackNode>.buildAudioTrackCatalog(
     work: Work,
     quality: AudioQualityMode = AudioQualityMode.FLUENT_FIRST,
 ): AudioTrackCatalog {
+    val resolved = resolveAudioSelections(work, quality)
+    val selectedByOriginalUrl = resolved.selectedAudio.associateBy {
+        it.displayCandidate.node.mediaStreamUrl.orEmpty()
+    }
+
+    fun prune(nodes: List<TrackNode>): List<TrackNode> = nodes
+        .flatMap { node ->
+            when (node.type) {
+                "folder" -> {
+                    val children = prune(node.children)
+                    when {
+                        children.isEmpty() -> emptyList()
+                        node.title.isVariantContainer() -> children
+                        else -> listOf(node.copy(children = children))
+                    }
+                }
+                "audio" -> {
+                    val selected = selectedByOriginalUrl[node.mediaStreamUrl.orEmpty()]
+                    if (selected == null) {
+                        emptyList()
+                    } else {
+                        listOf(
+                            node.copy(
+                                mediaStreamUrl = selected.streamUrl,
+                                streamLowQualityUrl = null,
+                            ),
+                        )
+                    }
+                }
+                else -> emptyList()
+            }
+        }
+        .mergeMirroredFolders()
+
+    return AudioTrackCatalog(rootNodes = prune(this), tracks = resolved.tracks)
+}
+
+internal fun List<TrackNode>.buildAudioDownloadCandidates(
+    work: Work,
+    quality: AudioQualityMode = AudioQualityMode.QUALITY_FIRST,
+): List<AudioDownloadCandidate> {
+    val resolved = resolveAudioSelections(work, quality)
+    return resolved.selectedAudio.zip(resolved.tracks) { selected, playItem ->
+        val candidate = selected.displayCandidate
+        val node = candidate.node
+        val isVideo = candidate.extension in VIDEO_EXTENSIONS || playItem.isVideoSource
+        val useLowQuality = quality == AudioQualityMode.FLUENT_FIRST &&
+            candidate.extension in LOSSLESS_EXTENSIONS &&
+            !node.streamLowQualityUrl.isNullOrBlank()
+        val downloadUrl = if (useLowQuality) {
+            node.streamLowQualityUrl.orEmpty()
+        } else {
+            node.mediaDownloadUrl?.takeIf { it.isNotBlank() } ?: selected.streamUrl
+        }
+        val formatExtension = if (useLowQuality) {
+            downloadUrl.substringBefore('?').fileExtension()
+                .takeIf { it.isNotBlank() && it.length <= MAX_FORMAT_EXTENSION_LENGTH }
+                ?: "mp3"
+        } else {
+            candidate.extension.ifBlank {
+                downloadUrl.substringBefore('?').fileExtension()
+                    .takeIf { it.isNotBlank() && it.length <= MAX_FORMAT_EXTENSION_LENGTH }
+                    ?: "mp3"
+            }
+        }
+        val trackKey = playItem.trackKey
+        AudioDownloadCandidate(
+            playItem = playItem,
+            downloadKey = audioDownloadKey(trackKey = trackKey, isVideo = isVideo),
+            trackKey = trackKey,
+            downloadUrl = downloadUrl,
+            isVideo = isVideo,
+            formatExtension = formatExtension,
+            qualityMode = quality,
+            sizeBytes = if (useLowQuality) 0L else (node.size ?: 0L).coerceAtLeast(0L),
+        )
+    }
+}
+
+private data class ResolvedAudioSelections(
+    val selectedAudio: List<SelectedAudio>,
+    val tracks: List<AudioPlayItem>,
+)
+
+private fun List<TrackNode>.resolveAudioSelections(
+    work: Work,
+    quality: AudioQualityMode,
+): ResolvedAudioSelections {
     val audioCandidates = mutableListOf<AudioCandidate>()
     val subtitleCandidates = mutableListOf<SubtitleCandidate>()
     var ordinal = 0
@@ -64,9 +167,6 @@ internal fun List<TrackNode>.buildAudioTrackCatalog(
         .values
         .flatMap { candidates -> selectRows(candidates, quality) }
         .sortedBy { it.displayCandidate.ordinal }
-    val selectedByOriginalUrl = selectedAudio.associateBy {
-        it.displayCandidate.node.mediaStreamUrl.orEmpty()
-    }
 
     val subtitlesByKey = subtitleCandidates
         .groupBy { it.logicalKey }
@@ -114,36 +214,7 @@ internal fun List<TrackNode>.buildAudioTrackCatalog(
         )
     }
 
-    fun prune(nodes: List<TrackNode>): List<TrackNode> = nodes
-        .flatMap { node ->
-            when (node.type) {
-                "folder" -> {
-                    val children = prune(node.children)
-                    when {
-                        children.isEmpty() -> emptyList()
-                        node.title.isVariantContainer() -> children
-                        else -> listOf(node.copy(children = children))
-                    }
-                }
-                "audio" -> {
-                    val selected = selectedByOriginalUrl[node.mediaStreamUrl.orEmpty()]
-                    if (selected == null) {
-                        emptyList()
-                    } else {
-                        listOf(
-                            node.copy(
-                                mediaStreamUrl = selected.streamUrl,
-                                streamLowQualityUrl = null,
-                            ),
-                        )
-                    }
-                }
-                else -> emptyList()
-            }
-        }
-        .mergeMirroredFolders()
-
-    return AudioTrackCatalog(rootNodes = prune(this), tracks = tracks)
+    return ResolvedAudioSelections(selectedAudio = selectedAudio, tracks = tracks)
 }
 
 /**
@@ -290,6 +361,7 @@ private val QUALITY_FIRST_AUDIO_PRIORITY = mapOf(
 private val LOSSLESS_EXTENSIONS = setOf("flac", "wav")
 private val SUBTITLE_EXTENSIONS = setOf("lrc", "vtt", "srt", "ass")
 private val SUBTITLE_PRIORITY = mapOf("lrc" to 0, "vtt" to 1, "srt" to 2, "ass" to 3)
+private const val MAX_FORMAT_EXTENSION_LENGTH = 5
 
 private fun priorityFor(candidate: AudioCandidate, quality: AudioQualityMode): Int {
     val priorities = if (quality == AudioQualityMode.QUALITY_FIRST) {
