@@ -18,8 +18,9 @@ permissions:
   contents: read
 
 jobs:
-  # The three checks that have actually failed on this repository. Kept in their own job so they
-  # finish while the delivery build is still running, instead of queueing behind it.
+  # Run all Gradle checks in one invocation so the multi-module graph is configured once instead of
+  # four times. Delivery APK packaging (all ABIs + R8) lives in release.yml and local single-ABI
+  # device verification, rather than spending 8-10 minutes on every PR.
   checks:
     name: Format, tests, migrations
     runs-on: 'ubuntu-24.04'
@@ -41,18 +42,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
 
-      - name: Check code format
-        run: ./gradlew spotlessCheck
-
-      - name: Run Detekt static analysis
-        run: ./gradlew detekt
-
-      - name: Run unit tests
-        id: unit_tests
-        run: ./gradlew testDebugUnitTest
-
-      - name: Verify SQLDelight migrations
-        run: ./gradlew verifySqlDelightMigration
+      - name: Check format, Detekt, unit tests and migrations
+        id: gradle_checks
+        run: ./gradlew spotlessCheck detekt testDebugUnitTest verifySqlDelightMigration
 
       - name: Verify chapter sync SQLite transactions
         run: python3 scripts/verify_chapter_sync.py
@@ -64,62 +56,25 @@ jobs:
         run: python3 -B scripts/verify_reading_statistics.py
 
       - name: Upload test report
-        if: steps.unit_tests.outcome == 'failure'
+        if: failure() && steps.gradle_checks.outcome == 'failure'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: test-report-${{ github.sha }}
           path: app/build/reports/tests/testDebugUnitTest
-
-  # What ships is the R8-shrunk vienna build, and R8 rules, resource shrinking and manifest
-  # merging are only exercised there — a PR that passes format and tests can still produce an
-  # APK that fails to build or crashes on first launch. Checking the delivery variant here moves
-  # that failure from release day to the pull request that caused it.
-  #
-  # CI has no keystore.properties, so the build falls back to the default debug keystore. That is
-  # fine: this job validates the artifact, it does not produce the release. The APK is uploaded
-  # only so the build can be installed on a device without a local build.
-  assemble:
-    name: Assemble vienna
-    runs-on: 'ubuntu-24.04'
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up JDK
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
-        with:
-          java-version-file: .github/.java-version
-          distribution: temurin
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-
-      - name: Assemble vienna
-        run: ./gradlew :app:assembleVienna
-
-      - name: Upload arm64 APK
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: vienna-arm64-${{ github.sha }}
-          path: app/build/outputs/apk/vienna/MihonVienna-*-arm64-v8a.apk
-          retention-days: 7
-          if-no-files-found: error
 
   # Branch protection watches this one name. Jobs above can be split, renamed or added without
   # touching the repository settings, and a skipped job can never be mistaken for a passing one.
   gate:
     name: Build & Test App
     if: always()
-    needs: [checks, assemble]
+    needs: [checks]
     runs-on: 'ubuntu-24.04'
 
     steps:
       - name: Require every job to succeed
         run: |
-          echo "checks:   ${{ needs.checks.result }}"
-          echo "assemble: ${{ needs.assemble.result }}"
-          if [[ "${{ needs.checks.result }}" != "success" || "${{ needs.assemble.result }}" != "success" ]]; then
+          echo "checks: ${{ needs.checks.result }}"
+          if [[ "${{ needs.checks.result }}" != "success" ]]; then
             echo "::error::A required job did not succeed."
             exit 1
           fi
