@@ -1459,4 +1459,8 @@
     <string name="audio_download_delete_works_confirm">確定刪除 %1$d 部作品的本地檔案（釋放 %2$s）？</string>
     <string name="audio_download_delete_tracks_confirm">確定刪除 %1$d 首曲目的本地檔案（釋放 %2$s）？</string>
     <string name="audio_download_cancel_all_confirm">確定取消所有未完成的下載任務？</string>
+    <string name="pref_category_audio_storage">ASMR 儲存</string>
+    <string name="pref_audio_downloads_usage">ASMR 下載</string>
+    <string name="pref_clear_audio_cache">清理 ASMR 暫存快取</string>
+    <string name="audio_cache_cleared">已清理 ASMR 暫存快取（釋放 %1$s）</string>
 </resources>
