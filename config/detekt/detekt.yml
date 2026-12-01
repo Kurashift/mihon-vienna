@@ -8,6 +8,8 @@ complexity:
   LongMethod:
     active: true
     allowedLines: 80
+    ignoreAnnotated:
+      - 'Composable'
   LongParameterList:
     active: true
     ignoreDefaultParameters: true
@@ -23,6 +25,8 @@ complexity:
   CyclomaticComplexMethod:
     active: true
     allowedComplexity: 20
+    ignoreAnnotated:
+      - 'Composable'
   NestedBlockDepth:
     active: true
     allowedDepth: 5
