@@ -149,6 +149,10 @@ class AudioDownloadUiModelsTest {
         assertTrue(groups[0].hasDownloading)
         assertFalse(groups[0].allPaused)
         assertTrue(groups[1].allPaused)
+
+        val filtered = AudioDownloadUiMapper.groupActiveTasks(tasks, query = "02.flac")
+        assertEquals(1, filtered.size)
+        assertEquals(listOf("b"), filtered.first().tasks.map { it.id })
     }
 
     @Test

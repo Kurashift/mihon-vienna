@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.data.audio.AudioPlayItem
 import eu.kanade.tachiyomi.data.audio.downloadKey
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Resolved on-disk media target for a downloaded track.
@@ -24,6 +25,10 @@ data class AudioLocalMedia(
 class AudioOfflineMediaResolver(
     private val index: AudioDownloadIndex,
 ) {
+    private val coverUriCache = ConcurrentHashMap<Long, String>()
+
+    fun peekCachedCoverUri(workId: Long): String? = coverUriCache[workId]
+
     fun resolvePlayableMedia(item: AudioPlayItem): AudioLocalMedia? {
         val work = index.getWork(item.workId) ?: return null
         val track = work.tracks[item.downloadKey] ?: return null
@@ -55,8 +60,14 @@ class AudioOfflineMediaResolver(
     }
 
     fun resolveLocalCoverUri(workId: Long): String? {
-        val cover = index.resolveCoverFile(workId)?.takeIf { it.exists() } ?: return null
-        return cover.uri.toString()
+        val cover = index.resolveCoverFile(workId)?.takeIf { it.exists() }
+        if (cover == null) {
+            coverUriCache.remove(workId)
+            return null
+        }
+        val uri = cover.uri.toString()
+        coverUriCache[workId] = uri
+        return uri
     }
 
     suspend fun onLocalPlaybackMissing(item: AudioPlayItem) {
