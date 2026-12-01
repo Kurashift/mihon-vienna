@@ -67,7 +67,8 @@ class AudioDownloadScreen(
             state = state,
             bottomBar = { AudioMiniPlayerNavigationBar() },
             navigateUp = navigator::pop,
-            onOpenWork = { work -> navigator.push(AudioDetailScreen(work)) },
+            onOpenLocalWork = { workId -> navigator.push(AudioLocalWorkScreen(workId)) },
+            onOpenOnlineDetail = { work -> navigator.push(AudioDetailScreen(work)) },
             onRandomPlay = {
                 val tracks = viewModel.pickRandomDownloadedTracks(excludeWorkId = controller.state.item?.workId)
                 if (tracks.isNotEmpty()) {

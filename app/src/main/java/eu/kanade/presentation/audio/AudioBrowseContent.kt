@@ -118,6 +118,7 @@ fun AudioBrowseContent(
     backend: AudioBackendState,
     audioQuality: AudioQualityMode,
     activeDownloadCount: Int = 0,
+    downloadedWorkCount: Int = 0,
     showTabs: Boolean,
     bottomBar: @Composable () -> Unit,
     onClickWork: (Work) -> Unit,
@@ -476,13 +477,24 @@ fun AudioBrowseContent(
                 EmptyScreen(
                     message = message,
                     modifier = Modifier.padding(contentPadding),
-                    actions = listOf(
-                        EmptyScreenAction(
-                            stringRes = MR.strings.audio_retry,
-                            icon = Icons.Outlined.Refresh,
-                            onClick = onRefresh,
-                        ),
-                    ),
+                    actions = buildList {
+                        add(
+                            EmptyScreenAction(
+                                stringRes = MR.strings.audio_retry,
+                                icon = Icons.Outlined.Refresh,
+                                onClick = onRefresh,
+                            ),
+                        )
+                        if (downloadedWorkCount > 0) {
+                            add(
+                                EmptyScreenAction(
+                                    stringRes = MR.strings.audio_browse_open_downloads,
+                                    icon = Icons.Outlined.Download,
+                                    onClick = onClickDownloads,
+                                ),
+                            )
+                        }
+                    },
                 )
             }
             state.works.isEmpty() -> EmptyScreen(

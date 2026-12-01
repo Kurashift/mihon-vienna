@@ -85,7 +85,8 @@ fun AudioDownloadContent(
     state: AudioDownloadScreenState,
     bottomBar: @Composable () -> Unit,
     navigateUp: () -> Unit,
-    onOpenWork: (Work) -> Unit,
+    onOpenLocalWork: (Long) -> Unit,
+    onOpenOnlineDetail: (Work) -> Unit,
     onRandomPlay: () -> Unit,
     onOpenSettings: () -> Unit,
     onVerifyLocalFiles: () -> Unit,
@@ -114,7 +115,8 @@ fun AudioDownloadContent(
         visibleWorkIds = visibleWorkIds,
         bottomBar = bottomBar,
         navigateUp = navigateUp,
-        onOpenWork = onOpenWork,
+        onOpenLocalWork = onOpenLocalWork,
+        onOpenOnlineDetail = onOpenOnlineDetail,
         onRandomPlay = onRandomPlay,
         onOpenSettings = onOpenSettings,
         onVerifyLocalFiles = onVerifyLocalFiles,
@@ -165,7 +167,8 @@ private fun AudioDownloadScaffold(
     visibleWorkIds: Set<Long>,
     bottomBar: @Composable () -> Unit,
     navigateUp: () -> Unit,
-    onOpenWork: (Work) -> Unit,
+    onOpenLocalWork: (Long) -> Unit,
+    onOpenOnlineDetail: (Work) -> Unit,
     onRandomPlay: () -> Unit,
     onOpenSettings: () -> Unit,
     onVerifyLocalFiles: () -> Unit,
@@ -209,8 +212,9 @@ private fun AudioDownloadScaffold(
                 selectionMode = uiState.selectionMode,
                 selectedWorkIds = uiState.selectedWorkIds,
                 onClickWork = { work ->
-                    if (uiState.selectionMode) uiState.toggleWorkSelection(work.id) else onOpenWork(work)
+                    if (uiState.selectionMode) uiState.toggleWorkSelection(work.id) else onOpenLocalWork(work.id)
                 },
+                onClickCover = onOpenOnlineDetail,
                 onLongClickWork = { work -> uiState.toggleWorkSelection(work.id) },
                 onRandomPlay = onRandomPlay,
             )
@@ -219,7 +223,7 @@ private fun AudioDownloadScaffold(
                 contentPadding = contentPadding,
                 collapsedWorkIds = uiState.collapsedWorkIds,
                 onToggleCollapse = uiState::toggleCollapse,
-                onOpenWork = onOpenWork,
+                onOpenWork = onOpenOnlineDetail,
                 onDispatch = { onAction(AudioDownloadUiAction.DispatchQueue(it)) },
             )
         }
@@ -547,6 +551,7 @@ private fun DownloadedTabBody(
     selectionMode: Boolean,
     selectedWorkIds: Set<Long>,
     onClickWork: (Work) -> Unit,
+    onClickCover: (Work) -> Unit,
     onLongClickWork: (Work) -> Unit,
     onRandomPlay: () -> Unit,
 ) {
@@ -581,6 +586,7 @@ private fun DownloadedTabBody(
                     selectionMode = selectionMode,
                     selected = row.work.id in selectedWorkIds,
                     onClick = { onClickWork(row.work) },
+                    onClickCover = { onClickCover(row.work) },
                     onLongClick = { onLongClickWork(row.work) },
                 )
             }

@@ -702,7 +702,7 @@ private fun OfflineFallbackBanner() {
 }
 
 @Composable
-private fun DeleteLocalTracksDialog(
+internal fun DeleteLocalTracksDialog(
     trackCount: Int,
     totalBytes: Long,
     onDismiss: () -> Unit,
@@ -727,13 +727,13 @@ private fun DeleteLocalTracksDialog(
     )
 }
 
-private data class PendingLocalTrackDelete(
+internal data class PendingLocalTrackDelete(
     val trackCount: Int,
     val totalBytes: Long,
     val onConfirm: () -> Unit,
 )
 
-private fun AudioPlayItem.isInFolder(folderPath: String): Boolean {
+internal fun AudioPlayItem.isInFolder(folderPath: String): Boolean {
     return this.folderPath == folderPath ||
         (folderPath.isNotEmpty() && this.folderPath.startsWith("$folderPath/"))
 }
@@ -745,7 +745,7 @@ private fun bulkDownloadKeysFor(tracks: List<AudioPlayItem>): List<String> {
     return target.map { it.downloadKey }
 }
 
-private fun selectionStateFor(keys: List<String>, selected: Set<String>): ToggleableState {
+internal fun selectionStateFor(keys: List<String>, selected: Set<String>): ToggleableState {
     if (keys.isEmpty()) return ToggleableState.Off
     val matched = keys.count { it in selected }
     return when (matched) {
@@ -939,7 +939,7 @@ private const val NEIGHBOR_TAG_LINES = 2
 /** One line of tag chips: fixed so the scrollable row measures against a known height. */
 private val TAG_ROW_HEIGHT = 28.dp
 
-private data class TreeRow(
+internal data class TreeRow(
     val key: String,
     val depth: Int,
     val isFolder: Boolean,
@@ -948,7 +948,7 @@ private data class TreeRow(
     val audioUrl: String? = null,
 )
 
-private fun buildVisibleRows(nodes: List<TrackNode>, expanded: Set<String>): List<TreeRow> {
+internal fun buildVisibleRows(nodes: List<TrackNode>, expanded: Set<String>): List<TreeRow> {
     val rows = mutableListOf<TreeRow>()
 
     fun walk(list: List<TrackNode>, depth: Int, parentKey: String) {
@@ -1219,7 +1219,7 @@ private fun TagChip(text: String, onClick: (() -> Unit)? = null) {
 
 /** Shared by folder and track rows: adds the whole folder, or the single track, to the playlist. */
 @Composable
-private fun PlaylistToggleIcon(
+internal fun PlaylistToggleIcon(
     added: Boolean,
     onClick: () -> Unit,
 ) {

@@ -248,11 +248,14 @@ class AudioDetailViewModel(
 
     private var loadGeneration = 0
     private var downloadObserverJob: Job? = null
+    private var auxiliaryJob: Job? = null
 
     fun load(work: Work) {
         _isFavorite.value = isFavorite(work)
         loadGeneration++
         val generation = loadGeneration
+        auxiliaryJob?.cancel()
+        auxiliaryJob = null
         val cachedDownloaded = downloadIndex.getWork(work.id)
         val cachedCover = offlineResolver.peekCachedCoverUri(work.id)
         val initialWork = AudioOfflineCatalogBuilder.enrichWorkWithLocalCover(
@@ -458,8 +461,6 @@ class AudioDetailViewModel(
         val hasLocalTracks = downloaded != null && downloaded.tracks.isNotEmpty()
 
         val tracksDeferred = viewModelScope.async { api.fetchTracks(work.id) }
-        val neighbors = viewModelScope.async { fetchNeighborsWithBudget(work.id) }
-        val editions = viewModelScope.async { fetchEditionsWithBudget(work.id) }
 
         if (hasLocalTracks) {
             // Give fast/cached online responses a brief grace window so opening a downloaded work
@@ -470,10 +471,9 @@ class AudioDetailViewModel(
             if (fastAttempt != null) {
                 val nodes = fastAttempt.getOrNull()
                 if (nodes != null) {
-                    applyOnlineCatalog(work, nodes, localCoverUri, neighbors, editions, generation)
+                    applyOnlineCatalog(work, nodes, localCoverUri, generation)
+                    launchAuxiliaryFetches(work.id, generation)
                 } else {
-                    neighbors.cancel()
-                    editions.cancel()
                     applyOfflineSnapshot(work, downloaded, localCoverUri, generation, isOfflineFallback = true)
                 }
                 return
@@ -483,23 +483,20 @@ class AudioDetailViewModel(
 
         try {
             val nodes = tracksDeferred.await()
-            applyOnlineCatalog(work, nodes, localCoverUri, neighbors, editions, generation)
+            applyOnlineCatalog(work, nodes, localCoverUri, generation)
+            launchAuxiliaryFetches(work.id, generation)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            neighbors.cancel()
-            editions.cancel()
             logcat(LogPriority.ERROR, e) { "Audio detail load failed" }
             applyTrackLoadFailure(generation, hasLocalTracks, e)
         }
     }
 
-    private suspend fun applyOnlineCatalog(
+    private fun applyOnlineCatalog(
         work: Work,
         nodes: List<TrackNode>,
         localCoverUri: String?,
-        neighbors: kotlinx.coroutines.Deferred<List<Work>?>,
-        editions: kotlinx.coroutines.Deferred<List<WorkEdition>?>,
         generation: Int,
     ) {
         val resolvedWork = AudioOfflineCatalogBuilder.enrichWorkWithLocalCover(
@@ -510,8 +507,6 @@ class AudioDetailViewModel(
         val catalog = nodes.buildAudioTrackCatalog(resolvedWork, quality)
         val upgradeable = computeUpgradeableKeys(nodes, resolvedWork)
         updatePlaylistUrls(catalog.tracks)
-        val similar = neighbors.await().orEmpty()
-        val languageEditions = editions.await().orEmpty()
         _state.update { current ->
             if (generation != loadGeneration) return@update current
             current.copy(
@@ -524,9 +519,33 @@ class AudioDetailViewModel(
                 flatTracks = catalog.tracks,
                 rawNodes = nodes,
                 upgradeableDownloadKeys = upgradeable,
-                neighbors = similar,
-                editions = languageEditions,
             )
+        }
+    }
+
+    /**
+     * Loads similar works and language editions after the track tree is already painted so a slow
+     * or offline auxiliary request can never stall the main screen.
+     */
+    private fun launchAuxiliaryFetches(workId: Long, generation: Int) {
+        auxiliaryJob?.cancel()
+        auxiliaryJob = viewModelScope.launchIO {
+            launch {
+                val similar = fetchNeighborsWithBudget(workId).orEmpty()
+                if (similar.isNotEmpty()) {
+                    _state.update { current ->
+                        if (generation != loadGeneration) current else current.copy(neighbors = similar)
+                    }
+                }
+            }
+            launch {
+                val languageEditions = fetchEditionsWithBudget(workId).orEmpty()
+                if (languageEditions.isNotEmpty()) {
+                    _state.update { current ->
+                        if (generation != loadGeneration) current else current.copy(editions = languageEditions)
+                    }
+                }
+            }
         }
     }
 
