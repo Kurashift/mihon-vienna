@@ -28,6 +28,10 @@ import eu.kanade.tachiyomi.data.audio.TrackNode
 import eu.kanade.tachiyomi.data.audio.Work
 import eu.kanade.tachiyomi.data.audio.WorkEdition
 import eu.kanade.tachiyomi.data.audio.buildAudioTrackCatalog
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadIndex
+import eu.kanade.tachiyomi.data.audio.download.AudioDownloadedWork
+import eu.kanade.tachiyomi.data.audio.download.AudioOfflineCatalogBuilder
+import eu.kanade.tachiyomi.data.audio.download.AudioOfflineMediaResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -171,6 +175,12 @@ data class AudioDetailState(
      * the page's subject, and kept across works: opening it once means it stays open.
      */
     val neighborsExpanded: Boolean = false,
+    /** True when online track fetch failed and the page is rendering locally downloaded tracks. */
+    val isOfflineFallback: Boolean = false,
+    /** Raw online track tree used for download planning and quality-upgrade checks. */
+    val rawNodes: List<TrackNode> = emptyList(),
+    /** Download keys whose locally saved format/quality differs from the current download quality. */
+    val upgradeableDownloadKeys: Set<String> = emptySet(),
 )
 
 class AudioDetailViewModel(
@@ -179,6 +189,8 @@ class AudioDetailViewModel(
     private val favoriteStore: AudioFavoriteStore = Injekt.get(),
     private val accountSync: AudioAccountSync = Injekt.get(),
     private val basePreferences: BasePreferences = Injekt.get(),
+    private val downloadIndex: AudioDownloadIndex = Injekt.get(),
+    private val offlineResolver: AudioOfflineMediaResolver = Injekt.get(),
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(AudioDetailState(neighborsExpanded = neighborsExpanded.value))
@@ -196,107 +208,203 @@ class AudioDetailViewModel(
         _isFavorite.value = isFavorite(work)
         loadGeneration++
         val generation = loadGeneration
+        val cachedDownloaded = downloadIndex.getWork(work.id)
+        val initialWork = if (work.tags.isEmpty()) cachedDownloaded?.work ?: work else work
         // Synchronous, ahead of every coroutine: the header must know which work is on screen
         // before the metadata fetch below can possibly answer.
-        _state.update { it.copy(work = work) }
+        _state.update { it.copy(work = initialWork) }
         // The work feeds attach tags and VAs to every row, but entries from the player, the mini
         // bar, history, playlists or the reader hand-off only carry a bare snapshot — those pages
         // used to show up without their tags. One call fills them in; failing is silent because
         // the page is fully usable without the chips.
-        if (work.tags.isEmpty()) {
-            viewModelScope.launchIO {
-                try {
-                    val full = api.fetchWork(work.id)
-                    _state.update { current ->
-                        if (current.work?.id != work.id) return@update current
-                        current.copy(work = full)
-                    }
-                    // The fetched work carries the account state the feed row could not, so the
-                    // heart settles on it rather than on the bare snapshot it opened with.
-                    if (_state.value.work?.id == work.id) _isFavorite.value = isFavorite(full)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logcat(LogPriority.ERROR, e) { "Audio work metadata fetch failed" }
-                }
-            }
+        if (initialWork.tags.isEmpty()) {
+            loadMissingWorkMetadata(work.id)
         }
         viewModelScope.launchIO {
+            loadTracksAndExtras(work, generation)
+        }
+    }
+
+    private fun loadMissingWorkMetadata(workId: Long) {
+        viewModelScope.launchIO {
+            try {
+                val full = api.fetchWork(workId)
+                val localCoverUri = offlineResolver.resolveLocalCoverUri(workId)
+                val enriched = AudioOfflineCatalogBuilder.enrichWorkWithLocalCover(full, localCoverUri)
+                _state.update { current ->
+                    if (current.work?.id != workId) return@update current
+                    current.copy(work = enriched)
+                }
+                // The fetched work carries the account state the feed row could not, so the
+                // heart settles on it rather than on the bare snapshot it opened with.
+                if (_state.value.work?.id == workId) _isFavorite.value = isFavorite(full)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Audio work metadata fetch failed" }
+            }
+        }
+    }
+
+    private suspend fun loadTracksAndExtras(work: Work, generation: Int) {
+        val downloaded = downloadIndex.getWork(work.id)
+        val localCoverUri = offlineResolver.resolveLocalCoverUri(work.id)
+        val hasLocalTracks = applyOfflineSnapshotOrReset(work, downloaded, localCoverUri, generation)
+
+        // Started first and awaited next to the tracks: the live backend answers this in about
+        // the same second the track list takes, so waiting costs a fraction of a second and the
+        // row is already there when the page paints instead of popping in once it has settled.
+        // The budget exists only so a stalled recommender cannot hold the whole page.
+        val neighbors = viewModelScope.async { fetchNeighborsWithBudget(work.id) }
+        val editions = viewModelScope.async { fetchEditionsWithBudget(work.id) }
+        try {
+            val nodes = api.fetchTracks(work.id)
+            val resolvedWork = AudioOfflineCatalogBuilder.enrichWorkWithLocalCover(
+                _state.value.work ?: work,
+                localCoverUri,
+            )
+            val quality = AudioQualityMode.fromPreference(basePreferences.audioQuality.get())
+            val catalog = nodes.buildAudioTrackCatalog(resolvedWork, quality)
+            val upgradeable = computeUpgradeableKeys(nodes, resolvedWork)
+            updatePlaylistUrls(catalog.tracks)
+            val similar = neighbors.await().orEmpty()
+            val languageEditions = editions.await().orEmpty()
+            _state.update { current ->
+                if (generation != loadGeneration) return@update current
+                current.copy(
+                    loading = false,
+                    error = false,
+                    errorMessage = null,
+                    isOfflineFallback = false,
+                    work = resolvedWork,
+                    rootNodes = catalog.rootNodes,
+                    flatTracks = catalog.tracks,
+                    rawNodes = nodes,
+                    upgradeableDownloadKeys = upgradeable,
+                    neighbors = similar,
+                    editions = languageEditions,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            neighbors.cancel()
+            editions.cancel()
+            logcat(LogPriority.ERROR, e) { "Audio detail load failed" }
+            applyTrackLoadFailure(generation, hasLocalTracks, e)
+        }
+    }
+
+    private fun applyOfflineSnapshotOrReset(
+        work: Work,
+        downloaded: AudioDownloadedWork?,
+        localCoverUri: String?,
+        generation: Int,
+    ): Boolean {
+        val hasLocalTracks = downloaded != null && downloaded.tracks.isNotEmpty()
+        if (hasLocalTracks) {
+            val offlineCatalog = AudioOfflineCatalogBuilder.buildOfflineCatalog(downloaded, localCoverUri)
+            val offlineWork = AudioOfflineCatalogBuilder.enrichWorkWithLocalCover(
+                if (work.tags.isEmpty()) downloaded.work else work,
+                localCoverUri,
+            )
+            updatePlaylistUrls(offlineCatalog.tracks)
+            _state.update { current ->
+                if (generation != loadGeneration) return@update current
+                current.copy(
+                    loading = false,
+                    error = false,
+                    errorMessage = null,
+                    isOfflineFallback = false,
+                    work = offlineWork,
+                    rootNodes = offlineCatalog.rootNodes,
+                    flatTracks = offlineCatalog.tracks,
+                    rawNodes = emptyList(),
+                    upgradeableDownloadKeys = emptySet(),
+                    neighbors = emptyList(),
+                    editions = emptyList(),
+                )
+            }
+        } else {
             _state.update {
                 it.copy(
                     loading = true,
                     error = false,
                     errorMessage = null,
+                    isOfflineFallback = false,
                     rootNodes = emptyList(),
                     flatTracks = emptyList(),
+                    rawNodes = emptyList(),
+                    upgradeableDownloadKeys = emptySet(),
                     neighbors = emptyList(),
                     editions = emptyList(),
                 )
             }
-            // Started first and awaited next to the tracks: the live backend answers this in about
-            // the same second the track list takes, so waiting costs a fraction of a second and the
-            // row is already there when the page paints instead of popping in once it has settled.
-            // The budget exists only so a stalled recommender cannot hold the whole page.
-            val neighbors = async {
-                withTimeoutOrNull(NEIGHBOR_BUDGET_MS) {
-                    try {
-                        api.fetchNeighbors(work.id)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        logcat(LogPriority.WARN, e) { "Audio neighbour fetch failed" }
-                        emptyList()
-                    }
-                }
+        }
+        return hasLocalTracks
+    }
+
+    private fun applyTrackLoadFailure(generation: Int, hasLocalTracks: Boolean, error: Exception) {
+        _state.update { current ->
+            if (generation != loadGeneration) return@update current
+            if (hasLocalTracks) {
+                current.copy(
+                    loading = false,
+                    error = false,
+                    errorMessage = null,
+                    isOfflineFallback = true,
+                )
+            } else {
+                current.copy(
+                    loading = false,
+                    error = true,
+                    errorMessage = error.message ?: error.javaClass.simpleName,
+                    isOfflineFallback = false,
+                )
             }
-            // The edition list comes from the same detail response the sibling retry already
-            // reads, so this is a cache hit in the common case.
-            val editions = async {
-                withTimeoutOrNull(NEIGHBOR_BUDGET_MS) {
-                    try {
-                        api.fetchEditions(work.id)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        logcat(LogPriority.WARN, e) { "Audio edition fetch failed" }
-                        emptyList()
-                    }
-                }
-            }
+        }
+    }
+
+    private suspend fun fetchNeighborsWithBudget(workId: Long): List<Work>? =
+        withTimeoutOrNull(NEIGHBOR_BUDGET_MS) {
             try {
-                val nodes = api.fetchTracks(work.id)
-                val quality = AudioQualityMode.fromPreference(basePreferences.audioQuality.get())
-                val catalog = nodes.buildAudioTrackCatalog(work, quality)
-                val flatTracks = catalog.tracks
-                val storedUrls = playlistStore.load().mapTo(hashSetOf()) { it.mediaStreamUrl }
-                _playlistUrls.value = flatTracks
-                    .filter { it.mediaStreamUrl in storedUrls }
-                    .map { it.mediaStreamUrl }
-                    .toSet()
-                val similar = neighbors.await().orEmpty()
-                val languageEditions = editions.await().orEmpty()
-                _state.update { current ->
-                    if (generation != loadGeneration) return@update current
-                    current.copy(
-                        loading = false,
-                        rootNodes = catalog.rootNodes,
-                        flatTracks = flatTracks,
-                        neighbors = similar,
-                        editions = languageEditions,
-                    )
-                }
+                api.fetchNeighbors(workId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                neighbors.cancel()
-                editions.cancel()
-                logcat(LogPriority.ERROR, e) { "Audio detail load failed" }
-                _state.update { current ->
-                    if (generation != loadGeneration) return@update current
-                    current.copy(loading = false, error = true, errorMessage = e.message ?: e.javaClass.simpleName)
-                }
+                logcat(LogPriority.WARN, e) { "Audio neighbour fetch failed" }
+                emptyList()
             }
         }
+
+    private suspend fun fetchEditionsWithBudget(workId: Long): List<WorkEdition>? =
+        withTimeoutOrNull(NEIGHBOR_BUDGET_MS) {
+            try {
+                api.fetchEditions(workId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.WARN, e) { "Audio edition fetch failed" }
+                emptyList()
+            }
+        }
+
+    private fun computeUpgradeableKeys(nodes: List<TrackNode>, work: Work): Set<String> {
+        val downloadQuality = AudioQualityMode.fromPreference(basePreferences.audioDownloadQuality.get())
+        return AudioOfflineCatalogBuilder.resolveUpgradeableKeys(
+            nodes = nodes,
+            work = work,
+            downloadQuality = downloadQuality,
+            downloadedWork = downloadIndex.getWork(work.id),
+        )
+    }
+
+    private fun updatePlaylistUrls(tracks: List<AudioPlayItem>) {
+        val storedUrls = playlistStore.load().mapTo(hashSetOf()) { it.mediaStreamUrl }
+        _playlistUrls.value = tracks
+            .filter { it.mediaStreamUrl in storedUrls }
+            .map { it.mediaStreamUrl }
+            .toSet()
     }
 
     /**

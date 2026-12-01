@@ -23,6 +23,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -46,6 +47,9 @@ import eu.kanade.tachiyomi.data.audio.LyricLine
 import eu.kanade.tachiyomi.data.audio.RecommenderFeedbackTracker
 import eu.kanade.tachiyomi.data.audio.SubtitleParser
 import eu.kanade.tachiyomi.data.audio.buildAudioTrackCatalog
+import eu.kanade.tachiyomi.data.audio.download.AudioLocalMedia
+import eu.kanade.tachiyomi.data.audio.download.AudioOfflineMediaResolver
+import eu.kanade.tachiyomi.data.audio.downloadKey
 import eu.kanade.tachiyomi.data.audio.fileExtension
 import eu.kanade.tachiyomi.data.audio.isVideoSource
 import eu.kanade.tachiyomi.data.audio.recommenderUuid
@@ -116,6 +120,7 @@ class AudioPlayerController(
     client: OkHttpClient,
     private val api: KikoeruApi,
     private val basePreferences: BasePreferences,
+    private val offlineResolver: AudioOfflineMediaResolver? = null,
 ) {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -249,6 +254,12 @@ class AudioPlayerController(
      * and streamed anyway, so there is nothing worth keeping.
      */
     private val videoSourceFactory = ProgressiveMediaSource.Factory(upstreamFactory)
+    private val localSourceFactory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+    private val activeLocalMedia = mutableMapOf<String, AudioLocalMedia>()
+
+    @Volatile
+    private var currentLocalMedia: AudioLocalMedia? = null
+    private val localFallbackTriedKeys = mutableSetOf<String>()
     private val player = ExoPlayer.Builder(context)
         .setMediaSourceFactory(audioSourceFactory)
         .setLoadControl(
@@ -339,14 +350,34 @@ class AudioPlayerController(
         videoTrackEnabled = enabled
     }
 
+    fun isPlayingLocalFile(dirName: String, relativePath: String): Boolean {
+        val local = currentLocalMedia ?: return false
+        return local.dirName == dirName && local.relativePath == relativePath
+    }
+
     /**
      * Builds the source for one queue entry.
      *
-     * The backend labels every file `audio/mpeg`, so the container is taken from the address and
-     * spelled out to the player instead of being sniffed from the response: a mirror that drops
-     * the `.mp4` suffix would otherwise leave the extractor guessing.
+     * Downloaded tracks are read straight from local storage (bypassing both network and the
+     * 512 MiB LRU cache). For streamed entries, the backend labels every file `audio/mpeg`, so
+     * video containers are named explicitly from the file extension.
      */
-    private fun mediaSourceFor(item: AudioPlayItem): MediaSource {
+    private fun mediaSourceFor(item: AudioPlayItem, forceRemote: Boolean = false): MediaSource {
+        val local = if (forceRemote) null else offlineResolver?.resolvePlayableMedia(item)
+        if (local != null) {
+            activeLocalMedia[item.downloadKey] = local
+            val mediaItem = MediaItem.Builder()
+                .setUri(local.mediaUri)
+                .apply {
+                    if (local.isVideo || item.isVideoSource) {
+                        videoMimeTypeForExtension(local.formatExtension)?.let(::setMimeType)
+                            ?: item.videoMimeType()?.let(::setMimeType)
+                    }
+                }
+                .build()
+            return localSourceFactory.createMediaSource(mediaItem)
+        }
+        activeLocalMedia.remove(item.downloadKey)
         if (!item.isVideoSource) {
             return audioSourceFactory.createMediaSource(MediaItem.fromUri(item.mediaStreamUrl))
         }
@@ -370,6 +401,7 @@ class AudioPlayerController(
         val generation = ++startGeneration
         stopPlaybackRetry()
         playbackRetryCount = 0
+        localFallbackTriedKeys.clear()
         recordHistory()
         // A caller that knows better keeps the position it asked for: the history screen opening a
         // specific entry, or a quality switch carrying the live position across. Every other entry
@@ -378,11 +410,8 @@ class AudioPlayerController(
         val resolvedStartPositionMs = startPositionMs.takeIf { it > 0 }
             ?: resumePositionFor(requestedItems[targetIndex])
 
-        if (
-            requestedItems[targetIndex].mediaStreamUrl.isLegacyRawStream() ||
-            requestedItems[targetIndex].mediaStreamUrl.isLowQualityStream() ||
-            requestedItems[targetIndex].subtitleUrl.isLegacySubtitleDownload()
-        ) {
+        val hasLocalTarget = offlineResolver?.resolvePlayableMedia(requestedItems[targetIndex]) != null
+        if (!hasLocalTarget && requestedItems[targetIndex].needsLegacyStreamResolution()) {
             player.stop()
             player.clearMediaItems()
             items = requestedItems
@@ -439,6 +468,7 @@ class AudioPlayerController(
         publish(state.copy(audioQuality = quality))
 
         val current = state.item ?: return
+        if (currentLocalMedia != null) return
         val workId = current.workId
         val work = current.toWorkSnapshot()
         val oldIndex = player.currentMediaItemIndex
@@ -477,7 +507,7 @@ class AudioPlayerController(
         applyVolumeProtection()
         applyRepeatMode()
         player.setMediaSources(
-            items.map(::mediaSourceFor),
+            items.map { mediaSourceFor(it) },
             startIndex,
             startPositionMs.coerceAtLeast(0),
         )
@@ -746,6 +776,10 @@ class AudioPlayerController(
         player.volume = 1f
         player.setPlaybackSpeed(1f)
         items = emptyList()
+        activeLocalMedia.clear()
+        currentLocalMedia = null
+        localFallbackTriedKeys.clear()
+        flushDeferredLocalDeletes()
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         sleepTimerEndsAt = 0L
@@ -770,6 +804,12 @@ class AudioPlayerController(
         positionMs: Long = player.currentPosition.coerceAtLeast(0),
     ) {
         val item = items.getOrNull(index) ?: return
+        val previousLocal = currentLocalMedia
+        val nextLocal = activeLocalMedia[item.downloadKey]
+        currentLocalMedia = nextLocal
+        if (previousLocal != null && previousLocal != nextLocal) {
+            flushDeferredLocalDeletes()
+        }
         // READY lands here on every re-prepare, and a re-prepare is what a surface hand-off
         // causes. Resetting the picture's state on each of those put the cover back over a
         // playing video, so it is only reset when the track itself changes.
@@ -793,7 +833,7 @@ class AudioPlayerController(
                 // Optimistic, and corrected by onTracksChanged a moment later: the page should not
                 // collapse back to the cover and grow again on every advance, and a file whose name
                 // promises a picture is right far more often than not.
-                hasVideo = item.isVideoSource,
+                hasVideo = nextLocal?.isVideo ?: item.isVideoSource,
                 videoReady = if (sameItem) state.videoReady else false,
                 videoUnsupported = if (sameItem) state.videoUnsupported else false,
             ),
@@ -822,35 +862,43 @@ class AudioPlayerController(
         subtitleJob?.cancel()
         subtitleJob = null
         subtitleRequestKey = key
-        val url = item.subtitleUrl
-        if (url == null) {
+        val remoteUrl = item.subtitleUrl
+            ?.takeIf { it.isNotBlank() && !it.startsWith(LOCAL_SUBTITLE_SCHEME) }
+        if (remoteUrl == null && offlineResolver == null) {
             publish(
                 state.copy(lyrics = emptyList(), subtitleState = AudioSubtitleState.NOT_AVAILABLE),
                 notifyService = false,
             )
             return
         }
-        publish(
-            state.copy(lyrics = emptyList(), subtitleState = AudioSubtitleState.LOADING),
-            notifyService = false,
-        )
+        if (remoteUrl != null) {
+            publish(
+                state.copy(lyrics = emptyList(), subtitleState = AudioSubtitleState.LOADING),
+                notifyService = false,
+            )
+        }
         subtitleJob = scope.launch {
             try {
-                val parsed = withIOContext {
-                    val content = api.fetchSubtitle(url, item.subtitleFallbackUrl)
-                    SubtitleParser.parse(content, url)
+                val localSubtitle = withIOContext { offlineResolver?.readLocalSubtitle(item) }
+                if (localSubtitle != null) {
+                    val parsed = withContext(Dispatchers.Default) {
+                        SubtitleParser.parse(localSubtitle.first, localSubtitle.second)
+                    }
+                    publishSubtitleResult(parsed)
+                    return@launch
                 }
-                publish(
-                    state.copy(
-                        lyrics = parsed,
-                        subtitleState = if (parsed.isEmpty()) {
-                            AudioSubtitleState.EMPTY
-                        } else {
-                            AudioSubtitleState.READY
-                        },
-                    ),
-                    notifyService = false,
-                )
+                if (remoteUrl == null) {
+                    publish(
+                        state.copy(lyrics = emptyList(), subtitleState = AudioSubtitleState.NOT_AVAILABLE),
+                        notifyService = false,
+                    )
+                    return@launch
+                }
+                val parsed = withIOContext {
+                    val content = api.fetchSubtitle(remoteUrl, item.subtitleFallbackUrl)
+                    SubtitleParser.parse(content, remoteUrl)
+                }
+                publishSubtitleResult(parsed)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -858,6 +906,31 @@ class AudioPlayerController(
                     state.copy(lyrics = emptyList(), subtitleState = AudioSubtitleState.ERROR),
                     notifyService = false,
                 )
+            }
+        }
+    }
+
+    private fun publishSubtitleResult(parsed: List<LyricLine>) {
+        publish(
+            state.copy(
+                lyrics = parsed,
+                subtitleState = if (parsed.isEmpty()) {
+                    AudioSubtitleState.EMPTY
+                } else {
+                    AudioSubtitleState.READY
+                },
+            ),
+            notifyService = false,
+        )
+    }
+
+    private fun flushDeferredLocalDeletes() {
+        val resolver = offlineResolver ?: return
+        scope.launch {
+            withIOContext {
+                resolver.flushDeferredDeletes { dirName, relativePath ->
+                    isPlayingLocalFile(dirName, relativePath)
+                }
             }
         }
     }
@@ -1118,6 +1191,12 @@ class AudioPlayerController(
         return hasIoCause
     }
 
+    private fun AudioPlayItem.needsLegacyStreamResolution(): Boolean {
+        return mediaStreamUrl.isLegacyRawStream() ||
+            mediaStreamUrl.isLowQualityStream() ||
+            subtitleUrl.isLegacySubtitleDownload()
+    }
+
     private fun String.isLegacyRawStream(): Boolean {
         return startsWith(LEGACY_RAW_STREAM_PREFIX, ignoreCase = true)
     }
@@ -1127,7 +1206,7 @@ class AudioPlayerController(
     }
 
     private val AudioPlayItem.subtitleKey: String
-        get() = "$subtitleUrl|$subtitleFallbackUrl"
+        get() = "$downloadKey|$subtitleUrl|$subtitleFallbackUrl"
 
     private fun String?.isLegacySubtitleDownload(): Boolean {
         return this != null &&
@@ -1433,6 +1512,8 @@ class AudioPlayerController(
         override fun onPlayerError(error: PlaybackException) {
             clearBufferingState()
             logcat(LogPriority.ERROR, error) { "Audio playback failed for ${state.item?.trackTitle}" }
+            // Local file may have been removed externally; drop stale index and fall back to remote stream.
+            if (recoverFromMissingLocalFile(error)) return
             // A picture this device cannot decode must not cost the user the sound of the track.
             // This runs before anything that could skip the entry, which is what the generic path
             // would do to a codec failure.
@@ -1442,6 +1523,46 @@ class AudioPlayerController(
             if (recoverFromStaleTrackTree(error)) return
             retryOrSkipPlayback(error)
         }
+    }
+
+    private fun recoverFromMissingLocalFile(error: PlaybackException): Boolean {
+        if (currentLocalMedia == null) return false
+        val item = state.item ?: return false
+        if (!error.hasIoCause()) return false
+        if (!localFallbackTriedKeys.add(item.downloadKey)) return false
+
+        activeLocalMedia.remove(item.downloadKey)
+        currentLocalMedia = null
+        scope.launch {
+            withIOContext {
+                offlineResolver?.onLocalPlaybackMissing(item)
+            }
+        }
+
+        if (!item.mediaStreamUrl.startsWith("http", ignoreCase = true)) {
+            return false
+        }
+        val index = player.currentMediaItemIndex
+        if (index !in 0 until player.mediaItemCount) return false
+        val startPositionMs = state.positionMs.coerceAtLeast(0)
+        val playWhenReady = player.playWhenReady
+        player.removeMediaItem(index)
+        player.addMediaSource(index, mediaSourceFor(item, forceRemote = true))
+        player.seekTo(index, startPositionMs)
+        publish(state.copy(isLoading = true, error = null))
+        player.prepare()
+        player.playWhenReady = playWhenReady
+        markBufferingStarted()
+        return true
+    }
+
+    private fun PlaybackException.hasIoCause(): Boolean {
+        var current: Throwable? = cause
+        while (current != null) {
+            if (current is IOException) return true
+            current = current.cause
+        }
+        return false
     }
 
     /**
@@ -1498,6 +1619,7 @@ class AudioPlayerController(
         const val INLINE_HTTP_RETRY_BACKOFF_MS = 120L
         const val LEGACY_RAW_STREAM_PREFIX = "https://raw.kiko-play-niptan.one/"
         const val LOW_QUALITY_STREAM_PREFIX = "https://fast.kiko-play-niptan.one/"
+        const val LOCAL_SUBTITLE_SCHEME = "local-subtitle://"
         const val PROGRESS_INTERVAL_MS = 500L
         const val PERIODIC_HISTORY_INTERVAL_MS = 15_000L
         const val SAFE_FALLBACK_PLAYER_VOLUME = 0.08f
@@ -1528,7 +1650,9 @@ class AudioPlayerController(
  * a mirror is free to rewrite the path; naming the container here keeps the extractor choice
  * independent of both.
  */
-private fun AudioPlayItem.videoMimeType(): String? = when (mediaStreamUrl.fileExtension()) {
+private fun AudioPlayItem.videoMimeType(): String? = videoMimeTypeForExtension(mediaStreamUrl.fileExtension())
+
+private fun videoMimeTypeForExtension(extension: String): String? = when (extension.lowercase()) {
     "mp4", "m4v", "mov" -> MimeTypes.VIDEO_MP4
     "mkv" -> MimeTypes.VIDEO_MATROSKA
     "webm" -> MimeTypes.VIDEO_WEBM

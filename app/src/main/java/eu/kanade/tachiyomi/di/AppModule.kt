@@ -27,6 +27,7 @@ import eu.kanade.tachiyomi.data.audio.download.AudioDownloadManager
 import eu.kanade.tachiyomi.data.audio.download.AudioDownloadProvider
 import eu.kanade.tachiyomi.data.audio.download.AudioDownloadQueueStore
 import eu.kanade.tachiyomi.data.audio.download.AudioDownloadService
+import eu.kanade.tachiyomi.data.audio.download.AudioOfflineMediaResolver
 import eu.kanade.tachiyomi.data.audio.download.AudioTrackDownloader
 import eu.kanade.tachiyomi.data.cache.ChapterCache
 import eu.kanade.tachiyomi.data.cache.CoverCache
@@ -190,7 +191,8 @@ class AppModule(
         addSingletonFactory { AudioAccountSync(get(), get(), get()) }
         addSingletonFactory { AudioHistoryStore(get(), get()) }
         addSingletonFactory { AudioPlaylistStore(get(), get()) }
-        addSingletonFactory { AudioPlayerController(get(), get(), get(), get(), get()) }
+        addSingletonFactory { AudioPlayerController(get(), get(), get(), get(), get(), get()) }
+        addSingletonFactory { AudioOfflineMediaResolver(get()) }
         addSingletonFactory {
             val storageManager = get<StorageManager>()
             val libraryPreferences = get<LibraryPreferences>()
@@ -239,6 +241,9 @@ class AppModule(
                 queueStore = get(),
                 downloader = get(),
                 serviceLauncher = { AudioDownloadService.start(app) },
+                isTrackPlaying = { dirName, relativePath ->
+                    get<AudioPlayerController>().isPlayingLocalFile(dirName, relativePath)
+                },
             )
         }
         addSingletonFactory { SearchHistoryStore(get(), get()) }
