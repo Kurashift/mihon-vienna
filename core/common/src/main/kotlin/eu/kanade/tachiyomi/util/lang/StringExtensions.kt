@@ -91,13 +91,20 @@ private fun String.sortRuns(): List<String> {
     var currentIsDigit: Boolean? = null
     for (index in indices) {
         val char = this[index]
-        if (char == '.' && currentIsDigit == true && getOrNull(index - 1)?.isDigit() == true &&
-            getOrNull(index + 1)?.isDigit() == true
-        ) {
+        if (isDecimalPoint(index, current, currentIsDigit)) {
             current.append(char)
             continue
         }
-        if (!char.isLetterOrDigit()) continue
+        if (!char.isLetterOrDigit()) {
+            // Keep punctuation ignored between letters/CJK ("A-B" == "AB"),
+            // but split adjacent numbers separated by hyphens/tildes ("1-3" -> ["1", "3"], not "13").
+            if (current.isNotEmpty() && currentIsDigit == true) {
+                runs += current.toString()
+                current = StringBuilder()
+                currentIsDigit = null
+            }
+            continue
+        }
         val isDigit = char.isDigit()
         if (current.isNotEmpty() && isDigit != currentIsDigit) {
             runs += current.toString()
@@ -108,6 +115,11 @@ private fun String.sortRuns(): List<String> {
     }
     if (current.isNotEmpty()) runs += current.toString()
     return runs
+}
+
+private fun String.isDecimalPoint(index: Int, current: StringBuilder, currentIsDigit: Boolean?): Boolean {
+    if (this[index] != '.' || currentIsDigit != true || current.contains('.')) return false
+    return getOrNull(index - 1)?.isDigit() == true && getOrNull(index + 1)?.isDigit() == true
 }
 
 private fun compareNumericRuns(first: String, second: String): Int {

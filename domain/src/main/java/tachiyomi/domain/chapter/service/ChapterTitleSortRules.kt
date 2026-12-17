@@ -33,6 +33,9 @@ internal object ChapterTitleSortRules {
         val suffix = trailingMetadata.find(title) ?: return title
         if (suffix.range.first == 0) return title
         val titleBody = title.substring(0, suffix.range.first).trimEnd()
+        // Never append "0" onto an existing trailing digit (e.g. "Series 7 [Uncensored]" must
+        // stay 7, not become 70 and sort after "Series 14").
+        if (titleBody.isEmpty() || titleBody.last().isDigit()) return title
         // A trailing all-Roman ASCII word can be an English title fragment (for example "MIX").
         // Keep it untouched unless the strict suffix matcher above accepted it as a numeral.
         if (romanLetterWordAtEnd.containsMatchIn(titleBody)) return title
@@ -123,8 +126,8 @@ internal object ChapterTitleSortRules {
         ),
         MarkerPattern(
             regex = Regex(
-                "(?:(?:^|(?<=[\\s_\\-~～—·・]))" +
-                    "((?=[MDCLXVI])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))|" +
+                "(?:(?<=[\\s_\\-~～—·・])" +
+                    "((?=[XVI])X{0,3}(?:IX|IV|V?I{0,3}))|" +
                     "(?<=[㐀-䶿一-鿿豈-﫿ぁ-ヿ가-힯])(XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I))" +
                     "(?=$|[\\s（(\\[【_\\-~～—·・])",
             ),
@@ -144,7 +147,7 @@ internal object ChapterTitleSortRules {
     private val trailingMetadata = Regex(
         "(?:\\s*(?:\\[[^]\\r\\n]*]|【[^】\\r\\n]*】|\\([^()\\r\\n]*\\)|（[^（）\\r\\n]*）))+\\s*$",
     )
-    private val romanLetterWordAtEnd = Regex("[MDCLXVI]+$")
+    private val romanLetterWordAtEnd = Regex("(?:^|[^A-Za-z])[MDCLXVI]+$")
 
     private fun parseNumber(value: String): BigInteger? {
         return value.toBigIntegerOrNull() ?: parseChineseNumber(value)?.toBigInteger()
