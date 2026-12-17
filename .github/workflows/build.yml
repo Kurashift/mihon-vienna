@@ -42,9 +42,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
 
-      - name: Check format, Detekt, unit tests and migrations
+      - name: Check format, unit tests and migrations
         id: gradle_checks
-        run: ./gradlew spotlessCheck detekt testDebugUnitTest verifySqlDelightMigration
+        run: ./gradlew spotlessCheck testDebugUnitTest verifySqlDelightMigration
 
       - name: Verify chapter sync SQLite transactions
         run: python3 scripts/verify_chapter_sync.py

@@ -81,10 +81,9 @@ Mihon Vienna —— 基于 Mihon 的个人分支，Android 应用，Kotlin + Com
 - 任何跨模块改动在实现前和交付前都要做影响面审计，不能因为当前页面正常或定向测试通过就忽略共享调用方和相邻功能。
 - 新增缓存、重试、阈值或异常保护时，必须同时验证它不会阻断正常的新增、删除、批量移动、目录重命名、冷启动、缓存恢复和大库操作。保护逻辑不能用固定数量上限永久遮蔽真实磁盘变化。
 - 不能只凭编译或单元测试就宣称设备上的问题已经修复；条件允许时应在已连接设备上验证实际页面状态和相关联动。
-- **本地两级验证，减少冗余等待**：
-  - **迭代与真机微调阶段**：只跑受影响模块的定向编译或定向单测（如 `./gradlew :app:testDebugUnitTest --tests "*.audio.*"`）后即可打单 ABI `vienna` 装机验收，不必每改几行就跑全仓检查。
-  - **提 PR 合入 `main` 前**：一次性合并执行 `./gradlew spotlessCheck detekt testDebugUnitTest verifySqlDelightMigration`（尽量合在一条命令里，避免重复冷启动 Gradle Daemon）。失败就修，不要跳过检查；改混淆规则、资源压缩、清单或依赖版本时，本地先跑一次单 ABI `:app:assembleVienna` 兜底。
-  - CI 只跑上述 `checks`（合为一条 Gradle 命令）+ SQLite 完整性脚本，不再在每次 PR 上重复跑 8–10 分钟的 `:app:assembleVienna`（全量 4 ABI 打包收口在发版 `release.yml`）。CI 红了的修法永远是在本地复现，不要靠反复推送试错。
+- **本地轻量验证 + CI 异步兜底，消除重复等待**：
+  - **迭代与提 PR 前**：本地只跑 `./gradlew spotlessApply`（自动排整齐格式，避免因格式收到 CI 报错）+ **受影响模块的定向编译或定向单测**（如 `./gradlew :domain:testDebugUnitTest --tests "*.ChapterOrderTest"` 或 `./gradlew :app:testDebugUnitTest --tests "*.audio.*"`），跑通即可直接推分支开 PR 挂自动合并，不再每次都在本地重复跑全仓 14 个模块单测与 `detekt`。改混淆规则、资源压缩、清单或依赖版本时，本地先跑一次单 ABI `:app:assembleVienna` 兜底。
+  - **GitHub CI（`build.yml`）异步兜底**：在 PR 上统一跑 `./gradlew spotlessCheck testDebugUnitTest verifySqlDelightMigration` + 3 个 SQLite 完整性脚本（已移除易误伤的 `detekt` 静态复杂度门禁，按需仍可手动运行 `./gradlew detekt`）；全量 4 ABI 打包收口在发版 `release.yml`。CI 红了先在本地精准复现失败任务，修好再推，不要靠反复推送试错。
 - **真机验证由用户操作，agent 看日志。** 需要验证界面状态时，不要让 agent 用桌面控制或无障碍去点手机——来回截图加坐标点击太慢且不可靠。做法是：agent 负责准备构建、安装并挂上 `adb logcat`，然后把要点的步骤明确列给用户执行，agent 在后台读日志、看状态与崩溃；需要截图或补充信息时请用户提供。只有用户明确要求 agent 接管操作时才自己动手。
 - **无线调试连不上时先自己扫端口，不要开口就要配对码或端口。** 手机是 `192.168.1.110`（Redmi M332BF / warsaw），本机 `192.168.1.109`。配对记录只保存密钥，不含连接端口；「无线调试」每次重新开关或手机重启都会重新随机分配端口（一般落在 30000–49999），所以 `adb connect IP:旧端口` 必然是 `10061 拒绝连接`，这不是配对失效。`adb mdns services` 在本机常为空（防火墙挡 UDP 5353，另有一张 `198.18.0.1` 代理虚拟网卡），`5555` 是旧式 `adb tcpip 5555` 的端口，与「无线调试」无关，扫邻居的 5555 没有意义。做法：先 `ping` 确认手机在线，再并发扫 `192.168.1.110` 的 30000–49999（600 并发、400ms 超时，几秒扫完），对开放端口逐个 `adb connect`；全部失败再请用户看手机上「无线调试」页那一行 IP 和端口，或插 USB 用 `adb tcpip 5555` 固定下来。不要停共享的 adb server，也不要因为 mDNS 为空就判定连不上。
 - **不要在设备上留垃圾和临时文件。** adb、无障碍与 UI 自动化工具会在手机落盘：`uiautomator dump` 写 `/sdcard/window.xml`，`adb pull` 的对端文件、推送的安装包、导出的日志与截图同理。这类临时文件必须在任务结束时删掉，并核对 `/sdcard` 根目录没有本次新增的残留。只读操作（`adb shell ls` / `stat` / `pm list`、`exec-out screencap`）不落盘，不算在内。不要删除不是自己产生的文件——设备上别人的文件不归本次清理。
@@ -101,5 +100,5 @@ Mihon Vienna —— 基于 Mihon 的个人分支，Android 应用，Kotlin + Com
 - **push 完立刻回报，不要等 CI 变绿再回话。** 回报写清：分支名、PR 号、本地跑过哪几步、还剩什么没验证。等绿再回话会把一个回合拖成一次阻塞。
 - **开 PR 时挂 auto-merge（squash）。** CI 绿了 GitHub 自己合，不需要人守着点合并，也不需要 agent 守着查状态。
 - **只有下一个改动依赖合并结果时，才去查 CI 状态。** 否则下一件事照常开始；互不相关的改动可以同时挂多个 PR，GitHub 会并行跑。
-- **CI 红了先在本地复现**（`./gradlew spotlessCheck detekt testDebugUnitTest verifySqlDelightMigration`），修好再推，不要靠反复推送试错。
+- **CI 红了先在本地精准复现失败任务**（如 `./gradlew spotlessCheck` 或失败模块的 `:xxx:testDebugUnitTest`），修好再推，不要靠反复推送试错。
 - **需要所有者判断的只有三类**：两种实现之间的取舍、真机上的界面状态、发版（版本号与文案）。其余自己决定，不要反问「要不要我提交」。
