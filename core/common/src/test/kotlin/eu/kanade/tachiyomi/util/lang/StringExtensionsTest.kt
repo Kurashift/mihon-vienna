@@ -81,6 +81,31 @@ class StringExtensionsTest {
     }
 
     @Test
+    fun `title order splits numeric ranges instead of concatenating digits`() {
+        val titles = listOf("故事 4", "故事 1-3", "故事 10", "故事 1~7")
+
+        val sorted = titles.sortedWith { first, second ->
+            first.compareToCaseInsensitiveNaturalOrder(second)
+        }
+
+        assertEquals(listOf("故事 1-3", "故事 1~7", "故事 4", "故事 10"), sorted)
+    }
+
+    @Test
+    fun `title order handles multi-dot dates without merging multiple decimals`() {
+        val titles = listOf("图包 2024.10.20", "图包 2023.10.20", "图包 2023.10.2", "图包 2023.02.05")
+
+        val sorted = titles.sortedWith { first, second ->
+            first.compareToCaseInsensitiveNaturalOrder(second)
+        }
+
+        assertEquals(
+            listOf("图包 2023.02.05", "图包 2023.10.2", "图包 2023.10.20", "图包 2024.10.20"),
+            sorted,
+        )
+    }
+
+    @Test
     fun `title order sorts simplified chinese by pinyin in chinese locale`() {
         val titles = listOf("八", "啊", "才")
 

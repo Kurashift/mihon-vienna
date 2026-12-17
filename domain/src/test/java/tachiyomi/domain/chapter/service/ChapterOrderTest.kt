@@ -219,6 +219,84 @@ class ChapterOrderTest {
     }
 
     @Test
+    fun `title sort does not multiply trailing digits when metadata brackets are mixed`() {
+        displayedTitlesSorted(
+            "小女孩 14",
+            "小女孩 7 [无修]",
+            "小女孩 10",
+            "小女孩 2",
+            "小女孩 (总集篇 1-3)",
+            "小女孩",
+        ) shouldBe listOf(
+            "小女孩",
+            "小女孩 (总集篇 1-3)",
+            "小女孩 2",
+            "小女孩 7 [无修]",
+            "小女孩 10",
+            "小女孩 14",
+        )
+    }
+
+    @Test
+    fun `title sort orders CL-orz style prefixes and decimal episodes without roman collision`() {
+        displayedTitlesSorted(
+            "CL-orz 14 (魔法少女小圆) [无修]",
+            "CL-orz 13 - YOU CAN (NOT) ADVANCE. (新世纪福音战士) [无修]",
+            "CL-orz 04 (圣诞之吻) [无修]",
+            "CL-orz 6.0 you can (not) advance. (新世纪福音战士) [无修]",
+            "CL-orz 8.0 - you can (not) advance. (新世纪福音战士) [无修]",
+            "CL-orz'1 (君吻)",
+        ) shouldBe listOf(
+            "CL-orz'1 (君吻)",
+            "CL-orz 04 (圣诞之吻) [无修]",
+            "CL-orz 6.0 you can (not) advance. (新世纪福音战士) [无修]",
+            "CL-orz 8.0 - you can (not) advance. (新世纪福音战士) [无修]",
+            "CL-orz 13 - YOU CAN (NOT) ADVANCE. (新世纪福音战士) [无修]",
+            "CL-orz 14 (魔法少女小圆) [无修]",
+        )
+        displayedTitlesSorted(
+            "CL-orz #10 (新世纪福音战士)",
+            "CL-orz #04 (圣诞之吻)",
+            "CL-orz #05 (圣诞之吻)",
+        ) shouldBe listOf(
+            "CL-orz #04 (圣诞之吻)",
+            "CL-orz #05 (圣诞之吻)",
+            "CL-orz #10 (新世纪福音战士)",
+        )
+    }
+
+    @Test
+    fun `title sort keeps unnumbered english titles ending with roman letter before sequels`() {
+        displayedTitlesSorted(
+            "TAKAO OF BLUE STEEL 02 (苍蓝钢铁的琶音)",
+            "TAKAO OF BLUE STEEL (苍蓝钢铁的琶音)",
+        ) shouldBe listOf(
+            "TAKAO OF BLUE STEEL (苍蓝钢铁的琶音)",
+            "TAKAO OF BLUE STEEL 02 (苍蓝钢铁的琶音)",
+        )
+        displayedTitlesSorted(
+            "NPC奸 MOD 2 (上古卷轴5：天际) [无修]",
+            "NPC奸 MOD (上古卷轴5：天际)",
+        ) shouldBe listOf(
+            "NPC奸 MOD (上古卷轴5：天际)",
+            "NPC奸 MOD 2 (上古卷轴5：天际) [无修]",
+        )
+    }
+
+    @Test
+    fun `title sort keeps numeric range collections before later single chapters`() {
+        displayedTitlesSorted(
+            "今泉家 8",
+            "今泉家 7 [无修]",
+            "今泉家 1~7 [无修]",
+        ) shouldBe listOf(
+            "今泉家 1~7 [无修]",
+            "今泉家 7 [无修]",
+            "今泉家 8",
+        )
+    }
+
+    @Test
     fun `legacy translated sorting mode is treated as title sorting`() {
         val manga = Manga.create().copy(chapterFlags = Manga.CHAPTER_SORTING_TRANSLATED_LEGACY)
 
