@@ -549,6 +549,10 @@ class MiennaSyncService(
                                 coverSourcePageIndex = w.coverSourcePageIndex,
                                 customCoverUpdatedAt = w.customCoverUpdatedAt ?: 0L,
                                 dateAdded = w.dateAdded ?: 0L,
+                                chapterSortMode = w.chapterSortMode,
+                                chapterSortDir = w.chapterSortDir,
+                                chapterDisplayMode = w.chapterDisplayMode,
+                                chapterPrefsUpdatedAt = w.chapterPrefsUpdatedAt ?: 0L,
                                 updatedAt = w.updatedAt,
                             )
                         }
@@ -574,6 +578,8 @@ class MiennaSyncService(
                                 customCoverHash = c.customCoverHash,
                                 coverSourcePageIndex = c.coverSourcePageIndex,
                                 customCoverUpdatedAt = c.customCoverUpdatedAt ?: 0L,
+                                customOrder = c.customOrder ?: 0L,
+                                customOrderUpdatedAt = c.customOrderUpdatedAt ?: 0L,
                                 updatedAt = c.updatedAt,
                             )
                         }
@@ -860,6 +866,10 @@ class MiennaSyncService(
                     coverSourcePageIndex = w.coverSourcePageIndex,
                     customCoverUpdatedAt = w.customCoverUpdatedAt ?: 0L,
                     dateAdded = w.dateAdded ?: 0L,
+                    chapterSortMode = w.chapterSortMode,
+                    chapterSortDir = w.chapterSortDir,
+                    chapterDisplayMode = w.chapterDisplayMode,
+                    chapterPrefsUpdatedAt = w.chapterPrefsUpdatedAt ?: 0L,
                     updatedAt = w.updatedAt,
                 )
             }
@@ -885,6 +895,8 @@ class MiennaSyncService(
                     customCoverHash = c.customCoverHash,
                     coverSourcePageIndex = c.coverSourcePageIndex,
                     customCoverUpdatedAt = c.customCoverUpdatedAt ?: 0L,
+                    customOrder = c.customOrder ?: 0L,
+                    customOrderUpdatedAt = c.customOrderUpdatedAt ?: 0L,
                     updatedAt = c.updatedAt,
                 )
             }
@@ -1609,7 +1621,26 @@ class MiennaSyncService(
             }
         }
 
-        val updatedAt = maxOf(favModifiedMs, lastModifiedMs, manga.dateAdded, customCoverUpdatedAt ?: 0L)
+        val memoChapterPrefsAt = MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_CHAPTER_PREFS_AT) ?: 0L
+        val hasExplicitChapterPrefs = manga.chapterFlags != 0L || memoChapterPrefsAt > 0L
+        val (chapterSortMode, chapterSortDir, chapterDisplayMode) = if (hasExplicitChapterPrefs) {
+            MiennaSyncMapper.chapterFlagsToMiennaPrefs(manga.chapterFlags)
+        } else {
+            Triple(null, null, null)
+        }
+        val chapterPrefsUpdatedAt = if (hasExplicitChapterPrefs) {
+            maxOf(memoChapterPrefsAt, lastModifiedMs).coerceAtLeast(1L)
+        } else {
+            null
+        }
+
+        val updatedAt = maxOf(
+            favModifiedMs,
+            lastModifiedMs,
+            manga.dateAdded,
+            customCoverUpdatedAt ?: 0L,
+            chapterPrefsUpdatedAt ?: 0L,
+        )
         if (since > 0L && updatedAt <= since) return null
 
         return WorkSyncDelta(
@@ -1623,6 +1654,10 @@ class MiennaSyncService(
             coverSourcePageIndex = coverSourcePageIndex,
             customCoverUpdatedAt = customCoverUpdatedAt,
             dateAdded = manga.dateAdded.takeIf { it > 0L },
+            chapterSortMode = chapterSortMode,
+            chapterSortDir = chapterSortDir,
+            chapterDisplayMode = chapterDisplayMode,
+            chapterPrefsUpdatedAt = chapterPrefsUpdatedAt,
             updatedAt = updatedAt.coerceAtLeast(1L),
         )
     }
@@ -1637,18 +1672,22 @@ class MiennaSyncService(
     ): ChapterSyncDelta? {
         val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(chapter.lastModifiedAt)
         val memoCoverAt = MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+        val memoCustomOrderAt =
+            MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_ORDER_AT) ?: 0L
         val coverSourcePageIndex =
             MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX)
         val visibilityTs = if (historyHidden) maxOf(lastReadAt + 1L, 1L) else lastReadAt
-        val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs, memoCoverAt)
+        val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs, memoCoverAt, memoCustomOrderAt)
         val hasCustomCover = customCoverHash != null || coverSourcePageIndex != null
+        val hasCustomOrder = chapter.customOrder > 0L || memoCustomOrderAt > 0L
         val hasLocalState = chapter.read ||
             chapter.lastPageRead > 0L ||
             lastReadAt > 0L ||
             historyHidden ||
             chapter.bookmark ||
             !chapter.translatedNameOrNull.isNullOrEmpty() ||
-            hasCustomCover
+            hasCustomCover ||
+            hasCustomOrder
         if (!hasLocalState) return null
         if (since > 0L && updatedAt <= since) return null
 
@@ -1659,6 +1698,11 @@ class MiennaSyncService(
         )
         val effectiveCoverTs = if (hasCustomCover) {
             maxOf(memoCoverAt, updatedAt).coerceAtLeast(1L)
+        } else {
+            null
+        }
+        val effectiveCustomOrderTs = if (hasCustomOrder) {
+            maxOf(memoCustomOrderAt, lastModifiedMs).coerceAtLeast(1L)
         } else {
             null
         }
@@ -1679,6 +1723,8 @@ class MiennaSyncService(
             customCoverHash = customCoverHash,
             coverSourcePageIndex = coverSourcePageIndex,
             customCoverUpdatedAt = effectiveCoverTs,
+            customOrder = if (hasCustomOrder) chapter.customOrder else null,
+            customOrderUpdatedAt = effectiveCustomOrderTs,
             updatedAt = updatedAt.coerceAtLeast(1L),
         )
     }
@@ -1859,11 +1905,41 @@ class MiennaSyncService(
                     }
                 }
 
+                // 同步作品详情篇目排序/显示偏好（仅修改 sorting / dir / display 位，保留筛选位）
+                var nextChapterFlags: Long? = null
+                val remoteChapterPrefsTs = MiennaSyncMapper.clampRemoteTs(sw.chapterPrefsUpdatedAt, now)
+                if (remoteChapterPrefsTs > 0L &&
+                    (sw.chapterSortMode != null || sw.chapterSortDir != null || sw.chapterDisplayMode != null)
+                ) {
+                    val localChapterPrefsAt = MiennaSyncMapper.readMemoLong(
+                        workingMemo,
+                        MiennaSyncMapper.MEMO_KEY_CHAPTER_PREFS_AT,
+                    ) ?: 0L
+                    if (remoteChapterPrefsTs > localChapterPrefsAt) {
+                        val mergedFlags = MiennaSyncMapper.applyMiennaChapterPrefsToFlags(
+                            existingFlags = manga.chapterFlags,
+                            sortMode = sw.chapterSortMode,
+                            sortDir = sw.chapterSortDir,
+                            displayMode = sw.chapterDisplayMode,
+                        )
+                        if (mergedFlags != manga.chapterFlags) {
+                            nextChapterFlags = mergedFlags
+                        }
+                        workingMemo = MiennaSyncMapper.withMemoLong(
+                            workingMemo,
+                            MiennaSyncMapper.MEMO_KEY_CHAPTER_PREFS_AT,
+                            remoteChapterPrefsTs,
+                        )
+                        memoChanged = true
+                    }
+                }
+
                 if (
                     nextFav != null ||
                     nextNotes != null ||
                     nextTitle != null ||
                     nextDateAdded != null ||
+                    nextChapterFlags != null ||
                     nextThumbnailUrl != null ||
                     nextCoverLastModified != null ||
                     memoChanged
@@ -1875,6 +1951,7 @@ class MiennaSyncService(
                             notes = nextNotes,
                             title = nextTitle,
                             dateAdded = nextDateAdded,
+                            chapterFlags = nextChapterFlags,
                             thumbnailUrl = nextThumbnailUrl,
                             coverLastModified = nextCoverLastModified,
                             memo = if (memoChanged) workingMemo else null,
@@ -2054,7 +2131,33 @@ class MiennaSyncService(
                     }
                 }
 
-                if (decision != null || chapterMemoChanged || bumpedVersion != null) {
+                // 同步篇目手动拖拽排位（独立 LWW 时间戳）
+                var nextCustomOrder: Long? = null
+                val remoteOrderTs = MiennaSyncMapper.clampRemoteTs(sc.customOrderUpdatedAt)
+                val localOrderAt = MiennaSyncMapper.readMemoLong(
+                    workingChapterMemo,
+                    MiennaSyncMapper.MEMO_KEY_CUSTOM_ORDER_AT,
+                ) ?: 0L
+                val remoteOrderVal = sc.customOrder.coerceAtLeast(0L)
+                if (remoteOrderTs > localOrderAt && remoteOrderVal != chapter.customOrder) {
+                    nextCustomOrder = remoteOrderVal
+                    workingChapterMemo = MiennaSyncMapper.withMemoLong(
+                        workingChapterMemo,
+                        MiennaSyncMapper.MEMO_KEY_CUSTOM_ORDER_AT,
+                        remoteOrderTs,
+                    )
+                    chapterMemoChanged = true
+                } else if (remoteOrderVal > 0L && chapter.customOrder == 0L && localOrderAt == 0L) {
+                    nextCustomOrder = remoteOrderVal
+                    workingChapterMemo = MiennaSyncMapper.withMemoLong(
+                        workingChapterMemo,
+                        MiennaSyncMapper.MEMO_KEY_CUSTOM_ORDER_AT,
+                        maxOf(remoteOrderTs, sc.updatedAt).coerceAtLeast(1L),
+                    )
+                    chapterMemoChanged = true
+                }
+
+                if (decision != null || chapterMemoChanged || bumpedVersion != null || nextCustomOrder != null) {
                     if (decision?.translatedName != null) {
                         translationsUpdated++
                     }
@@ -2065,6 +2168,7 @@ class MiennaSyncService(
                             bookmark = decision?.bookmark,
                             lastPageRead = decision?.lastPageRead,
                             totalPages = decision?.totalPages,
+                            customOrder = nextCustomOrder,
                             translatedName = decision?.translatedName,
                             markedReadAt = decision?.markedReadAt,
                             version = bumpedVersion,

@@ -487,4 +487,32 @@ class MiennaSyncTest {
             ),
         )
     }
+
+    @Test
+    fun `chapterFlags bitmask converts cleanly to and from Mienna prefs while preserving filter bits`() {
+        val filterBits = tachiyomi.domain.manga.model.Manga.CHAPTER_SHOW_UNREAD or
+            tachiyomi.domain.manga.model.Manga.CHAPTER_SHOW_BOOKMARKED
+        val customFlags = filterBits or
+            tachiyomi.domain.manga.model.Manga.CHAPTER_SORTING_CUSTOM or
+            tachiyomi.domain.manga.model.Manga.CHAPTER_SORT_ASC or
+            tachiyomi.domain.manga.model.Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
+
+        val (sortMode, sortDir, displayMode) = MiennaSyncMapper.chapterFlagsToMiennaPrefs(customFlags)
+        assertEquals("custom", sortMode)
+        assertEquals("asc", sortDir)
+        assertEquals("translated_and_original", displayMode)
+
+        // 写回 import_date + desc + translated_only，必须保留 filterBits 不丢
+        val updated = MiennaSyncMapper.applyMiennaChapterPrefsToFlags(
+            existingFlags = customFlags,
+            sortMode = "import_date",
+            sortDir = "desc",
+            displayMode = "translated_only",
+        )
+        assertEquals(filterBits, updated and (tachiyomi.domain.manga.model.Manga.CHAPTER_UNREAD_MASK or tachiyomi.domain.manga.model.Manga.CHAPTER_BOOKMARKED_MASK))
+        val (m2, d2, dm2) = MiennaSyncMapper.chapterFlagsToMiennaPrefs(updated)
+        assertEquals("import_date", m2)
+        assertEquals("desc", d2)
+        assertEquals("translated_only", dm2)
+    }
 }

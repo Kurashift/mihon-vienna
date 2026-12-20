@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import tachiyomi.domain.manga.model.Manga
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -85,6 +86,8 @@ object MiennaSyncMapper {
     const val MEMO_KEY_CUSTOM_COVER_HASH = "mienna_custom_cover_hash"
     const val MEMO_KEY_COVER_CHAPTER_REL = "mienna_cover_chapter_rel"
     const val MEMO_KEY_COVER_PAGE_INDEX = "mienna_cover_page_index"
+    const val MEMO_KEY_CHAPTER_PREFS_AT = "mienna_chapter_prefs_at"
+    const val MEMO_KEY_CUSTOM_ORDER_AT = "mienna_custom_order_at"
 
     private val WORK_URL_REGEX = Regex("""^/api/v1/works/(\d+)$""")
     private val CHAPTER_URL_REGEX = Regex("""^/api/v1/chapters/(\d+)$""")
@@ -470,6 +473,75 @@ object MiennaSyncMapper {
         if (cleanRel.isNotEmpty()) {
             updated[MEMO_KEY_REL_PATH] = JsonPrimitive(cleanRel)
         }
+        return JsonObject(updated)
+    }
+
+    /**
+     * 将 Mihon `Manga.chapterFlags` 映射为 Mienna PC 的 `(sort_mode, sort_dir, display_mode)` 三元组。
+     */
+    fun chapterFlagsToMiennaPrefs(chapterFlags: Long): Triple<String, String, String> {
+        val sorting = Manga.normalizeChapterSorting(chapterFlags and Manga.CHAPTER_SORTING_MASK)
+        val sortMode = when (sorting) {
+            Manga.CHAPTER_SORTING_CUSTOM -> "custom"
+            Manga.CHAPTER_SORTING_UPLOAD_DATE -> "import_date"
+            else -> "alphabet"
+        }
+        val sortDir = if (sortMode == "custom" || (chapterFlags and Manga.CHAPTER_SORT_DIR_MASK) == Manga.CHAPTER_SORT_ASC) {
+            "asc"
+        } else {
+            "desc"
+        }
+        val displayMode = when (chapterFlags and Manga.CHAPTER_DISPLAY_MASK) {
+            Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY -> "translated_only"
+            Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL -> "translated_and_original"
+            Manga.CHAPTER_DISPLAY_NUMBER -> "chapter_number"
+            else -> "original_only"
+        }
+        return Triple(sortMode, sortDir, displayMode)
+    }
+
+    /**
+     * 将 Mienna PC 传回的篇目排序/显示偏好合入 `existingFlags`（严格保留未读/书签/下载等无关筛选位）。
+     */
+    fun applyMiennaChapterPrefsToFlags(
+        existingFlags: Long,
+        sortMode: String?,
+        sortDir: String?,
+        displayMode: String?,
+    ): Long {
+        var flags = existingFlags
+        when (sortMode?.trim()) {
+            "custom" -> {
+                flags = (flags and Manga.CHAPTER_SORTING_MASK.inv()) or Manga.CHAPTER_SORTING_CUSTOM
+                flags = (flags and Manga.CHAPTER_SORT_DIR_MASK.inv()) or Manga.CHAPTER_SORT_ASC
+            }
+            "import_date" -> {
+                flags = (flags and Manga.CHAPTER_SORTING_MASK.inv()) or Manga.CHAPTER_SORTING_UPLOAD_DATE
+            }
+            "alphabet" -> {
+                flags = (flags and Manga.CHAPTER_SORTING_MASK.inv()) or Manga.CHAPTER_SORTING_ALPHABET
+            }
+        }
+        if (sortMode?.trim() != "custom") {
+            when (sortDir?.trim()) {
+                "asc" -> flags = (flags and Manga.CHAPTER_SORT_DIR_MASK.inv()) or Manga.CHAPTER_SORT_ASC
+                "desc" -> flags = (flags and Manga.CHAPTER_SORT_DIR_MASK.inv()) or Manga.CHAPTER_SORT_DESC
+            }
+        }
+        when (displayMode?.trim()) {
+            "original_only" -> flags = (flags and Manga.CHAPTER_DISPLAY_MASK.inv()) or Manga.CHAPTER_DISPLAY_NAME
+            "chapter_number" -> flags = (flags and Manga.CHAPTER_DISPLAY_MASK.inv()) or Manga.CHAPTER_DISPLAY_NUMBER
+            "translated_and_original" ->
+                flags = (flags and Manga.CHAPTER_DISPLAY_MASK.inv()) or Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
+            "translated_only" ->
+                flags = (flags and Manga.CHAPTER_DISPLAY_MASK.inv()) or Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY
+        }
+        return flags
+    }
+
+    fun withMemoLong(memo: JsonObject, key: String, value: Long): JsonObject {
+        val updated = LinkedHashMap(memo)
+        updated[key] = JsonPrimitive(value)
         return JsonObject(updated)
     }
 }

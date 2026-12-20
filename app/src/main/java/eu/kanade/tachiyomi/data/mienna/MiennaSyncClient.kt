@@ -563,6 +563,10 @@ data class WorkSyncDelta(
     @SerialName("favorite_updated_at") val favoriteUpdatedAt: Long? = null,
     @SerialName("notes_updated_at") val notesUpdatedAt: Long? = null,
     @SerialName("reader_prefs_updated_at") val readerPrefsUpdatedAt: Long? = null,
+    @SerialName("chapter_sort_mode") val chapterSortMode: String? = null,
+    @SerialName("chapter_sort_dir") val chapterSortDir: String? = null,
+    @SerialName("chapter_display_mode") val chapterDisplayMode: String? = null,
+    @SerialName("chapter_prefs_updated_at") val chapterPrefsUpdatedAt: Long? = null,
     @SerialName("updated_at") val updatedAt: Long,
 )
 
@@ -584,6 +588,8 @@ data class ChapterSyncDelta(
     @SerialName("custom_cover_hash") val customCoverHash: String? = null,
     @SerialName("cover_source_page_index") val coverSourcePageIndex: Long? = null,
     @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long? = null,
+    @SerialName("custom_order") val customOrder: Long? = null,
+    @SerialName("custom_order_updated_at") val customOrderUpdatedAt: Long? = null,
     @SerialName("updated_at") val updatedAt: Long,
 )
 
@@ -741,6 +747,10 @@ data class ServerWorkSnapshot(
     @SerialName("cover_source_page_index") val coverSourcePageIndex: Long? = null,
     @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long = 0,
     @SerialName("date_added") val dateAdded: Long = 0,
+    @SerialName("chapter_sort_mode") val chapterSortMode: String? = null,
+    @SerialName("chapter_sort_dir") val chapterSortDir: String? = null,
+    @SerialName("chapter_display_mode") val chapterDisplayMode: String? = null,
+    @SerialName("chapter_prefs_updated_at") val chapterPrefsUpdatedAt: Long = 0,
     @SerialName("updated_at") val updatedAt: Long,
     @SerialName("deleted_at") val deletedAt: Long? = null,
 )
@@ -766,6 +776,8 @@ data class ServerChapterSnapshot(
     @SerialName("custom_cover_hash") val customCoverHash: String? = null,
     @SerialName("cover_source_page_index") val coverSourcePageIndex: Long? = null,
     @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long = 0,
+    @SerialName("custom_order") val customOrder: Long = 0,
+    @SerialName("custom_order_updated_at") val customOrderUpdatedAt: Long = 0,
     @SerialName("updated_at") val updatedAt: Long,
     @SerialName("deleted_at") val deletedAt: Long? = null,
 )
