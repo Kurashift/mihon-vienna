@@ -261,12 +261,12 @@ class MiennaSyncClient(
             .build()
     }
 
-    fun listCloudPeerFiles(
+    fun listCloudRoom(
         baseUrl: String,
         roomId: String,
         authToken: String,
         certPinSha256: ByteArray? = null,
-    ): List<String> {
+    ): CloudDeviceListResponse {
         val base = normalizedBase(baseUrl)
         val http = clientForCloud(certPinSha256)
         val req = Request.Builder()
@@ -276,13 +276,50 @@ class MiennaSyncClient(
             .build()
         http.newCall(req).execute().use { resp ->
             if (resp.code == 401) {
-                throw IOException("同步口令验证未通过，请确认两端填写了完全一致的口令")
+                throw IOException("同步口令不一致，请确认两端填写了完全相同的口令")
             }
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
                 throw IOException("云同步服务器返回异常: HTTP ${resp.code}")
             }
-            return json.decodeFromString<CloudDeviceListResponse>(raw).devices.map { it.filename }
+            return json.decodeFromString<CloudDeviceListResponse>(raw)
+        }
+    }
+
+    fun listCloudPeerFiles(
+        baseUrl: String,
+        roomId: String,
+        authToken: String,
+        certPinSha256: ByteArray? = null,
+    ): List<String> {
+        return listCloudRoom(baseUrl, roomId, authToken, certPinSha256).devices.map { it.filename }
+    }
+
+    fun deleteCloudDevice(
+        baseUrl: String,
+        roomId: String,
+        filename: String,
+        authToken: String,
+        certPinSha256: ByteArray? = null,
+    ): Boolean {
+        val base = normalizedBase(baseUrl)
+        val http = clientForCloud(certPinSha256)
+        val req = Request.Builder()
+            .url("$base/v1/rooms/$roomId/devices/$filename")
+            .header("Authorization", "Bearer $authToken")
+            .delete()
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (resp.code == 405) {
+                throw IOException("当前云同步服务端版本较旧，尚未支持删除旧设备槽位")
+            }
+            if (resp.code == 401) {
+                throw IOException("同步口令不一致，请确认两端填写了完全相同的口令")
+            }
+            if (!resp.isSuccessful) {
+                throw IOException("删除设备槽位失败: HTTP ${resp.code}")
+            }
+            return true
         }
     }
 
@@ -322,7 +359,7 @@ class MiennaSyncClient(
         bytes: ByteArray,
         isWebp: Boolean = false,
         certPinSha256: ByteArray? = null,
-    ) {
+    ): String {
         val http = clientForCloud(certPinSha256)
         val req = Request.Builder()
             .url(url)
@@ -330,9 +367,18 @@ class MiennaSyncClient(
             .put(bytes.toRequestBody(if (isWebp) webpMedia else gzipMedia))
             .build()
         http.newCall(req).execute().use { resp ->
+            val raw = resp.body.string()
+            if (resp.code == 401) {
+                throw IOException("同步口令不一致，请确认两端填写了完全相同的口令")
+            }
+            if (resp.code == 507) {
+                throw IOException("云同步空间已满，可在高级里清理旧设备或调大服务器配额")
+            }
             if (!resp.isSuccessful) {
                 throw IOException("云同步上传失败: HTTP ${resp.code}")
             }
+            val parsed = runCatching { json.decodeFromString<CloudPutResponse>(raw) }.getOrNull()
+            return parsed?.sha256?.takeIf { it.length == 64 } ?: MiennaSyncMapper.sha256Hex(bytes)
         }
     }
 
@@ -407,6 +453,27 @@ class MiennaSyncClient(
             return roomId to authToken
         }
 
+        fun classifyCloudError(err: Throwable): Pair<String, String> {
+            val raw = err.message?.trim().orEmpty().ifEmpty { err.javaClass.simpleName }
+            val lower = raw.lowercase()
+            return when {
+                lower.contains("证书") || lower.contains("certificate") || lower.contains("pin") ||
+                    lower.contains("ssl") || lower.contains("tls") ->
+                    "tls_pin_mismatch" to "服务器证书指纹已变更，请重新扫码或更新云同步地址"
+                lower.contains("401") || lower.contains("口令") ->
+                    "auth_failed" to "同步口令不一致，请确认两端填写了完全相同的口令"
+                lower.contains("507") || lower.contains("quota") || lower.contains("空间已满") ->
+                    "quota_exceeded" to "云同步空间已满，可在高级里清理旧设备或调大服务器配额"
+                lower.contains("系统时间") || lower.contains("时钟") ->
+                    "clock_skew" to raw
+                lower.contains("timeout") || lower.contains("timed out") || lower.contains("connect") ||
+                    lower.contains("unable to resolve") || lower.contains("failed to connect") ||
+                    lower.contains("network") || lower.contains("reset") ->
+                    "network_unreachable" to "暂时无法连接云同步服务器，改动已安全保存在本机"
+                else -> "sync_failed" to raw
+            }
+        }
+
         private fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
             val sb = StringBuilder(64)
@@ -426,11 +493,32 @@ data class CloudEndpoint(
 @Serializable
 data class CloudDeviceItem(
     val filename: String,
-)
+    val size: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    val sha256: String = "",
+) {
+    fun fingerprint(): String {
+        val clean = sha256.trim().lowercase()
+        return if (clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' }) {
+            clean
+        } else {
+            "legacy:$size:$updatedAt"
+        }
+    }
+}
 
 @Serializable
 data class CloudDeviceListResponse(
     val devices: List<CloudDeviceItem> = emptyList(),
+    @SerialName("server_time") val serverTime: Long = 0L,
+)
+
+@Serializable
+data class CloudPutResponse(
+    val ok: Boolean = true,
+    val size: Long = 0L,
+    val sha256: String = "",
+    @SerialName("server_time") val serverTime: Long = 0L,
 )
 
 @Serializable
@@ -468,6 +556,10 @@ data class WorkSyncDelta(
     @SerialName("hidden_updated_at") val hiddenUpdatedAt: Long? = null,
     @SerialName("custom_cover_hash") val customCoverHash: String? = null,
     @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long? = null,
+    @SerialName("title_updated_at") val titleUpdatedAt: Long? = null,
+    @SerialName("favorite_updated_at") val favoriteUpdatedAt: Long? = null,
+    @SerialName("notes_updated_at") val notesUpdatedAt: Long? = null,
+    @SerialName("reader_prefs_updated_at") val readerPrefsUpdatedAt: Long? = null,
     @SerialName("updated_at") val updatedAt: Long,
 )
 

@@ -154,6 +154,18 @@ class MiennaPreferences(
 
     val lastCloudSyncSummary = preferenceStore.getString("mienna_cloud_last_sync_summary", "")
 
+    /** 本地是否存在尚未推送到云端的变更（持久化防杀进程丢脏标）。 */
+    val cloudPendingLocalChanges = preferenceStore.getBoolean("mienna_cloud_pending_local_changes", false)
+
+    /** 上次成功上传至云中继的本机状态包 SHA-256 指纹。 */
+    val cloudLastUploadedSha256 = preferenceStore.getString("mienna_cloud_last_uploaded_sha256", "")
+
+    /** 已成功消费的对端设备包指纹表（JSON Map: filename -> sha256）。 */
+    val cloudConsumedPeerDigestsJson = preferenceStore.getString("mienna_cloud_consumed_peer_digests", "")
+
+    /** 最近一次云同步异常原因（空表示健康）。 */
+    val cloudLastError = preferenceStore.getString("mienna_cloud_last_error", "")
+
     /** 离线错峰中转 WebDAV 配置（与 Mienna PC 共用 `devices/` 与 `covers/` 目录布局）。 */
     val webdavUrl = preferenceStore.getString("mienna_relay_webdav_url", "")
 
@@ -206,9 +218,18 @@ class MiennaPreferences(
     }
 
     fun applyCloudConfig(config: MiennaCloudConfig) {
-        cloudRelayUrl.set(MiennaPairUriParser.normalizeBaseUrl(config.baseUrl))
-        cloudRelayPassphrase.set(config.passphrase.trim())
+        val nextUrl = MiennaPairUriParser.normalizeBaseUrl(config.baseUrl)
+        val nextPass = config.passphrase.trim()
+        val changed = nextUrl != cloudRelayUrl.get().trim() || nextPass != cloudRelayPassphrase.get().trim()
+        cloudRelayUrl.set(nextUrl)
+        cloudRelayPassphrase.set(nextPass)
         cloudRelayEnabled.set(true)
+        if (changed) {
+            cloudLastUploadedSha256.set("")
+            cloudConsumedPeerDigestsJson.set("")
+            cloudLastError.set("")
+            cloudPendingLocalChanges.set(true)
+        }
     }
 
     fun isWebdavConfigured(): Boolean {

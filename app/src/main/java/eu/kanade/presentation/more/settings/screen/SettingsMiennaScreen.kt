@@ -37,9 +37,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
@@ -89,11 +91,13 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.util.LocalBackPress
 import eu.kanade.presentation.util.relativeTimeSpanString
+import eu.kanade.tachiyomi.data.mienna.CloudDeviceItem
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
 import eu.kanade.tachiyomi.data.mienna.MiennaLanShareService
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncChannel
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncMapper
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
@@ -165,6 +169,8 @@ object SettingsMiennaScreen : SearchableSettings {
         val cloudUrlPref by preferences.cloudRelayUrl.collectAsState()
         val cloudPassPref by preferences.cloudRelayPassphrase.collectAsState()
         val lastCloudSyncAt by preferences.lastCloudSyncAt.collectAsState()
+        val cloudPendingChanges by preferences.cloudPendingLocalChanges.collectAsState()
+        val cloudLastError by preferences.cloudLastError.collectAsState()
 
         val webdavUrlPref by preferences.webdavUrl.collectAsState()
         val webdavUserPref by preferences.webdavUsername.collectAsState()
@@ -264,13 +270,21 @@ object SettingsMiennaScreen : SearchableSettings {
             preferences.cloudRelayUrl.set(normalizedUrl)
             preferences.cloudRelayPassphrase.set(trimmedPass)
             scope.launch {
-                runCatching { syncService.syncViaCloudRelay() }
+                runCatching { syncService.syncViaCloudRelay(forceCheckLocal = true) }
                     .onSuccess { report ->
                         val pulled =
                             report.pulledWorksUpdated + report.pulledChaptersUpdated + report.pulledMarksUpdated
-                        context.toast(
-                            context.stringResource(MR.strings.mienna_sync_done, report.pushedChaptersApplied, pulled),
-                        )
+                        if (report.skippedUpload && pulled == 0) {
+                            context.toast(MR.strings.mienna_sync_up_to_date)
+                        } else {
+                            context.toast(
+                                context.stringResource(
+                                    MR.strings.mienna_sync_done,
+                                    report.pushedChaptersApplied,
+                                    pulled,
+                                ),
+                            )
+                        }
                     }
                     .onFailure { err ->
                         context.toast(
@@ -368,6 +382,8 @@ object SettingsMiennaScreen : SearchableSettings {
                         SyncTab.CLOUD -> CloudSyncTabContent(
                             enabled = cloudEnabled,
                             isSyncing = isCloudSyncing,
+                            pendingSync = cloudEnabled && cloudPendingChanges,
+                            lastError = if (cloudEnabled) cloudLastError else "",
                             lastSyncAt = lastCloudSyncAt,
                             urlDraft = cloudUrlDraft,
                             onUrlChange = { cloudUrlDraft = it },
@@ -379,6 +395,7 @@ object SettingsMiennaScreen : SearchableSettings {
                             onSyncNow = ::runCloudSync,
                             onDisable = {
                                 preferences.cloudRelayEnabled.set(false)
+                                preferences.cloudLastError.set("")
                                 context.toast(MR.strings.mienna_cloud_disabled)
                             },
                             onScanQr = ::openQrScanner,
@@ -495,6 +512,9 @@ object SettingsMiennaScreen : SearchableSettings {
         }
 
         if (showAdvancedDialog) {
+            val selfFileName = remember {
+                "${MiennaSyncMapper.sanitizeFilename(preferences.getOrCreateClientId())}.json.gz"
+            }
             AdvancedSyncDialog(
                 lanUrl = baseUrl,
                 lanToken = bearerToken,
@@ -502,6 +522,10 @@ object SettingsMiennaScreen : SearchableSettings {
                 isLanPaired = isLanPaired,
                 isLanBusy = isLanSyncing || isTestingLan,
                 unmatchedCount = lastUnmatchedReport.lines().count { it.isNotBlank() },
+                cloudEnabled = cloudEnabled && cloudUrlPref.isNotBlank() && cloudPassPref.trim().length >= 4,
+                selfCloudFileName = selfFileName,
+                onLoadCloudDevices = { syncService.listCloudRoomDevices() },
+                onDeleteCloudDevice = { fname -> syncService.deleteCloudRoomDevice(fname) },
                 webdavUrl = webdavUrlPref,
                 webdavUser = webdavUserPref,
                 webdavPass = webdavPassPref,
@@ -649,6 +673,8 @@ private fun SegmentTabButton(
 private fun LivePulseIndicator(
     active: Boolean,
     syncing: Boolean,
+    pending: Boolean = false,
+    hasError: Boolean = false,
 ) {
     if (syncing) {
         CircularProgressIndicator(
@@ -656,6 +682,34 @@ private fun LivePulseIndicator(
             strokeWidth = 2.dp,
             color = MaterialTheme.colorScheme.primary,
         )
+        return
+    }
+    if (hasError) {
+        Box(
+            modifier = Modifier.size(18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.error),
+            )
+        }
+        return
+    }
+    if (pending) {
+        Box(
+            modifier = Modifier.size(18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondary),
+            )
+        }
         return
     }
     if (!active) {
@@ -717,6 +771,8 @@ private fun LivePulseIndicator(
 private fun CloudSyncTabContent(
     enabled: Boolean,
     isSyncing: Boolean,
+    pendingSync: Boolean,
+    lastError: String,
     lastSyncAt: Long,
     urlDraft: String,
     onUrlChange: (String) -> Unit,
@@ -730,6 +786,7 @@ private fun CloudSyncTabContent(
     onScanQr: () -> Unit,
     onImportCode: () -> Unit,
 ) {
+    val hasError = lastError.isNotBlank()
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         // 运行状态卡
         Surface(
@@ -737,54 +794,88 @@ private fun CloudSyncTabContent(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    LivePulseIndicator(active = enabled, syncing = isSyncing)
-                    Column {
-                        Text(
-                            text = when {
-                                isSyncing -> stringResource(MR.strings.mienna_syncing)
-                                enabled -> stringResource(MR.strings.mienna_status_running)
-                                else -> stringResource(MR.strings.mienna_status_off)
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        LivePulseIndicator(
+                            active = enabled,
+                            syncing = isSyncing,
+                            pending = pendingSync,
+                            hasError = hasError,
                         )
-                        if (lastSyncAt > 0L && !isSyncing) {
+                        Column {
                             Text(
-                                text = relativeTimeSpanString(lastSyncAt),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = when {
+                                    isSyncing -> stringResource(MR.strings.mienna_syncing)
+                                    hasError -> stringResource(MR.strings.mienna_status_error)
+                                    pendingSync -> stringResource(MR.strings.mienna_status_pending)
+                                    enabled -> stringResource(MR.strings.mienna_status_synced)
+                                    else -> stringResource(MR.strings.mienna_status_off)
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
+                            if (!isSyncing) {
+                                val sub = when {
+                                    pendingSync -> stringResource(MR.strings.mienna_status_pending_hint)
+                                    lastSyncAt > 0L -> relativeTimeSpanString(lastSyncAt)
+                                    else -> null
+                                }
+                                if (sub != null) {
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (enabled && !isSyncing) {
+                            TextButton(onClick = onDisable) {
+                                Text(text = stringResource(MR.strings.mienna_cloud_disable))
+                            }
+                        }
+                        Button(
+                            onClick = onSyncNow,
+                            enabled = canSync,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(text = stringResource(MR.strings.mienna_sync_now))
                         }
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (enabled && !isSyncing) {
-                        TextButton(onClick = onDisable) {
-                            Text(text = stringResource(MR.strings.mienna_cloud_disable))
-                        }
-                    }
-                    Button(
-                        onClick = onSyncNow,
-                        enabled = canSync,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                if (hasError && !isSyncing) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(text = stringResource(MR.strings.mienna_sync_now))
+                        Text(
+                            text = lastError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
                     }
                 }
             }
@@ -1116,6 +1207,10 @@ private fun AdvancedSyncDialog(
     isLanPaired: Boolean,
     isLanBusy: Boolean,
     unmatchedCount: Int,
+    cloudEnabled: Boolean,
+    selfCloudFileName: String,
+    onLoadCloudDevices: suspend () -> List<CloudDeviceItem>,
+    onDeleteCloudDevice: suspend (String) -> Boolean,
     webdavUrl: String,
     webdavUser: String,
     webdavPass: String,
@@ -1129,11 +1224,32 @@ private fun AdvancedSyncDialog(
     onRotateShareKey: () -> Unit,
     onRunWebdav: (String, String, String) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var urlDraft by remember(lanUrl) { mutableStateOf(lanUrl) }
     var tokenDraft by remember(lanToken) { mutableStateOf(lanToken) }
     var davUrlDraft by remember(webdavUrl) { mutableStateOf(webdavUrl) }
     var davUserDraft by remember(webdavUser) { mutableStateOf(webdavUser) }
     var davPassDraft by remember(webdavPass) { mutableStateOf(webdavPass) }
+    var roomDevices by remember { mutableStateOf<List<CloudDeviceItem>>(emptyList()) }
+    var devicesLoading by remember { mutableStateOf(false) }
+    var devicesError by remember { mutableStateOf<String?>(null) }
+    var deletingFile by remember { mutableStateOf<String?>(null) }
+
+    fun reloadDevices() {
+        if (!cloudEnabled) return
+        scope.launch {
+            devicesLoading = true
+            devicesError = null
+            runCatching { onLoadCloudDevices() }
+                .onSuccess { roomDevices = it }
+                .onFailure { devicesError = it.message ?: it.javaClass.simpleName }
+            devicesLoading = false
+        }
+    }
+
+    LaunchedEffect(cloudEnabled) {
+        if (cloudEnabled) reloadDevices()
+    }
 
     val qualityOptions = listOf(
         0 to stringResource(MR.strings.mienna_quality_original),
@@ -1237,6 +1353,96 @@ private fun AdvancedSyncDialog(
                     if (unmatchedCount > 0) {
                         OutlinedButton(onClick = onViewUnmatched) {
                             Text(text = stringResource(MR.strings.mienna_unmatched_count, unmatchedCount))
+                        }
+                    }
+                }
+
+                if (cloudEnabled) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(MR.strings.mienna_room_devices),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        IconButton(
+                            onClick = { reloadDevices() },
+                            enabled = !devicesLoading,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    if (!devicesError.isNullOrBlank()) {
+                        Text(
+                            text = devicesError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    for (dev in roomDevices) {
+                        val isSelf = dev.filename == selfCloudFileName
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = dev.filename.removeSuffix(".json.gz") +
+                                        if (isSelf) " (${stringResource(MR.strings.mienna_device_self)})" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append("${(dev.size / 1024L).coerceAtLeast(1L)} KB")
+                                        if (dev.updatedAt > 0L) {
+                                            append(" · ")
+                                            append(relativeTimeSpanString(dev.updatedAt))
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (!isSelf) {
+                                IconButton(
+                                    enabled = deletingFile != dev.filename,
+                                    onClick = {
+                                        scope.launch {
+                                            deletingFile = dev.filename
+                                            devicesError = null
+                                            runCatching { onDeleteCloudDevice(dev.filename) }
+                                                .onSuccess {
+                                                    roomDevices = roomDevices.filterNot { it.filename == dev.filename }
+                                                }
+                                                .onFailure {
+                                                    devicesError = it.message ?: it.javaClass.simpleName
+                                                }
+                                            deletingFile = null
+                                        }
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

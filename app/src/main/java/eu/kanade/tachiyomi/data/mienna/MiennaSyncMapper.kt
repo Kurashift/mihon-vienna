@@ -165,32 +165,35 @@ object MiennaSyncMapper {
     fun resolveChapterMerge(
         local: LocalChapterSnapshot,
         server: ServerChapterSnapshot,
+        nowMs: Long = System.currentTimeMillis(),
     ): ChapterMergeDecision? {
         if (server.deletedAt != null) return null
 
+        val serverUpdatedAt = clampRemoteTs(server.updatedAt, nowMs)
         val localTrans = local.translatedName?.trim()?.takeIf { it.isNotEmpty() }
         val serverTrans = server.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
         val nextTranslatedName = when {
             serverTrans == null -> null
             localTrans == null -> serverTrans
-            serverTrans != localTrans && server.updatedAt > local.updatedAtMs -> serverTrans
+            serverTrans != localTrans && serverUpdatedAt > local.updatedAtMs -> serverTrans
             else -> null
         }
 
-        val serverLastReadAt = server.lastReadAt ?: 0L
-        val serverLastOpenedAt = server.lastOpenedAt ?: 0L
+        val serverLastReadAt = server.lastReadAt?.let { clampRemoteTs(it, nowMs) } ?: 0L
+        val serverLastOpenedAt = server.lastOpenedAt?.let { clampRemoteTs(it, nowMs) } ?: 0L
         val serverActivityAt = maxOf(serverLastReadAt, serverLastOpenedAt)
         val serverLastPage1Based = miennaToMihonLastPageRead(
             serverReadPage = server.readPage,
             serverIsRead = server.isRead,
             serverPageCount = server.pageCount,
-            serverLastReadAt = server.lastReadAt,
+            serverLastReadAt = serverLastReadAt.takeIf { it > 0L },
             localTotalPages = local.totalPages,
-            serverLastOpenedAt = server.lastOpenedAt,
+            serverLastOpenedAt = serverLastOpenedAt.takeIf { it > 0L },
         )
 
+        val clampedHistoryVisUpdatedAt = clampRemoteTs(server.historyVisibilityUpdatedAt, nowMs)
         val remoteHistoryHidden = server.historyHiddenAt != null &&
-            server.historyVisibilityUpdatedAt > maxOf(local.lastReadAtMs, serverActivityAt)
+            clampedHistoryVisUpdatedAt > maxOf(local.lastReadAtMs, serverActivityAt)
 
         var nextRead: Boolean? = null
         var nextLastPageRead: Long? = null
@@ -256,6 +259,13 @@ object MiennaSyncMapper {
             hideHistory = hideHistory,
         )
         return decision.takeIf { it.hasChanges }
+    }
+
+    const val MAX_FUTURE_SKEW_MS = 5L * 60L * 1000L
+
+    /** 钳位异常超前时间戳，防止单台系统时钟错误的设备锁死 LWW。 */
+    fun clampRemoteTs(ts: Long, nowMs: Long = System.currentTimeMillis()): Long {
+        return if (ts > nowMs + MAX_FUTURE_SKEW_MS) nowMs else ts
     }
 
     fun sha256Hex(bytes: ByteArray): String {

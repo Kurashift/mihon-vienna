@@ -289,4 +289,36 @@ class MiennaSyncTest {
         assertTrue(hideDecision?.hideHistory == true)
         assertNull(hideDecision?.historyLastReadAt)
     }
+
+    @Test
+    fun `clock skew clamping error classification and cloud device digest work reliably`() {
+        val now = 1_800_000_000_000L
+        val normalTs = now + 60_000L
+        val farFutureTs = now + 365L * 24L * 3600L * 1000L
+        assertEquals(normalTs, MiennaSyncMapper.clampRemoteTs(normalTs, now))
+        assertEquals(now, MiennaSyncMapper.clampRemoteTs(farFutureTs, now))
+
+        assertEquals(
+            "tls_pin_mismatch",
+            MiennaSyncClient.classifyCloudError(RuntimeException("云同步服务器证书指纹不匹配")).first,
+        )
+        assertEquals(
+            "auth_failed",
+            MiennaSyncClient.classifyCloudError(RuntimeException("HTTP 401 Unauthorized")).first,
+        )
+        assertEquals(
+            "quota_exceeded",
+            MiennaSyncClient.classifyCloudError(RuntimeException("HTTP 507 quota exceeded")).first,
+        )
+        assertEquals(
+            "network_unreachable",
+            MiennaSyncClient.classifyCloudError(RuntimeException("Failed to connect: timeout")).first,
+        )
+
+        val hex64 = "0123456789abcdef".repeat(4)
+        val modern = CloudDeviceItem(filename = "pc.json.gz", size = 1024, updatedAt = 99L, sha256 = hex64)
+        assertEquals(hex64, modern.fingerprint())
+        val legacy = CloudDeviceItem(filename = "old.json.gz", size = 512, updatedAt = 88L, sha256 = "")
+        assertEquals("legacy:512:88", legacy.fingerprint())
+    }
 }
