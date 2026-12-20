@@ -221,6 +221,29 @@ class RandomSelectionCooldownTest {
         assertTrue(preference.get().count { it == '{' } == 1)
     }
 
+    @Test
+    fun `export and merge external cooldown entries respect window and max timestamp`() {
+        var now = 10_000L
+        val preference = InMemoryPreferenceStore().getString("random_selection_cooldown")
+        val cooldown = RandomSelectionCooldown(preference, now = { now }, randomIndex = { 0 })
+
+        cooldown.rememberManga(1L)
+        now = 20_000L
+        val merged = cooldown.mergeExternalEntries(
+            listOf(
+                1L to 15_000L, // 更新本地已有作品时间戳
+                2L to 18_000L, // 新增对端作品
+                3L to -70 * 60 * 1000L, // 超出 1 小时窗口，忽略
+            ),
+        )
+        assertEquals(2, merged)
+
+        val exported = cooldown.exportActiveEntries().toMap()
+        assertEquals(15_000L, exported[1L])
+        assertEquals(18_000L, exported[2L])
+        assertNull(exported[3L])
+    }
+
     private fun createCooldown(now: () -> Long = { 0L }): RandomSelectionCooldown {
         val preference = InMemoryPreferenceStore().getString("random_selection_cooldown")
         return RandomSelectionCooldown(

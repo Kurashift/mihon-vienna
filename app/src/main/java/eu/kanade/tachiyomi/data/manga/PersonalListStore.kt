@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.data.Database
 import tachiyomi.data.subscribeToOne
@@ -110,6 +112,12 @@ data class PersonalListSnapshot(
     val items: List<PersonalListItem>,
 )
 
+@Serializable
+data class PersonalListTombstoneState(
+    val deletedLists: Map<String, Long> = emptyMap(),
+    val deletedItems: Map<String, Long> = emptyMap(),
+)
+
 /**
  * 数据库驱动的自定义个人清单仓库。
  *
@@ -125,7 +133,9 @@ class PersonalListStore(
     private val defaultDroppedName: String,
     private val defaultAuthorsName: String,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val deletionTombstonePreference: Preference<String>? = null,
 ) {
+    private val tombstoneJson = Json { ignoreUnknownKeys = true }
     private val writeMutex = Mutex()
     private val _lists = MutableStateFlow<List<PersonalList>>(emptyList())
     val lists: StateFlow<List<PersonalList>> = _lists.asStateFlow()
@@ -228,6 +238,7 @@ class PersonalListStore(
             createdAt = createdAt,
         )
         val id = database.personal_listsQueries.lastInsertRowId().awaitAsOne()
+        removeListTombstoneLocked(slug, trimmed)
         refreshLocked()
         _lists.value.first { it.id == id }
     }
@@ -268,9 +279,15 @@ class PersonalListStore(
         }
     }
 
-    suspend fun deleteList(listId: Long) {
+    suspend fun deleteList(listId: Long, recordTombstone: Boolean = true) {
         writeMutex.withLock {
             ensureInitializedLocked()
+            if (recordTombstone) {
+                val target = readLists().firstOrNull { it.id == listId }
+                if (target != null) {
+                    recordListTombstoneLocked(target.slug, target.name, System.currentTimeMillis())
+                }
+            }
             database.personal_listsQueries.deleteList(listId)
             refreshLocked()
         }
@@ -308,6 +325,18 @@ class PersonalListStore(
                         addedAt = existing?.addedAt ?: now,
                     )
                 }
+            }
+            val listById = readLists().associateBy { it.id }
+            if (toRemove.isNotEmpty()) {
+                val removedItems = toRemove.mapNotNull { currentByList[it] }
+                recordRemovedItemsTombstonesLocked(removedItems, listById, now)
+            }
+            if (targetListIds.isNotEmpty()) {
+                val updatedItems = readItems().filter {
+                    it.mangaId == mangaId && it.chapterId == null &&
+                        it.listId in targetListIds
+                }
+                clearActiveItemsTombstonesLocked(updatedItems, listById)
             }
             refreshLocked()
         }
@@ -389,6 +418,17 @@ class PersonalListStore(
                     }
                 }
             }
+            val listById = readLists().associateBy { it.id }
+            if (toRemove.isNotEmpty()) {
+                val removedItems = existingByKey.values.filter { it.listId in toRemove }
+                recordRemovedItemsTombstonesLocked(removedItems, listById, now)
+            }
+            if (targetListIds.isNotEmpty()) {
+                val activeItems = readItems().filter {
+                    it.mangaId == mangaId && it.chapterId in chapterIdSet && it.listId in targetListIds
+                }
+                clearActiveItemsTombstonesLocked(activeItems, listById)
+            }
             refreshLocked()
         }
     }
@@ -432,10 +472,21 @@ class PersonalListStore(
         }
     }
 
-    suspend fun removeItems(itemIds: Collection<Long>) {
+    suspend fun removeItems(itemIds: Collection<Long>, recordTombstone: Boolean = true) {
         if (itemIds.isEmpty()) return
         writeMutex.withLock {
             ensureInitializedLocked()
+            if (recordTombstone) {
+                val idSet = itemIds.toHashSet()
+                val removed = readItems().filter { it.id in idSet }
+                if (removed.isNotEmpty()) {
+                    recordRemovedItemsTombstonesLocked(
+                        items = removed,
+                        listById = readLists().associateBy { it.id },
+                        deletedAt = System.currentTimeMillis(),
+                    )
+                }
+            }
             database.personal_listsQueries.removeItemsByIds(itemIds)
             refreshLocked()
         }
@@ -446,6 +497,8 @@ class PersonalListStore(
         if (movable.isEmpty()) return
         writeMutex.withLock {
             ensureInitializedLocked()
+            val now = System.currentTimeMillis()
+            val listById = readLists().associateBy { it.id }
             database.transaction {
                 movable.forEach { item ->
                     if (item.chapterId == null) {
@@ -467,13 +520,29 @@ class PersonalListStore(
                 }
                 database.personal_listsQueries.removeItemsByIds(movable.map { it.id })
             }
+            recordRemovedItemsTombstonesLocked(movable, listById, now)
+            val targetList = listById[targetListId]
+            if (targetList != null) {
+                val movedToTarget = movable.map { it.copy(listId = targetListId) }
+                clearActiveItemsTombstonesLocked(movedToTarget, listById)
+            }
             refreshLocked()
         }
     }
 
-    suspend fun clearList(listId: Long) {
+    suspend fun clearList(listId: Long, recordTombstone: Boolean = true) {
         writeMutex.withLock {
             ensureInitializedLocked()
+            if (recordTombstone) {
+                val removed = readItems().filter { it.listId == listId }
+                if (removed.isNotEmpty()) {
+                    recordRemovedItemsTombstonesLocked(
+                        items = removed,
+                        listById = readLists().associateBy { it.id },
+                        deletedAt = System.currentTimeMillis(),
+                    )
+                }
+            }
             database.personal_listsQueries.clearList(listId)
             refreshLocked()
         }
@@ -510,6 +579,149 @@ class PersonalListStore(
             lists = readLists(),
             items = readItems(),
         )
+    }
+
+    suspend fun exportTombstones(): PersonalListTombstoneState = writeMutex.withLock {
+        readTombstonesLocked()
+    }
+
+    suspend fun recordExternalListDeletion(slug: String?, name: String, deletedAt: Long) = writeMutex.withLock {
+        recordListTombstoneLocked(slug, name, deletedAt)
+    }
+
+    suspend fun recordExternalItemDeletion(
+        listSlug: String?,
+        listName: String,
+        workRelPath: String?,
+        chapterRelPath: String?,
+        deletedAt: Long,
+    ) = writeMutex.withLock {
+        val pref = deletionTombstonePreference ?: return@withLock
+        val listKey = tombstoneListKey(listSlug, listName)
+        val itemKey = tombstoneItemKeyFromRel(listKey, workRelPath, chapterRelPath) ?: return@withLock
+        val state = readTombstonesLocked()
+        val next = state.deletedItems.toMutableMap()
+        val prev = next[itemKey] ?: 0L
+        if (deletedAt > prev) {
+            next[itemKey] = deletedAt
+            writeTombstonesLocked(pref, state.copy(deletedItems = next))
+        }
+    }
+
+    suspend fun clearExternalListTombstone(slug: String?, name: String) = writeMutex.withLock {
+        removeListTombstoneLocked(slug, name)
+    }
+
+    suspend fun clearExternalItemTombstone(
+        listSlug: String?,
+        listName: String,
+        workRelPath: String?,
+        chapterRelPath: String?,
+    ) = writeMutex.withLock {
+        val pref = deletionTombstonePreference ?: return@withLock
+        val listKey = tombstoneListKey(listSlug, listName)
+        val itemKey = tombstoneItemKeyFromRel(listKey, workRelPath, chapterRelPath) ?: return@withLock
+        val state = readTombstonesLocked()
+        if (itemKey in state.deletedItems) {
+            val next = state.deletedItems.toMutableMap()
+            next.remove(itemKey)
+            writeTombstonesLocked(pref, state.copy(deletedItems = next))
+        }
+    }
+
+    private fun readTombstonesLocked(): PersonalListTombstoneState {
+        val raw = deletionTombstonePreference?.get()?.trim().orEmpty()
+        if (raw.isEmpty()) return PersonalListTombstoneState()
+        return runCatching {
+            tombstoneJson.decodeFromString<PersonalListTombstoneState>(raw)
+        }.getOrDefault(PersonalListTombstoneState())
+    }
+
+    private fun writeTombstonesLocked(pref: Preference<String>, state: PersonalListTombstoneState) {
+        if (state.deletedLists.isEmpty() && state.deletedItems.isEmpty()) {
+            pref.set("")
+            return
+        }
+        val trimmedLists = if (state.deletedLists.size > 200) {
+            state.deletedLists.entries.sortedByDescending { it.value }.take(200).associate { it.key to it.value }
+        } else {
+            state.deletedLists
+        }
+        val trimmedItems = if (state.deletedItems.size > 2000) {
+            state.deletedItems.entries.sortedByDescending { it.value }.take(2000).associate { it.key to it.value }
+        } else {
+            state.deletedItems
+        }
+        pref.set(tombstoneJson.encodeToString(PersonalListTombstoneState(trimmedLists, trimmedItems)))
+    }
+
+    private fun recordListTombstoneLocked(slug: String?, name: String, deletedAt: Long) {
+        val pref = deletionTombstonePreference ?: return
+        val key = tombstoneListKey(slug, name)
+        val state = readTombstonesLocked()
+        val next = state.deletedLists.toMutableMap()
+        if (deletedAt > (next[key] ?: 0L)) {
+            next[key] = deletedAt
+            writeTombstonesLocked(pref, state.copy(deletedLists = next))
+        }
+    }
+
+    private fun removeListTombstoneLocked(slug: String?, name: String) {
+        val pref = deletionTombstonePreference ?: return
+        val key = tombstoneListKey(slug, name)
+        val state = readTombstonesLocked()
+        if (key in state.deletedLists) {
+            val next = state.deletedLists.toMutableMap()
+            next.remove(key)
+            writeTombstonesLocked(pref, state.copy(deletedLists = next))
+        }
+    }
+
+    private fun recordRemovedItemsTombstonesLocked(
+        items: Collection<PersonalListItem>,
+        listById: Map<Long, PersonalList>,
+        deletedAt: Long,
+    ) {
+        val pref = deletionTombstonePreference ?: return
+        val state = readTombstonesLocked()
+        val next = state.deletedItems.toMutableMap()
+        var changed = false
+        for (item in items) {
+            if (item.mangaSource != LocalSource.ID) continue
+            val list = listById[item.listId] ?: continue
+            val listKey = tombstoneListKey(list.slug, list.name)
+            val itemKey = tombstoneItemKeyFromRel(listKey, item.mangaUrl, item.chapterUrl) ?: continue
+            if (deletedAt > (next[itemKey] ?: 0L)) {
+                next[itemKey] = deletedAt
+                changed = true
+            }
+        }
+        if (changed) {
+            writeTombstonesLocked(pref, state.copy(deletedItems = next))
+        }
+    }
+
+    private fun clearActiveItemsTombstonesLocked(
+        items: Collection<PersonalListItem>,
+        listById: Map<Long, PersonalList>,
+    ) {
+        val pref = deletionTombstonePreference ?: return
+        val state = readTombstonesLocked()
+        if (state.deletedItems.isEmpty()) return
+        val next = state.deletedItems.toMutableMap()
+        var changed = false
+        for (item in items) {
+            if (item.mangaSource != LocalSource.ID) continue
+            val list = listById[item.listId] ?: continue
+            val listKey = tombstoneListKey(list.slug, list.name)
+            val itemKey = tombstoneItemKeyFromRel(listKey, item.mangaUrl, item.chapterUrl) ?: continue
+            if (next.remove(itemKey) != null) {
+                changed = true
+            }
+        }
+        if (changed) {
+            writeTombstonesLocked(pref, state.copy(deletedItems = next))
+        }
     }
 
     private suspend fun refresh() {
@@ -595,5 +807,25 @@ class PersonalListStore(
         const val DEFAULT_MARKS_LIST_SLUG = "default_marks"
         const val PRESET_DROPPED_SLUG = "preset_dropped"
         const val PRESET_AUTHORS_SLUG = "preset_authors"
+
+        private fun normalizeRel(raw: String): String =
+            raw.trim().replace('\\', '/').trim('/')
+
+        fun tombstoneListKey(slug: String?, name: String): String {
+            val cleanSlug = slug?.trim().orEmpty()
+            return if (cleanSlug.isNotEmpty()) "slug:$cleanSlug" else "name:${name.trim()}"
+        }
+
+        fun tombstoneItemKeyFromRel(
+            listKey: String,
+            workRelPath: String?,
+            chapterRelPath: String?,
+        ): String? {
+            val cleanCh = chapterRelPath?.let(::normalizeRel)?.takeIf { it.isNotEmpty() }
+            if (cleanCh != null) return "$listKey|c:$cleanCh"
+            val cleanW = workRelPath?.let(::normalizeRel)?.takeIf { it.isNotEmpty() }
+            if (cleanW != null) return "$listKey|w:$cleanW"
+            return null
+        }
     }
 }

@@ -49,6 +49,7 @@ data class LocalChapterSnapshot(
     val lastReadAtMs: Long,
     val updatedAtMs: Long,
     val bookmark: Boolean = false,
+    val historyHidden: Boolean = false,
 )
 
 data class ChapterMergeDecision(
@@ -59,6 +60,7 @@ data class ChapterMergeDecision(
     val markedReadAt: Long?,
     val historyLastReadAt: Long?,
     val bookmark: Boolean? = null,
+    val hideHistory: Boolean = false,
 ) {
     val hasChanges: Boolean
         get() = read != null ||
@@ -67,7 +69,8 @@ data class ChapterMergeDecision(
             translatedName != null ||
             markedReadAt != null ||
             historyLastReadAt != null ||
-            bookmark != null
+            bookmark != null ||
+            hideHistory
 }
 
 /**
@@ -133,6 +136,7 @@ object MiennaSyncMapper {
         serverPageCount: Long,
         serverLastReadAt: Long?,
         localTotalPages: Long,
+        serverLastOpenedAt: Long? = null,
     ): Long {
         val effectiveTotal = when {
             localTotalPages > 0L -> localTotalPages
@@ -142,7 +146,9 @@ object MiennaSyncMapper {
         if (serverIsRead) {
             return if (effectiveTotal > 0L) effectiveTotal else (serverReadPage + 1L).coerceAtLeast(1L)
         }
-        val hasProgress = serverReadPage > 0L || (serverLastReadAt != null && serverLastReadAt > 0L)
+        val hasProgress = serverReadPage > 0L ||
+            (serverLastReadAt != null && serverLastReadAt > 0L) ||
+            (serverLastOpenedAt != null && serverLastOpenedAt > 0L)
         if (!hasProgress) return 0L
         val converted = (serverReadPage + 1L).coerceAtLeast(1L)
         return if (effectiveTotal > 0L) converted.coerceAtMost(effectiveTotal) else converted
@@ -153,7 +159,8 @@ object MiennaSyncMapper {
      * 规则与 Mienna PC `crates/mienna-core/src/sync/mod.rs` 对称：
      * 1. 译名：非空优先 + LWW，空值绝不抹除手机已有译名；
      * 2. 阅读状态：`is_read = true` 优先防进度倒退；
-     * 3. 页级进度：`last_read_at` 较新胜出；同时间戳取较大页码。
+     * 3. 历史时间：统一取 `max(last_read_at, last_opened_at)`，覆盖仅打开第 1 页与已读复读场景，
+     *    同时尊重远端更新的历史隐藏墓碑。
      */
     fun resolveChapterMerge(
         local: LocalChapterSnapshot,
@@ -171,13 +178,19 @@ object MiennaSyncMapper {
         }
 
         val serverLastReadAt = server.lastReadAt ?: 0L
+        val serverLastOpenedAt = server.lastOpenedAt ?: 0L
+        val serverActivityAt = maxOf(serverLastReadAt, serverLastOpenedAt)
         val serverLastPage1Based = miennaToMihonLastPageRead(
             serverReadPage = server.readPage,
             serverIsRead = server.isRead,
             serverPageCount = server.pageCount,
             serverLastReadAt = server.lastReadAt,
             localTotalPages = local.totalPages,
+            serverLastOpenedAt = server.lastOpenedAt,
         )
+
+        val remoteHistoryHidden = server.historyHiddenAt != null &&
+            server.historyVisibilityUpdatedAt > maxOf(local.lastReadAtMs, serverActivityAt)
 
         var nextRead: Boolean? = null
         var nextLastPageRead: Long? = null
@@ -189,26 +202,33 @@ object MiennaSyncMapper {
             if (serverLastPage1Based != local.lastPageRead) {
                 nextLastPageRead = serverLastPage1Based
             }
-            val readTimestamp = serverLastReadAt.takeIf { it > 0L } ?: server.updatedAt
+            val readTimestamp = serverActivityAt.takeIf { it > 0L } ?: server.updatedAt
             if (readTimestamp > 0L) {
-                nextMarkedReadAt = readTimestamp
-                if (readTimestamp > local.lastReadAtMs) {
+                nextMarkedReadAt = (server.markedReadAt ?: readTimestamp).coerceAtLeast(1L)
+                if (!remoteHistoryHidden && readTimestamp > local.lastReadAtMs) {
                     nextHistoryLastReadAt = readTimestamp
                 }
             }
+        } else if (server.isRead && local.read) {
+            // 已读重看：远端有更新的阅读/打开时间且未被隐藏，同步刷新手机端历史排序时间
+            if (!remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+                nextHistoryLastReadAt = serverActivityAt
+            }
         } else if (!local.read && !server.isRead) {
             val takeServerProgress = when {
-                serverLastReadAt > local.lastReadAtMs -> serverLastPage1Based > 0L
-                serverLastReadAt == local.lastReadAtMs -> serverLastPage1Based > local.lastPageRead
+                serverActivityAt > local.lastReadAtMs -> serverLastPage1Based > 0L
+                serverActivityAt == local.lastReadAtMs -> serverLastPage1Based > local.lastPageRead
                 else -> false
             }
             if (takeServerProgress && serverLastPage1Based != local.lastPageRead) {
                 nextLastPageRead = serverLastPage1Based
-                if (serverLastReadAt > local.lastReadAtMs) {
-                    nextHistoryLastReadAt = serverLastReadAt
-                }
+            }
+            if (!remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+                nextHistoryLastReadAt = serverActivityAt
             }
         }
+
+        val hideHistory = remoteHistoryHidden && !local.historyHidden && local.lastReadAtMs > 0L
 
         val nextTotalPages = if (local.totalPages <= 0L && server.pageCount > 0L) {
             server.pageCount
@@ -233,6 +253,7 @@ object MiennaSyncMapper {
             markedReadAt = nextMarkedReadAt,
             historyLastReadAt = nextHistoryLastReadAt,
             bookmark = nextBookmark,
+            hideHistory = hideHistory,
         )
         return decision.takeIf { it.hasChanges }
     }

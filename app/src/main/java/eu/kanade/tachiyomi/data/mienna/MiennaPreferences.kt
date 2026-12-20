@@ -171,6 +171,9 @@ class MiennaPreferences(
     /** 手机主库局域网共享服务端 Bearer Token。 */
     val shareToken = preferenceStore.getString("mienna_share_token", "")
 
+    /** 自定义个人清单与条目的轻量删除墓碑（用于跨设备同步删除，避免修改本地表结构）。 */
+    val personalListDeletionsJson = preferenceStore.getString("mienna_personal_list_deletions_json", "")
+
     fun getOrCreateShareToken(): String {
         val existing = shareToken.get().trim()
         if (existing.length >= 16) return existing

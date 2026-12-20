@@ -484,6 +484,8 @@ data class ChapterSyncDelta(
     @SerialName("last_read_at") val lastReadAt: Long? = null,
     @SerialName("marked_read_at") val markedReadAt: Long? = null,
     @SerialName("last_opened_at") val lastOpenedAt: Long? = null,
+    @SerialName("history_hidden_at") val historyHiddenAt: Long? = null,
+    @SerialName("history_visibility_updated_at") val historyVisibilityUpdatedAt: Long? = null,
     @SerialName("custom_cover_hash") val customCoverHash: String? = null,
     @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long? = null,
     @SerialName("updated_at") val updatedAt: Long,
@@ -528,6 +530,61 @@ data class DurationBucketSyncRecord(
 )
 
 @Serializable
+data class PersonalListSyncRecord(
+    @SerialName("sync_uid") val syncUid: String? = null,
+    val slug: String? = null,
+    val name: String,
+    @SerialName("color_key") val colorKey: String = "amber",
+    @SerialName("icon_key") val iconKey: String = "flag",
+    @SerialName("sort_order") val sortOrder: Long = 0L,
+    @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long,
+    @SerialName("deleted_at") val deletedAt: Long? = null,
+)
+
+@Serializable
+data class PersonalListItemSyncRecord(
+    @SerialName("list_sync_uid") val listSyncUid: String? = null,
+    @SerialName("list_slug") val listSlug: String? = null,
+    @SerialName("list_name") val listName: String? = null,
+    @SerialName("work_sync_uid") val workSyncUid: String? = null,
+    @SerialName("work_rel_path") val workRelPath: String? = null,
+    @SerialName("chapter_sync_uid") val chapterSyncUid: String? = null,
+    @SerialName("chapter_rel_path") val chapterRelPath: String? = null,
+    val note: String = "",
+    @SerialName("added_at") val addedAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long,
+    @SerialName("deleted_at") val deletedAt: Long? = null,
+)
+
+@Serializable
+data class ReadingLedgerSyncRecord(
+    @SerialName("record_key") val recordKey: String,
+    @SerialName("work_key") val workKey: String,
+    @SerialName("source_id") val sourceId: Long,
+    @SerialName("manga_url") val mangaUrl: String,
+    @SerialName("manga_title") val mangaTitle: String,
+    @SerialName("chapter_url") val chapterUrl: String,
+    @SerialName("chapter_name") val chapterName: String,
+    @SerialName("read_at") val readAt: Long,
+    @SerialName("read_duration") val readDuration: Long,
+    @SerialName("has_read_activity") val hasReadActivity: Boolean = true,
+    val completed: Boolean = false,
+    @SerialName("state_version") val stateVersion: Long = 0L,
+    @SerialName("state_actor") val stateActor: String = "",
+    val hidden: Boolean = false,
+    @SerialName("visibility_updated_at") val visibilityUpdatedAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class RandomCooldownSyncRecord(
+    @SerialName("work_sync_uid") val workSyncUid: String? = null,
+    @SerialName("work_rel_path") val workRelPath: String? = null,
+    @SerialName("picked_at") val pickedAt: Long,
+)
+
+@Serializable
 data class UnmatchedSyncItem(
     val kind: String,
     @SerialName("rel_path") val relPath: String? = null,
@@ -546,6 +603,10 @@ data class SyncMergePayload(
     val collections: List<CollectionSyncRecord> = emptyList(),
     @SerialName("collection_items") val collectionItems: List<CollectionItemSyncRecord> = emptyList(),
     val durations: List<DurationBucketSyncRecord> = emptyList(),
+    @SerialName("personal_lists") val personalLists: List<PersonalListSyncRecord> = emptyList(),
+    @SerialName("personal_list_items") val personalListItems: List<PersonalListItemSyncRecord> = emptyList(),
+    @SerialName("ledger_records") val ledgerRecords: List<ReadingLedgerSyncRecord> = emptyList(),
+    @SerialName("random_cooldowns") val randomCooldowns: List<RandomCooldownSyncRecord> = emptyList(),
 )
 
 @Serializable
@@ -560,6 +621,10 @@ data class SyncRelayEnvelope(
     val collections: List<CollectionSyncRecord> = emptyList(),
     @SerialName("collection_items") val collectionItems: List<CollectionItemSyncRecord> = emptyList(),
     val durations: List<DurationBucketSyncRecord> = emptyList(),
+    @SerialName("personal_lists") val personalLists: List<PersonalListSyncRecord> = emptyList(),
+    @SerialName("personal_list_items") val personalListItems: List<PersonalListItemSyncRecord> = emptyList(),
+    @SerialName("ledger_records") val ledgerRecords: List<ReadingLedgerSyncRecord> = emptyList(),
+    @SerialName("random_cooldowns") val randomCooldowns: List<RandomCooldownSyncRecord> = emptyList(),
 )
 
 @Serializable
@@ -597,6 +662,8 @@ data class ServerChapterSnapshot(
     @SerialName("last_read_at") val lastReadAt: Long? = null,
     @SerialName("marked_read_at") val markedReadAt: Long? = null,
     @SerialName("last_opened_at") val lastOpenedAt: Long? = null,
+    @SerialName("history_hidden_at") val historyHiddenAt: Long? = null,
+    @SerialName("history_visibility_updated_at") val historyVisibilityUpdatedAt: Long = 0,
     @SerialName("custom_cover_hash") val customCoverHash: String? = null,
     @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long = 0,
     @SerialName("updated_at") val updatedAt: Long,
@@ -612,6 +679,10 @@ data class SyncChangesResult(
     val collections: List<CollectionSyncRecord> = emptyList(),
     @SerialName("collection_items") val collectionItems: List<CollectionItemSyncRecord> = emptyList(),
     val durations: List<DurationBucketSyncRecord> = emptyList(),
+    @SerialName("personal_lists") val personalLists: List<PersonalListSyncRecord> = emptyList(),
+    @SerialName("personal_list_items") val personalListItems: List<PersonalListItemSyncRecord> = emptyList(),
+    @SerialName("ledger_records") val ledgerRecords: List<ReadingLedgerSyncRecord> = emptyList(),
+    @SerialName("random_cooldowns") val randomCooldowns: List<RandomCooldownSyncRecord> = emptyList(),
 )
 
 @Serializable
@@ -622,6 +693,9 @@ data class SyncMergeResult(
     @SerialName("applied_marks") val appliedMarks: Int = 0,
     @SerialName("applied_collections") val appliedCollections: Int = 0,
     @SerialName("applied_durations") val appliedDurations: Int = 0,
+    @SerialName("applied_personal_lists") val appliedPersonalLists: Int = 0,
+    @SerialName("applied_ledger_records") val appliedLedgerRecords: Int = 0,
+    @SerialName("applied_cooldowns") val appliedCooldowns: Int = 0,
     @SerialName("unmatched_works") val unmatchedWorks: Int,
     @SerialName("unmatched_chapters") val unmatchedChapters: Int,
     @SerialName("unmatched_details") val unmatchedDetails: List<UnmatchedSyncItem> = emptyList(),
@@ -631,4 +705,9 @@ data class SyncMergeResult(
     @SerialName("server_collections") val serverCollections: List<CollectionSyncRecord> = emptyList(),
     @SerialName("server_collection_items") val serverCollectionItems: List<CollectionItemSyncRecord> = emptyList(),
     @SerialName("server_durations") val serverDurations: List<DurationBucketSyncRecord> = emptyList(),
+    @SerialName("server_personal_lists") val serverPersonalLists: List<PersonalListSyncRecord> = emptyList(),
+    @SerialName("server_personal_list_items") val serverPersonalListItems: List<PersonalListItemSyncRecord> =
+        emptyList(),
+    @SerialName("server_ledger_records") val serverLedgerRecords: List<ReadingLedgerSyncRecord> = emptyList(),
+    @SerialName("server_random_cooldowns") val serverRandomCooldowns: List<RandomCooldownSyncRecord> = emptyList(),
 )
