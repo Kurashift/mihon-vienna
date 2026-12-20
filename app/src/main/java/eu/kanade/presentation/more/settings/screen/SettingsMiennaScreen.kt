@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -108,8 +109,8 @@ import uy.kohesive.injekt.api.get
 import java.util.concurrent.atomic.AtomicBoolean
 
 private enum class SyncTab {
-    CLOUD,
     LAN,
+    CLOUD,
 }
 
 object SettingsMiennaScreen : SearchableSettings {
@@ -182,7 +183,7 @@ object SettingsMiennaScreen : SearchableSettings {
 
         var activeTab by remember {
             mutableStateOf(
-                if (!cloudEnabled && isLanPaired) SyncTab.LAN else SyncTab.CLOUD,
+                if (cloudEnabled && !isLanPaired && !shareState.running) SyncTab.CLOUD else SyncTab.LAN,
             )
         }
         var isTestingLan by remember { mutableStateOf(false) }
@@ -576,19 +577,19 @@ private fun SyncModeSegmentedSwitch(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SegmentTabButton(
-                label = stringResource(MR.strings.mienna_tab_cloud),
-                icon = Icons.Outlined.Cloud,
-                selected = selected == SyncTab.CLOUD,
-                hasDot = cloudActive,
-                onClick = { onSelect(SyncTab.CLOUD) },
-                modifier = Modifier.weight(1f),
-            )
-            SegmentTabButton(
                 label = stringResource(MR.strings.mienna_tab_lan),
                 icon = Icons.Outlined.Wifi,
                 selected = selected == SyncTab.LAN,
                 hasDot = lanActive,
                 onClick = { onSelect(SyncTab.LAN) },
+                modifier = Modifier.weight(1f),
+            )
+            SegmentTabButton(
+                label = stringResource(MR.strings.mienna_tab_cloud),
+                icon = Icons.Outlined.Cloud,
+                selected = selected == SyncTab.CLOUD,
+                hasDot = cloudActive,
+                onClick = { onSelect(SyncTab.CLOUD) },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -858,6 +859,16 @@ private fun CloudSyncTabContent(
                 }
             }
         }
+
+        Text(
+            text = stringResource(MR.strings.mienna_cloud_footnote),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+        )
     }
 }
 
@@ -1048,6 +1059,16 @@ private fun LanSyncTabContent(
                 }
             }
         }
+
+        Text(
+            text = stringResource(MR.strings.mienna_lan_footnote),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+        )
     }
 }
 

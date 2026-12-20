@@ -1580,4 +1580,6 @@
     <string name="mienna_cloud_applied">已导入云同步配置</string>
     <string name="mienna_advanced_toggle">高级</string>
     <string name="mienna_connect_desktop">连接 Mienna</string>
+    <string name="mienna_cloud_footnote">仅同步阅读数据，不含漫画文件</string>
+    <string name="mienna_lan_footnote">支持直连阅读、互传文件与同步</string>
 </resources>
