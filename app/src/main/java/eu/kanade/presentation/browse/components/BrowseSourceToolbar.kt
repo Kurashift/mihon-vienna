@@ -18,7 +18,6 @@ import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -175,7 +174,6 @@ fun BrowseSourceToolbar(
                                             onOpenMultiDeviceSync()
                                         },
                                     )
-                                    HorizontalDivider()
                                 }
                                 val actions = buildList {
                                     if (isLocalSource) {
