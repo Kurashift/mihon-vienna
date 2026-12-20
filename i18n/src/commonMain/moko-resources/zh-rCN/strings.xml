@@ -1073,6 +1073,7 @@
     <string name="label_support_us">支持 Mihon</string>
     <string name="more_section_reading_mode">阅读模式</string>
     <string name="more_section_library">书架与列表</string>
+    <string name="more_categories">书架分类</string>
     <string name="more_section_settings">设置</string>
     <string name="supportUsScreen.perks">以下入口用于支持上游 Mihon 项目，不是 Mihon Vienna 的赞助渠道。</string>
     <string name="supportUsScreen.donationPlatform.patreon">Patreon（首选）</string>

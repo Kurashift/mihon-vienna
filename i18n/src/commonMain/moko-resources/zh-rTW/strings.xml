@@ -1205,6 +1205,7 @@
     <string name="settings_import_export_summary">書櫃清單與篇目譯名資料</string>
     <string name="more_section_reading_mode">閱讀模式</string>
     <string name="more_section_library">書櫃與清單</string>
+    <string name="more_categories">書櫃分類</string>
     <string name="more_section_settings">設定</string>
     <string name="sort_by_custom">自訂</string>
     <string name="sort_by_name">依名稱</string>
