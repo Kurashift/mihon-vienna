@@ -40,7 +40,6 @@ fun BrowseSourceToolbar(
     onRefreshChapters: (() -> Unit)? = null,
     onImportLocalChapters: (() -> Unit)? = null,
     onChapterTitleTranslations: (() -> Unit)? = null,
-    onMiennaLinkage: (() -> Unit)? = null,
     onClearHistoryClick: () -> Unit,
     onSearch: (String) -> Unit,
     scrollBehavior: TopAppBarScrollBehavior? = null,
@@ -143,9 +142,6 @@ fun BrowseSourceToolbar(
                                         }
                                         onChapterTitleTranslations?.let {
                                             add(stringResource(MR.strings.chapter_title_translations_short) to it)
-                                        }
-                                        onMiennaLinkage?.let {
-                                            add(stringResource(MR.strings.pref_category_mienna_pc) to it)
                                         }
                                     } else {
                                         add(stringResource(MR.strings.action_open_in_web_view) to onWebViewClick)

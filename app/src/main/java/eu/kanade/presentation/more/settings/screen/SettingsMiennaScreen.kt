@@ -4,13 +4,55 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,32 +64,48 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.more.settings.Preference
+import eu.kanade.presentation.util.LocalBackPress
 import eu.kanade.presentation.util.relativeTimeSpanString
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
 import eu.kanade.tachiyomi.data.mienna.MiennaLanShareService
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncChannel
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.util.system.toast
-import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.launch
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.util.concurrent.atomic.AtomicBoolean
+
+private enum class SyncTab {
+    CLOUD,
+    LAN,
+}
 
 object SettingsMiennaScreen : SearchableSettings {
 
@@ -66,77 +124,91 @@ object SettingsMiennaScreen : SearchableSettings {
     @Composable
     override fun getTitleRes() = MR.strings.pref_category_mienna_pc
 
+    /** 供设置搜索建立索引（本页主体已重构为自定义卡片界面）。 */
     @Composable
-    override fun getPreferences(): List<Preference> {
+    override fun getPreferences(): List<Preference> = listOf(
+        Preference.PreferenceItem.TextPreference(
+            title = stringResource(MR.strings.mienna_tab_cloud),
+        ),
+        Preference.PreferenceItem.TextPreference(
+            title = stringResource(MR.strings.mienna_tab_lan),
+        ),
+    )
+
+    @Composable
+    override fun Content() {
         val preferences = remember { Injekt.get<MiennaPreferences>() }
         val syncService = remember { Injekt.get<MiennaSyncService>() }
         val lanServer = remember { Injekt.get<MiennaLanServer>() }
         val context = LocalContext.current
         val uriHandler = LocalUriHandler.current
         val navigator = LocalNavigator.currentOrThrow
+        val handleBack = LocalBackPress.current
         val scope = rememberCoroutineScope()
 
+        val activeChannel by syncService.activeSyncChannel.collectAsState()
         val shareState by lanServer.state.collectAsState()
-        val shareToken by preferences.shareToken.collectAsState()
         val baseUrl by preferences.baseUrl.collectAsState()
         val bearerToken by preferences.bearerToken.collectAsState()
         val deviceName by preferences.deviceName.collectAsState()
         val lastSyncAt by preferences.lastSyncAt.collectAsState()
-        val lastSyncSummary by preferences.lastSyncSummary.collectAsState()
         val lastUnmatchedReport by preferences.lastUnmatchedReport.collectAsState()
+        val mobileMaxWidth by preferences.mobileMaxWidth.collectAsState()
 
         val cloudEnabled by preferences.cloudRelayEnabled.collectAsState()
-        val cloudUrl by preferences.cloudRelayUrl.collectAsState()
-        val cloudPass by preferences.cloudRelayPassphrase.collectAsState()
+        val cloudUrlPref by preferences.cloudRelayUrl.collectAsState()
+        val cloudPassPref by preferences.cloudRelayPassphrase.collectAsState()
         val lastCloudSyncAt by preferences.lastCloudSyncAt.collectAsState()
-        val lastCloudSyncSummary by preferences.lastCloudSyncSummary.collectAsState()
 
-        val webdavUrl by preferences.webdavUrl.collectAsState()
-        val webdavUsername by preferences.webdavUsername.collectAsState()
-        val webdavPassword by preferences.webdavPassword.collectAsState()
+        val webdavUrlPref by preferences.webdavUrl.collectAsState()
+        val webdavUserPref by preferences.webdavUsername.collectAsState()
+        val webdavPassPref by preferences.webdavPassword.collectAsState()
         val lastRelaySyncAt by preferences.lastRelaySyncAt.collectAsState()
-        val lastRelaySyncSummary by preferences.lastRelaySyncSummary.collectAsState()
 
-        val isConfigured = baseUrl.isNotBlank() && bearerToken.isNotBlank()
-        val isCloudReady = cloudUrl.isNotBlank() && cloudPass.trim().length >= 4
-        val isWebdavConfigured = webdavUrl.isNotBlank()
+        val isLanPaired = baseUrl.isNotBlank() && bearerToken.isNotBlank()
+        var cloudUrlDraft by remember(cloudUrlPref) { mutableStateOf(cloudUrlPref) }
+        var cloudPassDraft by remember(cloudPassPref) { mutableStateOf(cloudPassPref) }
+        var showCloudPass by remember { mutableStateOf(false) }
 
-        var isTesting by remember { mutableStateOf(false) }
-        var connectionStatus by remember { mutableStateOf<String?>(null) }
-        var isSyncing by remember { mutableStateOf(false) }
-        var isCloudSyncing by remember { mutableStateOf(false) }
-        var isRelaySyncing by remember { mutableStateOf(false) }
-        var showPairDialog by remember { mutableStateOf(false) }
+        val isCloudInputReady = cloudUrlDraft.trim().isNotEmpty() && cloudPassDraft.trim().length >= 4
+        val isCloudSyncing = activeChannel == MiennaSyncChannel.CLOUD
+        val isLanSyncing = activeChannel == MiennaSyncChannel.LAN
+        val isWebdavSyncing = activeChannel == MiennaSyncChannel.WEBDAV
+
+        var activeTab by remember {
+            mutableStateOf(
+                if (!cloudEnabled && isLanPaired) SyncTab.LAN else SyncTab.CLOUD,
+            )
+        }
+        var isTestingLan by remember { mutableStateOf(false) }
+        var showLanPairDialog by remember { mutableStateOf(false) }
+        var showCloudCodeDialog by remember { mutableStateOf(false) }
+        var showAdvancedDialog by remember { mutableStateOf(false) }
         var showUnmatchedDialog by remember { mutableStateOf(false) }
-        var showAdvanced by remember { mutableStateOf(false) }
 
-        fun runVerify() {
-            if (isTesting || !preferences.isConfigured()) return
+        fun runVerifyLan() {
+            if (isTestingLan || !preferences.isConfigured()) return
             scope.launch {
-                isTesting = true
-                connectionStatus = null
+                isTestingLan = true
                 runCatching { syncService.verifyPair() }
                     .onSuccess { res ->
-                        val msg = context.stringResource(MR.strings.mienna_connected_to, res.deviceName)
-                        connectionStatus = msg
-                        context.toast(msg)
+                        context.toast(context.stringResource(MR.strings.mienna_connected_to, res.deviceName))
                     }
                     .onFailure { err ->
-                        val msg = context.stringResource(
-                            MR.strings.mienna_connection_failed,
-                            err.message ?: err.javaClass.simpleName,
+                        context.toast(
+                            context.stringResource(
+                                MR.strings.mienna_connection_failed,
+                                err.message ?: err.javaClass.simpleName,
+                            ),
                         )
-                        connectionStatus = msg
-                        context.toast(msg)
                     }
-                isTesting = false
+                isTestingLan = false
             }
         }
 
-        fun runSync(fullResync: Boolean) {
-            if (isSyncing || !preferences.isConfigured()) return
+        fun runLanSync(fullResync: Boolean) {
+            if (isLanSyncing || !preferences.isConfigured()) return
             scope.launch {
-                isSyncing = true
                 runCatching { syncService.syncBidirectional(fullResync = fullResync) }
                     .onSuccess { report ->
                         val pushed =
@@ -153,20 +225,23 @@ object SettingsMiennaScreen : SearchableSettings {
                             ),
                         )
                     }
-                isSyncing = false
             }
         }
 
         fun runCloudSync() {
-            if (isCloudSyncing || !isCloudReady) return
+            val normalizedUrl = MiennaPairUriParser.normalizeBaseUrl(cloudUrlDraft)
+            val trimmedPass = cloudPassDraft.trim()
+            if (isCloudSyncing || normalizedUrl.isEmpty() || trimmedPass.length < 4) return
+            preferences.cloudRelayUrl.set(normalizedUrl)
+            preferences.cloudRelayPassphrase.set(trimmedPass)
             scope.launch {
-                isCloudSyncing = true
                 runCatching { syncService.syncViaCloudRelay() }
                     .onSuccess { report ->
-                        val pushed = report.pushedChaptersApplied
                         val pulled =
                             report.pulledWorksUpdated + report.pulledChaptersUpdated + report.pulledMarksUpdated
-                        context.toast(context.stringResource(MR.strings.mienna_sync_done, pushed, pulled))
+                        context.toast(
+                            context.stringResource(MR.strings.mienna_sync_done, report.pushedChaptersApplied, pulled),
+                        )
                     }
                     .onFailure { err ->
                         context.toast(
@@ -176,20 +251,19 @@ object SettingsMiennaScreen : SearchableSettings {
                             ),
                         )
                     }
-                isCloudSyncing = false
             }
         }
 
-        fun runRelaySync() {
-            if (isRelaySyncing || !preferences.isWebdavConfigured()) return
+        fun runWebdavSync() {
+            if (isWebdavSyncing || !preferences.isWebdavConfigured()) return
             scope.launch {
-                isRelaySyncing = true
                 runCatching { syncService.syncViaWebdavRelay() }
                     .onSuccess { report ->
-                        val pushed = report.pushedChaptersApplied
                         val pulled =
                             report.pulledWorksUpdated + report.pulledChaptersUpdated + report.pulledMarksUpdated
-                        context.toast(context.stringResource(MR.strings.mienna_sync_done, pushed, pulled))
+                        context.toast(
+                            context.stringResource(MR.strings.mienna_sync_done, report.pushedChaptersApplied, pulled),
+                        )
                     }
                     .onFailure { err ->
                         context.toast(
@@ -199,42 +273,206 @@ object SettingsMiennaScreen : SearchableSettings {
                             ),
                         )
                     }
-                isRelaySyncing = false
             }
         }
 
-        LaunchedEffect(isConfigured) {
-            if (isConfigured && pendingAutoVerify.compareAndSet(true, false)) {
-                runVerify()
+        LaunchedEffect(isLanPaired) {
+            if (isLanPaired && pendingAutoVerify.compareAndSet(true, false)) {
+                activeTab = SyncTab.LAN
+                runVerifyLan()
             }
         }
 
-        LaunchedEffect(isCloudReady) {
-            if (isCloudReady && pendingAutoCloudSync.compareAndSet(true, false)) {
+        LaunchedEffect(cloudUrlPref, cloudPassPref) {
+            if (cloudUrlPref.isNotBlank() &&
+                cloudPassPref.trim().length >= 4 &&
+                pendingAutoCloudSync.compareAndSet(true, false)
+            ) {
+                activeTab = SyncTab.CLOUD
                 runCloudSync()
             }
         }
 
-        if (showPairDialog) {
-            PairUriInputDialog(
-                onDismiss = { showPairDialog = false },
-                onConfirm = { raw ->
-                    val lanParsed = MiennaPairUriParser.parse(raw)
-                    if (lanParsed != null) {
-                        preferences.applyPairConfig(lanParsed)
-                        showPairDialog = false
-                        runVerify()
-                        return@PairUriInputDialog
+        Scaffold(
+            topBar = { scrollBehavior ->
+                AppBar(
+                    title = stringResource(MR.strings.pref_category_mienna_pc),
+                    navigateUp = if (handleBack != null) handleBack::invoke else null,
+                    actions = {
+                        IconButton(onClick = { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = stringResource(MR.strings.mienna_companion_download_title),
+                            )
+                        }
+                        IconButton(onClick = { showAdvancedDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = stringResource(MR.strings.mienna_advanced_toggle),
+                            )
+                        }
+                    },
+                    scrollBehavior = scrollBehavior,
+                )
+            },
+        ) { contentPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                SyncModeSegmentedSwitch(
+                    selected = activeTab,
+                    cloudActive = cloudEnabled,
+                    lanActive = isLanPaired || shareState.running,
+                    onSelect = { activeTab = it },
+                )
+
+                AnimatedContent(
+                    targetState = activeTab,
+                    label = "sync-tab-content",
+                ) { tab ->
+                    when (tab) {
+                        SyncTab.CLOUD -> CloudSyncTabContent(
+                            enabled = cloudEnabled,
+                            isSyncing = isCloudSyncing,
+                            lastSyncAt = lastCloudSyncAt,
+                            urlDraft = cloudUrlDraft,
+                            onUrlChange = { cloudUrlDraft = it },
+                            passDraft = cloudPassDraft,
+                            onPassChange = { cloudPassDraft = it },
+                            showPass = showCloudPass,
+                            onToggleShowPass = { showCloudPass = !showCloudPass },
+                            canSync = isCloudInputReady && !isCloudSyncing,
+                            onSyncNow = ::runCloudSync,
+                            onDisable = {
+                                preferences.cloudRelayEnabled.set(false)
+                                context.toast(MR.strings.mienna_cloud_disabled)
+                            },
+                            onImportCode = { showCloudCodeDialog = true },
+                        )
+
+                        SyncTab.LAN -> LanSyncTabContent(
+                            isPaired = isLanPaired,
+                            deviceName = deviceName.ifBlank { "Mienna" },
+                            baseUrl = baseUrl,
+                            isSyncing = isLanSyncing,
+                            lastSyncAt = lastSyncAt,
+                            shareRunning = shareState.running,
+                            shareUrl = shareState.baseUrl,
+                            onPastePairCode = { showLanPairDialog = true },
+                            onOpenLibrary = {
+                                (navigator.parent ?: navigator).push(BrowseSourceScreen(MiennaLanSource.ID, null))
+                            },
+                            onSyncLan = { runLanSync(fullResync = false) },
+                            onDisconnect = {
+                                preferences.clearPairing()
+                                context.toast(MR.strings.mienna_unpaired)
+                            },
+                            onToggleShare = { checked ->
+                                if (checked) {
+                                    MiennaLanShareService.start(context)
+                                } else {
+                                    MiennaLanShareService.stop(context)
+                                }
+                            },
+                            onCopyShareCode = {
+                                val host = if (shareState.running) {
+                                    shareState.hostIp
+                                } else {
+                                    MiennaPreferences.detectLocalLanIp()
+                                }
+                                val name = Build.MODEL?.trim().takeUnless { it.isNullOrEmpty() } ?: "Mihon"
+                                val uri = preferences.buildPhonePairUri(host, name)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("mienna-phone-pair", uri))
+                                context.toast(MR.strings.mienna_share_copied)
+                            },
+                        )
                     }
-                    val cloudParsed = MiennaPairUriParser.parseCloudShareUri(raw)
-                    if (cloudParsed != null) {
-                        preferences.applyCloudConfig(cloudParsed)
-                        showPairDialog = false
+                }
+            }
+        }
+
+        if (showCloudCodeDialog) {
+            SingleCodeInputDialog(
+                title = stringResource(MR.strings.mienna_paste_cloud_code),
+                placeholder = stringResource(MR.strings.mienna_paste_cloud_code_hint),
+                onDismiss = { showCloudCodeDialog = false },
+                onConfirm = { raw ->
+                    val parsed = MiennaPairUriParser.parseCloudShareUri(raw)
+                    if (parsed == null) {
+                        context.toast(MR.strings.mienna_pair_uri_invalid)
+                    } else {
+                        preferences.applyCloudConfig(parsed)
+                        cloudUrlDraft = parsed.baseUrl
+                        cloudPassDraft = parsed.passphrase
+                        showCloudCodeDialog = false
                         context.toast(MR.strings.mienna_cloud_applied)
                         runCloudSync()
-                        return@PairUriInputDialog
                     }
-                    context.toast(MR.strings.mienna_pair_uri_invalid)
+                },
+            )
+        }
+
+        if (showLanPairDialog) {
+            SingleCodeInputDialog(
+                title = stringResource(MR.strings.mienna_paste_pair_uri),
+                placeholder = stringResource(MR.strings.mienna_paste_pair_uri_hint),
+                onDismiss = { showLanPairDialog = false },
+                onConfirm = { raw ->
+                    val parsed = MiennaPairUriParser.parse(raw)
+                    if (parsed == null) {
+                        context.toast(MR.strings.mienna_pair_uri_invalid)
+                    } else {
+                        preferences.applyPairConfig(parsed)
+                        showLanPairDialog = false
+                        runVerifyLan()
+                    }
+                },
+            )
+        }
+
+        if (showAdvancedDialog) {
+            AdvancedSyncDialog(
+                lanUrl = baseUrl,
+                lanToken = bearerToken,
+                mobileMaxWidth = mobileMaxWidth,
+                isLanPaired = isLanPaired,
+                isLanBusy = isLanSyncing || isTestingLan,
+                unmatchedCount = lastUnmatchedReport.lines().count { it.isNotBlank() },
+                webdavUrl = webdavUrlPref,
+                webdavUser = webdavUserPref,
+                webdavPass = webdavPassPref,
+                isWebdavSyncing = isWebdavSyncing,
+                lastWebdavSyncAt = lastRelaySyncAt,
+                onDismiss = { showAdvancedDialog = false },
+                onSaveLanManual = { url, token ->
+                    preferences.baseUrl.set(MiennaPairUriParser.normalizeBaseUrl(url))
+                    preferences.bearerToken.set(token.trim())
+                    runVerifyLan()
+                },
+                onSelectQuality = { preferences.mobileMaxWidth.set(it) },
+                onFullResync = {
+                    showAdvancedDialog = false
+                    runLanSync(fullResync = true)
+                },
+                onViewUnmatched = {
+                    showAdvancedDialog = false
+                    showUnmatchedDialog = true
+                },
+                onRotateShareKey = {
+                    preferences.rotateShareToken()
+                    context.toast(MR.strings.mienna_share_token_rotated)
+                },
+                onRunWebdav = { url, user, pass ->
+                    preferences.webdavUrl.set(url.trim())
+                    preferences.webdavUsername.set(user.trim())
+                    preferences.webdavPassword.set(pass)
+                    runWebdavSync()
                 },
             )
         }
@@ -259,379 +497,701 @@ object SettingsMiennaScreen : SearchableSettings {
                 },
             )
         }
+    }
+}
 
-        val connectionSubtitle = when {
-            !isConfigured -> stringResource(MR.strings.mienna_not_paired)
-            deviceName.isNotBlank() -> "$deviceName · $baseUrl"
-            else -> baseUrl
+@Composable
+private fun SyncModeSegmentedSwitch(
+    selected: SyncTab,
+    cloudActive: Boolean,
+    lanActive: Boolean,
+    onSelect: (SyncTab) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SegmentTabButton(
+                label = stringResource(MR.strings.mienna_tab_cloud),
+                icon = Icons.Outlined.Cloud,
+                selected = selected == SyncTab.CLOUD,
+                hasDot = cloudActive,
+                onClick = { onSelect(SyncTab.CLOUD) },
+                modifier = Modifier.weight(1f),
+            )
+            SegmentTabButton(
+                label = stringResource(MR.strings.mienna_tab_lan),
+                icon = Icons.Outlined.Wifi,
+                selected = selected == SyncTab.LAN,
+                hasDot = lanActive,
+                onClick = { onSelect(SyncTab.LAN) },
+                modifier = Modifier.weight(1f),
+            )
         }
+    }
+}
 
-        val syncSubtitle = when {
-            isSyncing -> stringResource(MR.strings.mienna_syncing)
-            lastSyncAt > 0L -> listOfNotNull(
-                relativeTimeSpanString(lastSyncAt),
-                lastSyncSummary.takeIf { it.isNotBlank() },
-            ).joinToString(" · ")
-            else -> stringResource(MR.strings.mienna_never_synced)
+@Composable
+private fun SegmentTabButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    hasDot: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bg = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+    val fg = if (selected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = fg,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        )
+        if (hasDot) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.tertiary),
+            )
         }
+    }
+}
 
-        val cloudSyncSubtitle = when {
-            isCloudSyncing -> stringResource(MR.strings.mienna_syncing)
-            lastCloudSyncAt > 0L -> listOfNotNull(
-                relativeTimeSpanString(lastCloudSyncAt),
-                lastCloudSyncSummary.takeIf { it.isNotBlank() },
-            ).joinToString(" · ")
-            else -> stringResource(MR.strings.mienna_never_synced)
+@Composable
+private fun LivePulseIndicator(
+    active: Boolean,
+    syncing: Boolean,
+) {
+    if (syncing) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        return
+    }
+    if (!active) {
+        Box(
+            modifier = Modifier
+                .size(18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant),
+            )
         }
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "cloud-pulse")
+    val ringScale by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 2.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "pulse-scale",
+    )
+    val ringAlpha by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "pulse-alpha",
+    )
+    val dotColor = MaterialTheme.colorScheme.tertiary
+    Box(
+        modifier = Modifier.size(18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .scale(ringScale)
+                .clip(CircleShape)
+                .background(dotColor.copy(alpha = ringAlpha)),
+        )
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+    }
+}
 
-        val relaySubtitle = when {
-            isRelaySyncing -> stringResource(MR.strings.mienna_syncing)
-            lastRelaySyncAt > 0L -> listOfNotNull(
-                relativeTimeSpanString(lastRelaySyncAt),
-                lastRelaySyncSummary.takeIf { it.isNotBlank() },
-            ).joinToString(" · ")
-            else -> stringResource(MR.strings.mienna_never_synced)
-        }
-
-        val tokenSubtitle = if (bearerToken.isBlank()) {
-            stringResource(MR.strings.mienna_not_paired)
-        } else {
-            stringResource(MR.strings.mienna_token_configured, bearerToken.take(6))
-        }
-
-        val cloudPassSubtitle = if (cloudPass.isBlank()) {
-            stringResource(MR.strings.mienna_cloud_passphrase_unset)
-        } else {
-            "••••••"
-        }
-
-        val webdavPassSubtitle = if (webdavPassword.isBlank()) {
-            stringResource(MR.strings.mienna_not_paired)
-        } else {
-            "••••••"
-        }
-
-        val unmatchedCount = lastUnmatchedReport.lines().count { it.isNotBlank() }
-        val shareStatusSubtitle = when {
-            shareState.running -> stringResource(MR.strings.mienna_share_running, shareState.baseUrl)
-            shareState.error != null -> shareState.error
-            else -> stringResource(MR.strings.mienna_share_stopped)
-        }
-        val effectiveShareToken = shareToken.ifBlank { preferences.getOrCreateShareToken() }
-
-        return buildList {
-            // 未配对时展示安静的电脑端下载引导（配对或启用云同步后自动收起到高级区）
-            if (!isConfigured && !cloudEnabled) {
-                add(
-                    Preference.PreferenceItem.TextPreference(
-                        title = stringResource(MR.strings.mienna_companion_download_title),
-                        subtitle = stringResource(MR.strings.mienna_companion_download_summary),
-                        onClick = { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) },
-                    ),
-                )
-            }
-
-            // 板块 1：局域网连电脑
-            val lanItems = buildList<Preference.PreferenceItem<out Any, out Any>> {
-                if (isConfigured) {
-                    add(
-                        Preference.PreferenceItem.TextPreference(
-                            title = stringResource(MR.strings.mienna_open_pc_library),
-                            subtitle = connectionSubtitle,
-                            onClick = {
-                                (navigator.parent ?: navigator).push(BrowseSourceScreen(MiennaLanSource.ID, null))
+@Composable
+private fun CloudSyncTabContent(
+    enabled: Boolean,
+    isSyncing: Boolean,
+    lastSyncAt: Long,
+    urlDraft: String,
+    onUrlChange: (String) -> Unit,
+    passDraft: String,
+    onPassChange: (String) -> Unit,
+    showPass: Boolean,
+    onToggleShowPass: () -> Unit,
+    canSync: Boolean,
+    onSyncNow: () -> Unit,
+    onDisable: () -> Unit,
+    onImportCode: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // 运行状态卡
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    LivePulseIndicator(active = enabled, syncing = isSyncing)
+                    Column {
+                        Text(
+                            text = when {
+                                isSyncing -> stringResource(MR.strings.mienna_syncing)
+                                enabled -> stringResource(MR.strings.mienna_status_running)
+                                else -> stringResource(MR.strings.mienna_status_off)
                             },
-                        ),
-                    )
-                    add(
-                        Preference.PreferenceItem.TextPreference(
-                            title = stringResource(MR.strings.mienna_sync_now),
-                            subtitle = syncSubtitle,
-                            enabled = !isSyncing,
-                            onClick = { runSync(fullResync = false) },
-                        ),
-                    )
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (lastSyncAt > 0L && !isSyncing) {
+                            Text(
+                                text = relativeTimeSpanString(lastSyncAt),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
-                add(
-                    Preference.PreferenceItem.TextPreference(
-                        title = stringResource(MR.strings.mienna_paste_any_code),
-                        subtitle = stringResource(MR.strings.mienna_paste_any_code_hint),
-                        onClick = { showPairDialog = true },
-                    ),
-                )
-            }
-            add(
-                Preference.PreferenceGroup(
-                    title = stringResource(MR.strings.mienna_group_connection),
-                    preferenceItems = lanItems.toPersistentList(),
-                ),
-            )
 
-            // 板块 2：共享手机库给电脑
-            add(
-                Preference.PreferenceGroup(
-                    title = stringResource(MR.strings.mienna_group_share_phone),
-                    preferenceItems = persistentListOf(
-                        Preference.PreferenceItem.TextPreference(
-                            title = stringResource(MR.strings.mienna_share_toggle),
-                            subtitle = shareStatusSubtitle,
-                            onClick = {
-                                if (shareState.running) {
-                                    MiennaLanShareService.stop(context)
-                                } else {
-                                    MiennaLanShareService.start(context)
-                                }
-                            },
-                        ),
-                        Preference.PreferenceItem.TextPreference(
-                            title = stringResource(MR.strings.mienna_share_copy_pair),
-                            subtitle = if (shareState.running) shareState.baseUrl else null,
-                            onClick = {
-                                val host = if (shareState.running) {
-                                    shareState.hostIp
-                                } else {
-                                    MiennaPreferences.detectLocalLanIp()
-                                }
-                                val name = Build.MODEL?.trim().takeUnless { it.isNullOrEmpty() } ?: "Mihon Vienna"
-                                val uri = preferences.buildPhonePairUri(host, name)
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("mienna-phone-pair", uri))
-                                context.toast(MR.strings.mienna_share_copied)
-                            },
-                        ),
-                    ),
-                ),
-            )
-
-            // 板块 3：免注册云同步（可选）
-            val cloudItems = buildList<Preference.PreferenceItem<out Any, out Any>> {
-                add(
-                    Preference.PreferenceItem.EditTextPreference(
-                        preference = preferences.cloudRelayUrl,
-                        title = stringResource(MR.strings.mienna_cloud_url),
-                        subtitle = cloudUrl.ifBlank { stringResource(MR.strings.mienna_not_paired) },
-                        onValueChanged = { raw ->
-                            val normalized = MiennaPairUriParser.normalizeBaseUrl(raw)
-                            if (normalized != raw) {
-                                preferences.cloudRelayUrl.set(normalized)
-                                false
-                            } else {
-                                true
-                            }
-                        },
-                    ),
-                )
-                add(
-                    Preference.PreferenceItem.EditTextPreference(
-                        preference = preferences.cloudRelayPassphrase,
-                        title = stringResource(MR.strings.mienna_cloud_passphrase),
-                        subtitle = cloudPassSubtitle,
-                        onValueChanged = { raw ->
-                            val trimmed = raw.trim()
-                            if (trimmed != raw) {
-                                preferences.cloudRelayPassphrase.set(trimmed)
-                                false
-                            } else {
-                                true
-                            }
-                        },
-                    ),
-                )
-                add(
-                    Preference.PreferenceItem.TextPreference(
-                        title = stringResource(MR.strings.mienna_cloud_sync_now),
-                        subtitle = cloudSyncSubtitle,
-                        enabled = isCloudReady && !isCloudSyncing,
-                        onClick = { runCloudSync() },
-                    ),
-                )
-                if (cloudEnabled) {
-                    add(
-                        Preference.PreferenceItem.TextPreference(
-                            title = stringResource(MR.strings.mienna_cloud_disable),
-                            onClick = {
-                                preferences.cloudRelayEnabled.set(false)
-                                context.toast(MR.strings.mienna_cloud_disabled)
-                            },
-                        ),
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (enabled && !isSyncing) {
+                        TextButton(onClick = onDisable) {
+                            Text(text = stringResource(MR.strings.mienna_cloud_disable))
+                        }
+                    }
+                    Button(
+                        onClick = onSyncNow,
+                        enabled = canSync,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(text = stringResource(MR.strings.mienna_sync_now))
+                    }
                 }
             }
-            add(
-                Preference.PreferenceGroup(
-                    title = stringResource(MR.strings.mienna_group_cloud),
-                    preferenceItems = cloudItems.toPersistentList(),
-                ),
-            )
+        }
 
-            // 折叠开关：高级设置（默认收起）
-            add(
-                Preference.PreferenceItem.TextPreference(
-                    title = stringResource(MR.strings.mienna_advanced_toggle),
-                    subtitle = stringResource(MR.strings.mienna_advanced_summary),
-                    onClick = { showAdvanced = !showAdvanced },
-                ),
-            )
-
-            if (showAdvanced) {
-                add(
-                    Preference.PreferenceGroup(
-                        title = stringResource(MR.strings.mienna_group_advanced),
-                        preferenceItems = persistentListOf(
-                            Preference.PreferenceItem.EditTextPreference(
-                                preference = preferences.baseUrl,
-                                title = stringResource(MR.strings.mienna_base_url),
-                                subtitle = baseUrl.ifBlank { stringResource(MR.strings.mienna_not_paired) },
-                                onValueChanged = { raw ->
-                                    val normalized = MiennaPairUriParser.normalizeBaseUrl(raw)
-                                    if (normalized != raw) {
-                                        preferences.baseUrl.set(normalized)
-                                        false
-                                    } else {
-                                        true
-                                    }
-                                },
-                            ),
-                            Preference.PreferenceItem.EditTextPreference(
-                                preference = preferences.bearerToken,
-                                title = stringResource(MR.strings.mienna_bearer_token),
-                                subtitle = tokenSubtitle,
-                                onValueChanged = { raw ->
-                                    val trimmed = raw.trim()
-                                    if (trimmed != raw) {
-                                        preferences.bearerToken.set(trimmed)
-                                        false
-                                    } else {
-                                        true
-                                    }
-                                },
-                            ),
-                            Preference.PreferenceItem.TextPreference(
-                                title = stringResource(MR.strings.mienna_test_connection),
-                                subtitle = when {
-                                    isTesting -> stringResource(MR.strings.mienna_testing_connection)
-                                    connectionStatus != null -> connectionStatus
-                                    else -> null
-                                },
-                                enabled = isConfigured && !isTesting,
-                                onClick = { runVerify() },
-                            ),
-                            Preference.PreferenceItem.ListPreference(
-                                preference = preferences.mobileMaxWidth,
-                                entries = mapOf(
-                                    0 to stringResource(MR.strings.mienna_quality_original),
-                                    1600 to stringResource(MR.strings.mienna_quality_1600),
-                                    1280 to stringResource(MR.strings.mienna_quality_1280),
-                                    960 to stringResource(MR.strings.mienna_quality_960),
-                                ),
-                                title = stringResource(MR.strings.mienna_mobile_max_width),
-                            ),
-                            Preference.PreferenceItem.TextPreference(
-                                title = stringResource(MR.strings.mienna_full_resync),
-                                enabled = isConfigured && !isSyncing,
-                                onClick = { runSync(fullResync = true) },
-                            ),
-                            Preference.PreferenceItem.TextPreference(
-                                title = stringResource(MR.strings.mienna_unmatched_paths),
-                                subtitle = if (unmatchedCount == 0) {
-                                    stringResource(MR.strings.mienna_unmatched_none)
+        // 服务器与口令配置卡
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                OutlinedTextField(
+                    value = urlDraft,
+                    onValueChange = onUrlChange,
+                    label = { Text(text = stringResource(MR.strings.mienna_cloud_url)) },
+                    placeholder = { Text(text = "https://IP:端口#pin=…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = passDraft,
+                    onValueChange = onPassChange,
+                    label = { Text(text = stringResource(MR.strings.mienna_cloud_passphrase)) },
+                    singleLine = true,
+                    visualTransformation = if (showPass) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = onToggleShowPass) {
+                            Icon(
+                                imageVector = if (showPass) {
+                                    Icons.Outlined.VisibilityOff
                                 } else {
-                                    stringResource(MR.strings.mienna_unmatched_count, unmatchedCount)
+                                    Icons.Outlined.Visibility
                                 },
-                                enabled = unmatchedCount > 0,
-                                onClick = { showUnmatchedDialog = true },
-                            ),
-                            Preference.PreferenceItem.TextPreference(
-                                title = stringResource(MR.strings.mienna_share_rotate_token),
-                                subtitle = stringResource(
-                                    MR.strings.mienna_token_configured,
-                                    effectiveShareToken.take(6),
-                                ),
-                                onClick = {
-                                    preferences.rotateShareToken()
-                                    context.toast(MR.strings.mienna_share_token_rotated)
-                                },
-                            ),
-                            Preference.PreferenceItem.TextPreference(
-                                title = stringResource(MR.strings.mienna_disconnect),
-                                enabled = isConfigured && !isSyncing && !isTesting,
-                                onClick = {
-                                    preferences.clearPairing()
-                                    connectionStatus = null
-                                    context.toast(MR.strings.mienna_unpaired)
-                                },
-                            ),
-                            Preference.PreferenceItem.TextPreference(
-                                title = stringResource(MR.strings.mienna_cloud_deploy_guide),
-                                onClick = { uriHandler.openUri(MiennaPreferences.RELAY_DEPLOY_GUIDE_URL) },
-                            ),
-                            Preference.PreferenceItem.TextPreference(
-                                title = stringResource(MR.strings.mienna_companion_download_title),
-                                onClick = { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) },
-                            ),
-                        ),
-                    ),
+                                contentDescription = null,
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
                 )
-
-                add(
-                    Preference.PreferenceGroup(
-                        title = stringResource(MR.strings.mienna_group_relay),
-                        preferenceItems = persistentListOf(
-                            Preference.PreferenceItem.EditTextPreference(
-                                preference = preferences.webdavUrl,
-                                title = stringResource(MR.strings.mienna_webdav_url),
-                                subtitle = webdavUrl.ifBlank { stringResource(MR.strings.mienna_not_paired) },
-                            ),
-                            Preference.PreferenceItem.EditTextPreference(
-                                preference = preferences.webdavUsername,
-                                title = stringResource(MR.strings.mienna_webdav_username),
-                                subtitle = webdavUsername.ifBlank { stringResource(MR.strings.mienna_not_paired) },
-                            ),
-                            Preference.PreferenceItem.EditTextPreference(
-                                preference = preferences.webdavPassword,
-                                title = stringResource(MR.strings.mienna_webdav_password),
-                                subtitle = webdavPassSubtitle,
-                            ),
-                            Preference.PreferenceItem.TextPreference(
-                                title = stringResource(MR.strings.mienna_webdav_sync_now),
-                                subtitle = relaySubtitle,
-                                enabled = isWebdavConfigured && !isRelaySyncing,
-                                onClick = { runRelaySync() },
-                            ),
-                        ),
-                    ),
-                )
+                OutlinedButton(
+                    onClick = onImportCode,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.QrCode2,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(text = stringResource(MR.strings.mienna_paste_cloud_code))
+                }
             }
         }
     }
 }
 
 @Composable
-private fun PairUriInputDialog(
+private fun LanSyncTabContent(
+    isPaired: Boolean,
+    deviceName: String,
+    baseUrl: String,
+    isSyncing: Boolean,
+    lastSyncAt: Long,
+    shareRunning: Boolean,
+    shareUrl: String,
+    onPastePairCode: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onSyncLan: () -> Unit,
+    onDisconnect: () -> Unit,
+    onToggleShare: (Boolean) -> Unit,
+    onCopyShareCode: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // 卡片 1：连接电脑端 Mienna
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        LivePulseIndicator(active = isPaired, syncing = isSyncing)
+                        Column {
+                            Text(
+                                text = if (isPaired) deviceName else stringResource(MR.strings.mienna_connect_desktop),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isPaired) {
+                                Text(
+                                    text = if (lastSyncAt > 0L) {
+                                        relativeTimeSpanString(lastSyncAt)
+                                    } else {
+                                        baseUrl
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (isPaired) {
+                        IconButton(onClick = onDisconnect) {
+                            Icon(
+                                imageVector = Icons.Outlined.LinkOff,
+                                contentDescription = stringResource(MR.strings.mienna_disconnect),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                if (isPaired) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onOpenLibrary,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(text = stringResource(MR.strings.mienna_open_pc_library))
+                        }
+                        FilledTonalButton(
+                            onClick = onSyncLan,
+                            enabled = !isSyncing,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Sync,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(text = stringResource(MR.strings.mienna_sync_now))
+                        }
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = onPastePairCode,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = stringResource(MR.strings.mienna_paste_pair_uri))
+                    }
+                }
+            }
+        }
+
+        // 卡片 2：共享本机书库给电脑
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        LivePulseIndicator(active = shareRunning, syncing = false)
+                        Column {
+                            Text(
+                                text = stringResource(MR.strings.mienna_group_share_phone),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            if (shareRunning) {
+                                Text(
+                                    text = shareUrl,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Switch(
+                        checked = shareRunning,
+                        onCheckedChange = onToggleShare,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onCopyShareCode,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(text = stringResource(MR.strings.mienna_share_copy_pair))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SingleCodeInputDialog(
+    title: String,
+    placeholder: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
     var input by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(text = stringResource(MR.strings.mienna_paste_any_code)) },
+        title = { Text(text = title) },
         text = {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text(text = stringResource(MR.strings.mienna_paste_any_code_hint)) },
+                placeholder = { Text(text = placeholder) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(input) }) {
+            TextButton(
+                onClick = { onConfirm(input) },
+                enabled = input.isNotBlank(),
+            ) {
                 Text(text = stringResource(MR.strings.action_ok))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun AdvancedSyncDialog(
+    lanUrl: String,
+    lanToken: String,
+    mobileMaxWidth: Int,
+    isLanPaired: Boolean,
+    isLanBusy: Boolean,
+    unmatchedCount: Int,
+    webdavUrl: String,
+    webdavUser: String,
+    webdavPass: String,
+    isWebdavSyncing: Boolean,
+    lastWebdavSyncAt: Long,
+    onDismiss: () -> Unit,
+    onSaveLanManual: (String, String) -> Unit,
+    onSelectQuality: (Int) -> Unit,
+    onFullResync: () -> Unit,
+    onViewUnmatched: () -> Unit,
+    onRotateShareKey: () -> Unit,
+    onRunWebdav: (String, String, String) -> Unit,
+) {
+    var urlDraft by remember(lanUrl) { mutableStateOf(lanUrl) }
+    var tokenDraft by remember(lanToken) { mutableStateOf(lanToken) }
+    var davUrlDraft by remember(webdavUrl) { mutableStateOf(webdavUrl) }
+    var davUserDraft by remember(webdavUser) { mutableStateOf(webdavUser) }
+    var davPassDraft by remember(webdavPass) { mutableStateOf(webdavPass) }
+
+    val qualityOptions = listOf(
+        0 to stringResource(MR.strings.mienna_quality_original),
+        1600 to stringResource(MR.strings.mienna_quality_1600),
+        1280 to stringResource(MR.strings.mienna_quality_1280),
+        960 to stringResource(MR.strings.mienna_quality_960),
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = stringResource(MR.strings.mienna_advanced_toggle)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // 手动局域网连接
+                Text(
+                    text = stringResource(MR.strings.mienna_tab_lan),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                OutlinedTextField(
+                    value = urlDraft,
+                    onValueChange = { urlDraft = it },
+                    label = { Text(text = stringResource(MR.strings.mienna_base_url)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = tokenDraft,
+                    onValueChange = { tokenDraft = it },
+                    label = { Text(text = stringResource(MR.strings.mienna_bearer_token)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = { onSaveLanManual(urlDraft, tokenDraft) },
+                        enabled = urlDraft.isNotBlank() && tokenDraft.isNotBlank() && !isLanBusy,
+                    ) {
+                        Text(text = stringResource(MR.strings.mienna_test_connection))
+                    }
+                    if (isLanPaired) {
+                        OutlinedButton(
+                            onClick = onFullResync,
+                            enabled = !isLanBusy,
+                        ) {
+                            Text(text = stringResource(MR.strings.mienna_full_resync))
+                        }
+                    }
+                }
+
+                // 图流画质
+                Text(
+                    text = stringResource(MR.strings.mienna_mobile_max_width),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    qualityOptions.forEach { (width, label) ->
+                        val selected = mobileMaxWidth == width
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectQuality(width) },
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onRotateShareKey) {
+                        Text(text = stringResource(MR.strings.mienna_share_rotate_token))
+                    }
+                    if (unmatchedCount > 0) {
+                        OutlinedButton(onClick = onViewUnmatched) {
+                            Text(text = stringResource(MR.strings.mienna_unmatched_count, unmatchedCount))
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // WebDAV 备用
+                Text(
+                    text = stringResource(MR.strings.mienna_group_relay),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                OutlinedTextField(
+                    value = davUrlDraft,
+                    onValueChange = { davUrlDraft = it },
+                    label = { Text(text = stringResource(MR.strings.mienna_webdav_url)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = davUserDraft,
+                    onValueChange = { davUserDraft = it },
+                    label = { Text(text = stringResource(MR.strings.mienna_webdav_username)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = davPassDraft,
+                    onValueChange = { davPassDraft = it },
+                    label = { Text(text = stringResource(MR.strings.mienna_webdav_password)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { onRunWebdav(davUrlDraft, davUserDraft, davPassDraft) },
+                        enabled = davUrlDraft.isNotBlank() && !isWebdavSyncing,
+                    ) {
+                        Text(
+                            text = if (isWebdavSyncing) {
+                                stringResource(MR.strings.mienna_syncing)
+                            } else {
+                                stringResource(MR.strings.mienna_webdav_sync_now)
+                            },
+                        )
+                    }
+                    if (lastWebdavSyncAt > 0L) {
+                        Text(
+                            text = relativeTimeSpanString(lastWebdavSyncAt),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(MR.strings.action_ok))
             }
         },
     )

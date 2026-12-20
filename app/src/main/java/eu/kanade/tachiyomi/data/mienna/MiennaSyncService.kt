@@ -8,6 +8,9 @@ import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +32,12 @@ import tachiyomi.source.local.image.LocalChapterCoverManager
 import java.io.IOException
 import java.util.Date
 import java.util.concurrent.atomic.AtomicLong
+
+enum class MiennaSyncChannel {
+    CLOUD,
+    LAN,
+    WEBDAV,
+}
 
 data class MiennaSyncReport(
     val serverTime: Long,
@@ -83,6 +92,8 @@ class MiennaSyncService(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     private val lastLifecycleSyncAt = AtomicLong(0L)
+    private val _activeSyncChannel = MutableStateFlow<MiennaSyncChannel?>(null)
+    val activeSyncChannel: StateFlow<MiennaSyncChannel?> = _activeSyncChannel.asStateFlow()
 
     private fun currentPhoneDeviceName(): String {
         val model = Build.MODEL?.trim().orEmpty()
@@ -99,7 +110,7 @@ class MiennaSyncService(
         val baseUrl = preferences.normalizedBaseUrl()
         val token = preferences.bearerToken.get().trim()
         if (baseUrl.isEmpty() || token.isEmpty()) {
-            throw IOException("请先配置 Mienna PC 地址与 Bearer Token")
+            throw IOException("请先配置 Mienna 地址与配对密钥")
         }
         return baseUrl to token
     }
@@ -152,85 +163,92 @@ class MiennaSyncService(
     /** 局域网直连双向增量合并（Sync Protocol v2）。 */
     suspend fun syncBidirectional(fullResync: Boolean = false): MiennaSyncReport =
         syncMutex.withLock {
-            withContext(Dispatchers.IO) {
-                val (baseUrl, token) = requireCredentials()
-                val since = if (fullResync) 0L else preferences.lastSyncAt.get()
+            _activeSyncChannel.value = MiennaSyncChannel.LAN
+            try {
+                withContext(Dispatchers.IO) {
+                    val (baseUrl, token) = requireCredentials()
+                    val since = if (fullResync) 0L else preferences.lastSyncAt.get()
 
-                val allMangas = loadSyncableMangas()
-                val mangaById = allMangas.associateBy { it.id }
-                val allChapters = allMangas.keysChunkedLoadChapters()
-                val historyByChapterId = loadHistoryByChapterId(allMangas)
+                    val allMangas = loadSyncableMangas()
+                    val mangaById = allMangas.associateBy { it.id }
+                    val allChapters = allMangas.keysChunkedLoadChapters()
+                    val historyByChapterId = loadHistoryByChapterId(allMangas)
 
-                val outgoing = buildOutgoingBundle(
-                    allMangas = allMangas,
-                    mangaById = mangaById,
-                    allChapters = allChapters,
-                    historyByChapterId = historyByChapterId,
-                    since = since,
-                )
-
-                // 先上传手机新增的自定义封面（内容寻址去重）
-                for ((hash, bytes) in outgoing.coverBytesByHash) {
-                    runCatching { client.uploadSyncCover(baseUrl, token, hash, bytes) }
-                }
-
-                val mergeResult = client.mergeBidirectional(
-                    baseUrl = baseUrl,
-                    bearerToken = token,
-                    request = SyncMergePayload(
-                        clientId = preferences.getOrCreateClientId(),
-                        deviceName = currentPhoneDeviceName(),
+                    val outgoing = buildOutgoingBundle(
+                        allMangas = allMangas,
+                        mangaById = mangaById,
+                        allChapters = allChapters,
+                        historyByChapterId = historyByChapterId,
                         since = since,
-                        works = outgoing.works,
-                        chapters = outgoing.chapters,
-                        marks = outgoing.marks,
-                        collections = outgoing.collections,
-                        collectionItems = outgoing.collectionItems,
-                        durations = outgoing.durations,
-                    ),
-                )
+                    )
 
-                val pullStats = applyIncomingState(
-                    allMangas = allMangas,
-                    mangaById = mangaById,
-                    allChapters = allChapters,
-                    historyByChapterId = historyByChapterId,
-                    serverWorks = mergeResult.serverWorks,
-                    serverChapters = mergeResult.serverChapters,
-                    serverMarks = mergeResult.serverMarks,
-                    serverCollections = mergeResult.serverCollections,
-                    serverCollectionItems = mergeResult.serverCollectionItems,
-                    serverDurations = mergeResult.serverDurations,
-                    coverDownloader = { hash -> client.downloadSyncCover(baseUrl, token, hash) },
-                )
+                    // 先上传手机新增的自定义封面（内容寻址去重）
+                    for ((hash, bytes) in outgoing.coverBytesByHash) {
+                        runCatching { client.uploadSyncCover(baseUrl, token, hash, bytes) }
+                    }
 
-                val allUnmatched = mergeResult.unmatchedDetails + pullStats.unmatchedDetails
-                saveUnmatchedReport(allUnmatched)
+                    val mergeResult = client.mergeBidirectional(
+                        baseUrl = baseUrl,
+                        bearerToken = token,
+                        request = SyncMergePayload(
+                            clientId = preferences.getOrCreateClientId(),
+                            deviceName = currentPhoneDeviceName(),
+                            since = since,
+                            works = outgoing.works,
+                            chapters = outgoing.chapters,
+                            marks = outgoing.marks,
+                            collections = outgoing.collections,
+                            collectionItems = outgoing.collectionItems,
+                            durations = outgoing.durations,
+                        ),
+                    )
 
-                preferences.lastSyncAt.set(mergeResult.serverTime)
-                val report = MiennaSyncReport(
-                    serverTime = mergeResult.serverTime,
-                    pushedWorksApplied = mergeResult.appliedWorks,
-                    pushedChaptersApplied = mergeResult.appliedChapters,
-                    pushedMarksApplied = mergeResult.appliedMarks,
-                    pushedCollectionsApplied = mergeResult.appliedCollections,
-                    pulledWorksUpdated = pullStats.worksUpdated,
-                    pulledChaptersUpdated = pullStats.chaptersUpdated,
-                    pulledTranslationsUpdated = pullStats.translationsUpdated,
-                    pulledMarksUpdated = pullStats.marksUpdated,
-                    pulledCollectionsUpdated = pullStats.collectionsUpdated,
-                    pulledCoversUpdated = pullStats.coversUpdated,
-                    unmatchedWorks = mergeResult.unmatchedWorks,
-                    unmatchedChapters = mergeResult.unmatchedChapters,
-                    unmatchedDetails = allUnmatched,
-                )
-                val pushedTotal = report.pushedWorksApplied + report.pushedChaptersApplied + report.pushedMarksApplied
-                val pulledTotal = report.pulledWorksUpdated + report.pulledChaptersUpdated + report.pulledMarksUpdated
-                preferences.lastSyncSummary.set(
-                    "上传 $pushedTotal · 回写 $pulledTotal" +
-                        if (allUnmatched.isNotEmpty()) " · 未匹配 ${allUnmatched.size}" else "",
-                )
-                report
+                    val pullStats = applyIncomingState(
+                        allMangas = allMangas,
+                        mangaById = mangaById,
+                        allChapters = allChapters,
+                        historyByChapterId = historyByChapterId,
+                        serverWorks = mergeResult.serverWorks,
+                        serverChapters = mergeResult.serverChapters,
+                        serverMarks = mergeResult.serverMarks,
+                        serverCollections = mergeResult.serverCollections,
+                        serverCollectionItems = mergeResult.serverCollectionItems,
+                        serverDurations = mergeResult.serverDurations,
+                        coverDownloader = { hash -> client.downloadSyncCover(baseUrl, token, hash) },
+                    )
+
+                    val allUnmatched = mergeResult.unmatchedDetails + pullStats.unmatchedDetails
+                    saveUnmatchedReport(allUnmatched)
+
+                    preferences.lastSyncAt.set(mergeResult.serverTime)
+                    val report = MiennaSyncReport(
+                        serverTime = mergeResult.serverTime,
+                        pushedWorksApplied = mergeResult.appliedWorks,
+                        pushedChaptersApplied = mergeResult.appliedChapters,
+                        pushedMarksApplied = mergeResult.appliedMarks,
+                        pushedCollectionsApplied = mergeResult.appliedCollections,
+                        pulledWorksUpdated = pullStats.worksUpdated,
+                        pulledChaptersUpdated = pullStats.chaptersUpdated,
+                        pulledTranslationsUpdated = pullStats.translationsUpdated,
+                        pulledMarksUpdated = pullStats.marksUpdated,
+                        pulledCollectionsUpdated = pullStats.collectionsUpdated,
+                        pulledCoversUpdated = pullStats.coversUpdated,
+                        unmatchedWorks = mergeResult.unmatchedWorks,
+                        unmatchedChapters = mergeResult.unmatchedChapters,
+                        unmatchedDetails = allUnmatched,
+                    )
+                    val pushedTotal =
+                        report.pushedWorksApplied + report.pushedChaptersApplied + report.pushedMarksApplied
+                    val pulledTotal =
+                        report.pulledWorksUpdated + report.pulledChaptersUpdated + report.pulledMarksUpdated
+                    preferences.lastSyncSummary.set(
+                        "上传 $pushedTotal · 回写 $pulledTotal" +
+                            if (allUnmatched.isNotEmpty()) " · 未匹配 ${allUnmatched.size}" else "",
+                    )
+                    report
+                }
+            } finally {
+                _activeSyncChannel.value = null
             }
         }
 
@@ -262,95 +280,105 @@ class MiennaSyncService(
      */
     suspend fun syncViaCloudRelay(): MiennaSyncReport =
         syncMutex.withLock {
-            withContext(Dispatchers.IO) {
-                val endpoint = MiennaSyncClient.parseCloudUrlAndPin(preferences.cloudRelayUrl.get())
-                val base = endpoint.baseUrl
-                val certPin = endpoint.certPinSha256
-                val pass = preferences.cloudRelayPassphrase.get().trim()
-                if (pass.length < 4) {
-                    throw IOException("同步口令至少需要 4 个字符")
+            _activeSyncChannel.value = MiennaSyncChannel.CLOUD
+            try {
+                withContext(Dispatchers.IO) {
+                    val endpoint = MiennaSyncClient.parseCloudUrlAndPin(preferences.cloudRelayUrl.get())
+                    val base = endpoint.baseUrl
+                    val certPin = endpoint.certPinSha256
+                    val pass = preferences.cloudRelayPassphrase.get().trim()
+                    if (pass.length < 4) {
+                        throw IOException("同步口令至少需要 4 个字符")
+                    }
+                    val (roomId, authToken) = MiennaSyncClient.deriveCloudRoomAndToken(pass)
+
+                    val report = runRelayTransportSync(
+                        listPeerFiles = { client.listCloudPeerFiles(base, roomId, authToken, certPin) },
+                        downloadPeerFile = { fname ->
+                            client.downloadCloudBytes("$base/v1/rooms/$roomId/devices/$fname", authToken, certPin)
+                        },
+                        downloadCover = { hash ->
+                            client.downloadCloudBytes("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
+                        },
+                        coverExists = { hash ->
+                            client.cloudCoverExists("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
+                        },
+                        uploadCover = { hash, bytes ->
+                            client.uploadCloudBytes(
+                                "$base/v1/rooms/$roomId/covers/$hash.webp",
+                                authToken,
+                                bytes,
+                                isWebp = true,
+                                certPinSha256 = certPin,
+                            )
+                        },
+                        uploadSelfFile = { fname, bytes ->
+                            client.uploadCloudBytes(
+                                "$base/v1/rooms/$roomId/devices/$fname",
+                                authToken,
+                                bytes,
+                                isWebp = false,
+                                certPinSha256 = certPin,
+                            )
+                        },
+                    )
+
+                    preferences.cloudRelayEnabled.set(true)
+                    preferences.lastCloudSyncAt.set(report.serverTime)
+                    val pulledTotal = report.pulledWorksUpdated + report.pulledChaptersUpdated +
+                        report.pulledMarksUpdated + report.pulledCollectionsUpdated
+                    preferences.lastCloudSyncSummary.set(
+                        "上传 ${report.pushedChaptersApplied} 篇 · 回写 $pulledTotal 项" +
+                            if (report.unmatchedDetails.isNotEmpty()) " · 未匹配 ${report.unmatchedDetails.size}" else "",
+                    )
+                    report
                 }
-                val (roomId, authToken) = MiennaSyncClient.deriveCloudRoomAndToken(pass)
-
-                val report = runRelayTransportSync(
-                    listPeerFiles = { client.listCloudPeerFiles(base, roomId, authToken, certPin) },
-                    downloadPeerFile = { fname ->
-                        client.downloadCloudBytes("$base/v1/rooms/$roomId/devices/$fname", authToken, certPin)
-                    },
-                    downloadCover = { hash ->
-                        client.downloadCloudBytes("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
-                    },
-                    coverExists = { hash ->
-                        client.cloudCoverExists("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
-                    },
-                    uploadCover = { hash, bytes ->
-                        client.uploadCloudBytes(
-                            "$base/v1/rooms/$roomId/covers/$hash.webp",
-                            authToken,
-                            bytes,
-                            isWebp = true,
-                            certPinSha256 = certPin,
-                        )
-                    },
-                    uploadSelfFile = { fname, bytes ->
-                        client.uploadCloudBytes(
-                            "$base/v1/rooms/$roomId/devices/$fname",
-                            authToken,
-                            bytes,
-                            isWebp = false,
-                            certPinSha256 = certPin,
-                        )
-                    },
-                )
-
-                preferences.cloudRelayEnabled.set(true)
-                preferences.lastCloudSyncAt.set(report.serverTime)
-                val pulledTotal = report.pulledWorksUpdated + report.pulledChaptersUpdated +
-                    report.pulledMarksUpdated + report.pulledCollectionsUpdated
-                preferences.lastCloudSyncSummary.set(
-                    "上传 ${report.pushedChaptersApplied} 篇 · 回写 $pulledTotal 项" +
-                        if (report.unmatchedDetails.isNotEmpty()) " · 未匹配 ${report.unmatchedDetails.size}" else "",
-                )
-                report
+            } finally {
+                _activeSyncChannel.value = null
             }
         }
 
     /**
-     * 通过 WebDAV 执行离线错峰同步（与 Mienna PC 共用 `devices/<clientId>.json.gz` 与 `covers/<sha256>.webp` 布局）。
+     * 通过 WebDAV 执行离线错峰同步（与 Mienna 共用 `devices/<clientId>.json.gz` 与 `covers/<sha256>.webp` 布局）。
      * 手机与电脑完全不必同时开机或处在同一局域网。
      */
     suspend fun syncViaWebdavRelay(): MiennaSyncReport =
         syncMutex.withLock {
-            withContext(Dispatchers.IO) {
-                val base = preferences.webdavUrl.get().trim().trimEnd('/')
-                if (base.isEmpty()) {
-                    throw IOException("请先填写 WebDAV 目录地址")
+            _activeSyncChannel.value = MiennaSyncChannel.WEBDAV
+            try {
+                withContext(Dispatchers.IO) {
+                    val base = preferences.webdavUrl.get().trim().trimEnd('/')
+                    if (base.isEmpty()) {
+                        throw IOException("请先填写 WebDAV 目录地址")
+                    }
+                    val user = preferences.webdavUsername.get().trim()
+                    val pass = preferences.webdavPassword.get()
+                    client.ensureWebdavDirs(base, user, pass)
+
+                    val report = runRelayTransportSync(
+                        listPeerFiles = { client.listWebdavPeerFiles(base, user, pass) },
+                        downloadPeerFile = { fname -> client.downloadWebdavBytes("$base/devices/$fname", user, pass) },
+                        downloadCover = { hash -> client.downloadWebdavBytes("$base/covers/$hash.webp", user, pass) },
+                        coverExists = { hash -> client.webdavExists("$base/covers/$hash.webp", user, pass) },
+                        uploadCover = { hash, bytes ->
+                            client.uploadWebdavBytes("$base/covers/$hash.webp", user, pass, bytes, isWebp = true)
+                        },
+                        uploadSelfFile = { fname, bytes ->
+                            client.uploadWebdavBytes("$base/devices/$fname", user, pass, bytes, isWebp = false)
+                        },
+                    )
+
+                    preferences.lastRelaySyncAt.set(report.serverTime)
+                    val pulledTotal = report.pulledWorksUpdated + report.pulledChaptersUpdated +
+                        report.pulledMarksUpdated + report.pulledCollectionsUpdated
+                    preferences.lastRelaySyncSummary.set(
+                        "上传 ${report.pushedChaptersApplied} 篇 · 回写 $pulledTotal 项" +
+                            if (report.unmatchedDetails.isNotEmpty()) " · 未匹配 ${report.unmatchedDetails.size}" else "",
+                    )
+                    report
                 }
-                val user = preferences.webdavUsername.get().trim()
-                val pass = preferences.webdavPassword.get()
-                client.ensureWebdavDirs(base, user, pass)
-
-                val report = runRelayTransportSync(
-                    listPeerFiles = { client.listWebdavPeerFiles(base, user, pass) },
-                    downloadPeerFile = { fname -> client.downloadWebdavBytes("$base/devices/$fname", user, pass) },
-                    downloadCover = { hash -> client.downloadWebdavBytes("$base/covers/$hash.webp", user, pass) },
-                    coverExists = { hash -> client.webdavExists("$base/covers/$hash.webp", user, pass) },
-                    uploadCover = { hash, bytes ->
-                        client.uploadWebdavBytes("$base/covers/$hash.webp", user, pass, bytes, isWebp = true)
-                    },
-                    uploadSelfFile = { fname, bytes ->
-                        client.uploadWebdavBytes("$base/devices/$fname", user, pass, bytes, isWebp = false)
-                    },
-                )
-
-                preferences.lastRelaySyncAt.set(report.serverTime)
-                val pulledTotal = report.pulledWorksUpdated + report.pulledChaptersUpdated +
-                    report.pulledMarksUpdated + report.pulledCollectionsUpdated
-                preferences.lastRelaySyncSummary.set(
-                    "上传 ${report.pushedChaptersApplied} 篇 · 回写 $pulledTotal 项" +
-                        if (report.unmatchedDetails.isNotEmpty()) " · 未匹配 ${report.unmatchedDetails.size}" else "",
-                )
-                report
+            } finally {
+                _activeSyncChannel.value = null
             }
         }
 
