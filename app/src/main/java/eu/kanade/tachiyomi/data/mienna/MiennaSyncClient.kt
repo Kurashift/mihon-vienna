@@ -21,11 +21,15 @@ import javax.net.ssl.X509TrustManager
  */
 class MiennaSyncClient(
     private val client: OkHttpClient,
-    private val json: Json = Json {
+    json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     },
 ) {
+    private val json: Json = Json(json) {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val webpMedia = "image/webp".toMediaType()
     private val gzipMedia = "application/gzip".toMediaType()

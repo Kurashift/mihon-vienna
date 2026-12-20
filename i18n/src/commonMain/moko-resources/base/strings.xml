@@ -1732,4 +1732,6 @@
     <string name="mienna_cloud_applied">Cloud sync updated</string>
     <string name="mienna_advanced_toggle">Advanced</string>
     <string name="mienna_connect_desktop">Connect Mienna</string>
+    <string name="mienna_cloud_footnote">Syncs reading data only, not comic files</string>
+    <string name="mienna_lan_footnote">Supports direct reading, file transfer, and sync</string>
 </resources>

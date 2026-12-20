@@ -1576,4 +1576,6 @@
     <string name="mienna_cloud_applied">已匯入雲同步設定</string>
     <string name="mienna_advanced_toggle">進階</string>
     <string name="mienna_connect_desktop">連線 Mienna</string>
+    <string name="mienna_cloud_footnote">僅同步閱讀資料，不含漫畫檔案</string>
+    <string name="mienna_lan_footnote">支援直連閱讀、互傳檔案與同步</string>
 </resources>
