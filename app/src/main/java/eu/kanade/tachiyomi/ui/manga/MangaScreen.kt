@@ -223,7 +223,7 @@ class MangaScreen(
                                         // empty - the message has to name the reason the reader
                                         // can act on.
                                         when (successState.chapterScope) {
-                                            ChapterScope.FLAGGED -> MR.strings.marks_list_no_others
+                                            is ChapterScope.PERSONAL_LIST -> MR.strings.marks_list_no_others
                                             ChapterScope.GOOD_DOUJIN -> MR.strings.good_doujin_list_no_others
                                             ChapterScope.ALL -> MR.strings.information_no_entries_found
                                         },
@@ -507,6 +507,7 @@ class MangaScreen(
                 onDismissRequest = onDismissRequest,
                 manga = successState.manga,
                 chapterScope = successState.chapterScope,
+                personalLists = successState.personalLists,
                 onChapterScopeChanged = viewModel::setChapterScope,
                 onDownloadFilterChanged = viewModel::setDownloadedFilter,
                 onUnreadFilterChanged = viewModel::setUnreadFilter,

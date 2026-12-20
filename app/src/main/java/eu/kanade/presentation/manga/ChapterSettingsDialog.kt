@@ -31,6 +31,7 @@ import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.manga.model.downloadedFilter
 import eu.kanade.presentation.components.TabbedDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
+import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.ui.manga.ChapterScope
 import tachiyomi.core.common.preference.TriState
 import tachiyomi.domain.manga.model.Manga
@@ -51,6 +52,7 @@ fun ChapterSettingsDialog(
     onDismissRequest: () -> Unit,
     manga: Manga? = null,
     chapterScope: ChapterScope,
+    personalLists: List<PersonalList> = emptyList(),
     onChapterScopeChanged: (ChapterScope) -> Unit,
     onDownloadFilterChanged: (TriState) -> Unit,
     onUnreadFilterChanged: (TriState) -> Unit,
@@ -133,6 +135,7 @@ fun ChapterSettingsDialog(
                     FilterPage(
                         isLocal = manga?.isLocal() ?: false,
                         chapterScope = chapterScope,
+                        personalLists = personalLists,
                         onChapterScopeChanged = onChapterScopeChanged,
                         downloadFilter = manga?.downloadedFilter ?: TriState.DISABLED,
                         onDownloadFilterChanged = onDownloadFilterChanged
@@ -154,6 +157,7 @@ fun ChapterSettingsDialog(
 private fun ColumnScope.FilterPage(
     isLocal: Boolean,
     chapterScope: ChapterScope,
+    personalLists: List<PersonalList>,
     onChapterScopeChanged: (ChapterScope) -> Unit,
     downloadFilter: TriState,
     onDownloadFilterChanged: ((TriState) -> Unit)?,
@@ -164,24 +168,28 @@ private fun ColumnScope.FilterPage(
     scanlatorFilterActive: Boolean,
     onScanlatorFilterClicked: (() -> Unit),
 ) {
-    // Marks only exist in the local library, so the scope has nothing to narrow to anywhere else.
-    if (isLocal) {
+    if (isLocal || personalLists.isNotEmpty()) {
         ListGroupHeader(text = stringResource(MR.strings.chapter_filter_scope_section))
         RadioItem(
             label = stringResource(MR.strings.action_filter_all),
             selected = chapterScope == ChapterScope.ALL,
             onClick = { onChapterScopeChanged(ChapterScope.ALL) },
         )
-        RadioItem(
-            label = stringResource(MR.strings.action_filter_marks),
-            selected = chapterScope == ChapterScope.FLAGGED,
-            onClick = { onChapterScopeChanged(ChapterScope.FLAGGED) },
-        )
-        RadioItem(
-            label = stringResource(MR.strings.action_filter_good_doujin),
-            selected = chapterScope == ChapterScope.GOOD_DOUJIN,
-            onClick = { onChapterScopeChanged(ChapterScope.GOOD_DOUJIN) },
-        )
+        if (isLocal) {
+            RadioItem(
+                label = stringResource(MR.strings.action_filter_good_doujin),
+                selected = chapterScope == ChapterScope.GOOD_DOUJIN,
+                onClick = { onChapterScopeChanged(ChapterScope.GOOD_DOUJIN) },
+            )
+        }
+        personalLists.forEach { list ->
+            val targetScope = ChapterScope.PERSONAL_LIST(list.id)
+            RadioItem(
+                label = list.name,
+                selected = chapterScope == targetScope,
+                onClick = { onChapterScopeChanged(targetScope) },
+            )
+        }
     }
     ListGroupHeader(text = stringResource(MR.strings.chapter_filter_status_section))
     if (!isLocal) {

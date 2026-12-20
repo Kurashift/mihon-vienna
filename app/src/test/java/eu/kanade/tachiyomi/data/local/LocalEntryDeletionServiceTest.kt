@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.data.local
 
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.cache.CoverCache
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -34,7 +33,6 @@ class LocalEntryDeletionServiceTest {
     private val chapterRepository = mockk<ChapterRepository>(relaxed = true)
     private val coverManager = mockk<LocalChapterCoverManager>(relaxed = true)
     private val coverCache = mockk<CoverCache>(relaxed = true)
-    private val mangaMarkStore = mockk<MangaMarkStore>(relaxed = true)
     private val sourceManager = mockk<SourceManager>(relaxed = true)
 
     private val service = LocalEntryDeletionService(
@@ -43,7 +41,6 @@ class LocalEntryDeletionServiceTest {
         chapterRepository = chapterRepository,
         coverManager = coverManager,
         coverCache = coverCache,
-        mangaMarkStore = mangaMarkStore,
         sourceManager = sourceManager,
     )
 

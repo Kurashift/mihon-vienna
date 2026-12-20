@@ -116,9 +116,13 @@ import eu.kanade.presentation.components.rememberTransientNoticeState
 import eu.kanade.presentation.manga.DuplicateMangaDialog
 import eu.kanade.presentation.manga.LocalLibraryChapterTitleTranslationsHost
 import eu.kanade.presentation.manga.components.LibraryBottomActionMenu
+import eu.kanade.presentation.mylists.PersonalListBatchPickerSheet
+import eu.kanade.presentation.mylists.accentColor
+import eu.kanade.presentation.mylists.imageVector
 import eu.kanade.presentation.util.AssistContentScreen
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferJob
+import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.audio.AudioBrowseScreen
 import eu.kanade.tachiyomi.ui.browse.OnlineSourceCenterScreen
@@ -136,6 +140,7 @@ import eu.kanade.tachiyomi.ui.manga.opensGoodDoujinJump
 import eu.kanade.tachiyomi.ui.webview.WebViewScreen
 import eu.kanade.tachiyomi.util.system.isBenchmarkBuildType
 import eu.kanade.tachiyomi.util.system.showSnackbarReplacing
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -220,6 +225,8 @@ data class BrowseSourceScreen(
         val currentViewMangaCount by viewModel.currentViewMangaCount.collectAsStateWithLifecycle()
         val readingFilter by viewModel.readingFilter.collectAsStateWithLifecycle()
         val markFilter by viewModel.markFilter.collectAsStateWithLifecycle()
+        val personalLists by viewModel.personalLists.collectAsStateWithLifecycle()
+        var showPersonalListsBatchSheet by remember { mutableStateOf(false) }
         val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
         val selection by viewModel.selection.collectAsStateWithLifecycle()
         val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
@@ -469,7 +476,7 @@ data class BrowseSourceScreen(
                             !displayedQuery.isNullOrBlank() -> LocalBrowseMode.CUSTOM
                             else -> when (markFilter) {
                                 MarkFilter.NONE -> LocalBrowseMode.ALL
-                                MarkFilter.FLAGGED -> LocalBrowseMode.FLAGGED
+                                is MarkFilter.PERSONAL_LIST -> LocalBrowseMode.FLAGGED
                                 MarkFilter.GOOD_DOUJIN -> LocalBrowseMode.GOOD_DOUJIN
                                 MarkFilter.NOT_IN_LIBRARY -> LocalBrowseMode.NOT_IN_LIBRARY
                             }
@@ -494,7 +501,20 @@ data class BrowseSourceScreen(
                                 if (reading != ReadingFilter.ALL) {
                                     add(context.stringResource(reading.label))
                                 }
-                                mark.label?.let { add(context.stringResource(it)) }
+                                when (mark) {
+                                    MarkFilter.NONE -> Unit
+                                    is MarkFilter.PERSONAL_LIST -> {
+                                        val name = personalLists.firstOrNull { it.id == mark.listId }?.name
+                                            ?: context.stringResource(MR.strings.action_filter_marks)
+                                        add(name)
+                                    }
+                                    MarkFilter.GOOD_DOUJIN -> add(
+                                        context.stringResource(MR.strings.action_filter_good_doujin),
+                                    )
+                                    MarkFilter.NOT_IN_LIBRARY -> add(
+                                        context.stringResource(MR.strings.action_filter_not_in_library),
+                                    )
+                                }
                             }
                             filterNotice.show(
                                 if (active.isEmpty()) {
@@ -528,10 +548,14 @@ data class BrowseSourceScreen(
                                 ),
                             )
                         }
+                        val activePersonalListId = (markFilter as? MarkFilter.PERSONAL_LIST)?.listId
                         LocalSourceControlBar(
                             mangaCount = currentViewMangaCount,
                             readingFilter = readingFilter,
                             browseMode = localBrowseMode,
+                            personalLists = personalLists,
+                            activePersonalListId = activePersonalListId,
+                            personalListCounts = progressContext.personalListUrlsByListId.mapValues { it.value.size },
                             sort = sortUi.selection,
                             dateAxis = sortUi.dateAxis,
                             availableDateAxes = sortUi.availableDates,
@@ -548,16 +572,22 @@ data class BrowseSourceScreen(
                             onToggleSortDirection = {
                                 viewModel.toggleLocalSortDirection()?.let(announceSort)
                             },
+                            onPersonalListSelected = { listId ->
+                                val next = if (listId == null) {
+                                    MarkFilter.NONE
+                                } else {
+                                    MarkFilter.PERSONAL_LIST(listId)
+                                }
+                                viewModel.setLocalListFilter(next)
+                                announceFilters(readingFilter, next)
+                            },
                             onBrowseModeSelected = { mode ->
                                 // Re-selecting the active mode clears it: with the whole cluster
                                 // being one segmented control, a mode that cannot be turned off
                                 // would leave no way back to the full list.
                                 val next = when (mode) {
                                     LocalBrowseMode.ALL -> MarkFilter.NONE
-                                    LocalBrowseMode.FLAGGED -> {
-                                        MarkFilter.FLAGGED.takeUnless { localBrowseMode == LocalBrowseMode.FLAGGED }
-                                            ?: MarkFilter.NONE
-                                    }
+                                    LocalBrowseMode.FLAGGED -> null
                                     LocalBrowseMode.GOOD_DOUJIN -> {
                                         MarkFilter.GOOD_DOUJIN.takeUnless {
                                             localBrowseMode == LocalBrowseMode.GOOD_DOUJIN
@@ -724,6 +754,7 @@ data class BrowseSourceScreen(
                     LibraryBottomActionMenu(
                         visible = selectionMode,
                         onChangeCategoryClicked = viewModel::openChangeCategoryDialogForSelection,
+                        onPersonalListsClicked = { showPersonalListsBatchSheet = true },
                         onMarkAsReadClicked = { viewModel.requestMarkSelectedRead(true) },
                         onMarkAsUnreadClicked = { viewModel.requestMarkSelectedRead(false) },
                         // Downloads and migration both address a source that owns the files;
@@ -872,6 +903,20 @@ data class BrowseSourceScreen(
                     onFinished = { basePreferences.coachLocalFabShown.set(true) },
                 )
             }
+        }
+
+        if (showPersonalListsBatchSheet && selection.isNotEmpty()) {
+            PersonalListBatchPickerSheet(
+                store = viewModel.personalListStore,
+                title = stringResource(MR.strings.label_manga_count, selection.size),
+                onDismissRequest = { showPersonalListsBatchSheet = false },
+                onConfirm = { listIds, note ->
+                    if (listIds.isNotEmpty()) {
+                        viewModel.addSelectedMangaToPersonalLists(listIds, note)
+                        context.toast(MR.strings.personal_list_updated)
+                    }
+                },
+            )
         }
 
         val onDismissRequest = { viewModel.setDialog(null) }
@@ -1060,6 +1105,9 @@ private fun LocalSourceControlBar(
     mangaCount: Int,
     readingFilter: ReadingFilter,
     browseMode: LocalBrowseMode,
+    personalLists: List<PersonalList>,
+    activePersonalListId: Long?,
+    personalListCounts: Map<Long, Int>,
     sort: SourceModelFilter.Sort.Selection?,
     dateAxis: LocalDateAxis?,
     availableDateAxes: List<LocalDateAxis>,
@@ -1067,6 +1115,7 @@ private fun LocalSourceControlBar(
     onSelectSortKey: (Int) -> Unit,
     onSelectDateAxis: (LocalDateAxis) -> Unit,
     onToggleSortDirection: () -> Unit,
+    onPersonalListSelected: (Long?) -> Unit,
     onBrowseModeSelected: (LocalBrowseMode) -> Unit,
 ) {
     Surface(
@@ -1102,6 +1151,10 @@ private fun LocalSourceControlBar(
                 )
                 LocalBrowseModeButtons(
                     value = browseMode,
+                    personalLists = personalLists,
+                    activePersonalListId = activePersonalListId,
+                    personalListCounts = personalListCounts,
+                    onPersonalListSelected = onPersonalListSelected,
                     onSelect = onBrowseModeSelected,
                 )
                 sort?.let {
@@ -1130,6 +1183,10 @@ private fun LocalSourceControlBar(
 @Composable
 private fun LocalBrowseModeButtons(
     value: LocalBrowseMode,
+    personalLists: List<PersonalList>,
+    activePersonalListId: Long?,
+    personalListCounts: Map<Long, Int>,
+    onPersonalListSelected: (Long?) -> Unit,
     onSelect: (LocalBrowseMode) -> Unit,
 ) {
     // "All" is the state where none of the three is on, so it is not a button of its own: the
@@ -1138,7 +1195,12 @@ private fun LocalBrowseModeButtons(
     val options = LocalBrowseMode.entries.filterNot {
         it == LocalBrowseMode.ALL || it == LocalBrowseMode.CUSTOM
     }
-    // 左右两枚胶囊（阅读筛选、排序）都用 surfaceContainerHighest；这一组四个按钮是同一
+    val activeList = remember(personalLists, activePersonalListId) {
+        activePersonalListId?.let { id -> personalLists.firstOrNull { it.id == id } }
+    }
+    var listMenuExpanded by remember { mutableStateOf(false) }
+
+    // 左右两枚胶囊（阅读筛选、排序）都用 surfaceContainerHighest；这一组按钮是同一
     // 个分段控件的内页，往回退一级到 surfaceContainer，既不跟隔壁胶囊撞成同一种灰，
     // 又仍比整条筛选栏（surfaceContainerLow）深一点，分段轮廓不会糊掉。
     val groupBackground = MaterialTheme.colorScheme.surfaceContainer
@@ -1150,37 +1212,126 @@ private fun LocalBrowseModeButtons(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 options.forEach { option ->
                     val selected = option == value
-                    TooltipBox(
-                        positionProvider = rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-                        tooltip = {
-                            PlainTooltip {
-                                Text(stringResource(option.label))
-                            }
-                        },
-                        state = rememberTooltipState(),
-                    ) {
-                        Surface(
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                groupBackground
-                            },
-                            contentColor = if (selected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                        ) {
-                            IconButton(
-                                onClick = { onSelect(option) },
-                                modifier = Modifier.size(36.dp),
+                    if (option == LocalBrowseMode.FLAGGED) {
+                        Box {
+                            TooltipBox(
+                                positionProvider = rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                                tooltip = {
+                                    PlainTooltip {
+                                        Text(activeList?.name ?: stringResource(MR.strings.my_lists_title))
+                                    }
+                                },
+                                state = rememberTooltipState(),
                             ) {
-                                Icon(
-                                    imageVector = option.imageVector,
-                                    contentDescription = stringResource(option.label),
-                                    modifier = Modifier.size(19.dp),
+                                Surface(
+                                    color = if (selected) {
+                                        activeList?.color?.accentColor()?.copy(alpha = 0.22f)
+                                            ?: MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        groupBackground
+                                    },
+                                    contentColor = if (selected) {
+                                        activeList?.color?.accentColor()
+                                            ?: MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                ) {
+                                    IconButton(
+                                        onClick = { listMenuExpanded = true },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = activeList?.icon?.imageVector() ?: option.imageVector,
+                                            contentDescription = activeList?.name
+                                                ?: stringResource(MR.strings.my_lists_title),
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = listMenuExpanded,
+                                onDismissRequest = { listMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(MR.strings.personal_list_local_filter_all)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.SelectAll,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        listMenuExpanded = false
+                                        onPersonalListSelected(null)
+                                    },
                                 )
+                                personalLists.forEach { list ->
+                                    val isCurrent = list.id == activePersonalListId
+                                    val count = personalListCounts[list.id] ?: 0
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (count > 0) "${list.name} ($count)" else list.name,
+                                                color = if (isCurrent) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = list.icon.imageVector(),
+                                                contentDescription = null,
+                                                tint = list.color.accentColor(),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            listMenuExpanded = false
+                                            onPersonalListSelected(if (isCurrent) null else list.id)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        TooltipBox(
+                            positionProvider = rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                            tooltip = {
+                                PlainTooltip {
+                                    Text(stringResource(option.label))
+                                }
+                            },
+                            state = rememberTooltipState(),
+                        ) {
+                            Surface(
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    groupBackground
+                                },
+                                contentColor = if (selected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                IconButton(
+                                    onClick = { onSelect(option) },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = option.imageVector,
+                                        contentDescription = stringResource(option.label),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1651,7 +1802,7 @@ private val ReadingFilter.label: StringResource
 private val MarkFilter.label: StringResource?
     get() = when (this) {
         MarkFilter.NONE -> null
-        MarkFilter.FLAGGED -> MR.strings.action_filter_marks
+        is MarkFilter.PERSONAL_LIST -> MR.strings.action_filter_marks
         MarkFilter.GOOD_DOUJIN -> MR.strings.action_filter_good_doujin
         MarkFilter.NOT_IN_LIBRARY -> MR.strings.action_filter_not_in_library
     }

@@ -9,11 +9,12 @@ import eu.kanade.tachiyomi.core.security.PrivacyPreferences
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.system.isDebugBuildType
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.AndroidPreferenceStore
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.storage.AndroidStorageFolderProvider
@@ -23,6 +24,7 @@ import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.storage.service.StoragePreferences
 import tachiyomi.domain.upcoming.service.UpcomingPreferences
 import tachiyomi.domain.updates.service.UpdatesPreferences
+import tachiyomi.i18n.MR
 import uy.kohesive.injekt.api.InjektModule
 import uy.kohesive.injekt.api.InjektRegistrar
 import uy.kohesive.injekt.api.addSingletonFactory
@@ -83,7 +85,15 @@ class PreferenceModule(val app: Application) : InjektModule {
             BasePreferences(app, get())
         }
         addSingletonFactory {
-            MangaMarkStore(get())
+            val basePreferences = get<BasePreferences>()
+            PersonalListStore(
+                database = get(),
+                initializedPreference = basePreferences.personalListsInitialized,
+                legacyMarksPreference = basePreferences.markedChapters,
+                defaultMarksName = app.stringResource(MR.strings.marks_list_title),
+                defaultDroppedName = app.stringResource(MR.strings.personal_list_preset_dropped),
+                defaultAuthorsName = app.stringResource(MR.strings.personal_list_preset_authors),
+            )
         }
         addSingletonFactory {
             GoodDoujinStore(get(), get<BasePreferences>().goodDoujins)

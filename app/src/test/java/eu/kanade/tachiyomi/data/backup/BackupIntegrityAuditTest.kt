@@ -19,7 +19,8 @@ import eu.kanade.tachiyomi.data.backup.models.BackupMarks
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalListSnapshot
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -313,7 +314,9 @@ class BackupIntegrityAuditTest {
         assertEquals(listOf(mark), store.snapshot())
         assertTrue(store.marks.value.isEmpty())
         val creator = MarksBackupCreator(
-            mockk<MangaMarkStore> { every { marks } returns MutableStateFlow(emptyList()) },
+            mockk<PersonalListStore> {
+                coEvery { snapshot() } returns PersonalListSnapshot(emptyList(), emptyList())
+            },
             store,
             mockk<MangaRepository> { coEvery { getMangaByIdOrNull(9001) } returns fixture.manga },
             mockk<ChapterRepository> { coEvery { getChapterById(9002) } returns fixture.chapter },

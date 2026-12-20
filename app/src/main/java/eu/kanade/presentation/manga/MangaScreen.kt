@@ -94,15 +94,19 @@ import eu.kanade.presentation.manga.components.MangaToolbar
 import eu.kanade.presentation.manga.components.ReadRangeActions
 import eu.kanade.presentation.manga.components.chapterGridDragSource
 import eu.kanade.presentation.manga.components.chapterGridSlotBounds
+import eu.kanade.presentation.mylists.PersonalListBatchPickerSheet
+import eu.kanade.presentation.mylists.PersonalListPickerSheet
+import eu.kanade.presentation.mylists.PickerGranularity
 import eu.kanade.presentation.util.formatChapterNumber
 import eu.kanade.tachiyomi.data.download.model.Download
-import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.undo.UndoPillService
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
 import eu.kanade.tachiyomi.ui.manga.ChapterList
 import eu.kanade.tachiyomi.ui.manga.MangaViewModel
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.ReorderableLazyListState
@@ -202,57 +206,21 @@ fun MangaScreen(
         }
     }
 
-    // The marks come from the screen's own state, not a second subscription here: the display
-    // scope narrows the list by these same sets, and two sources for one fact can disagree for a
-    // frame - long enough for a chapter to be counted out of the list while still drawn as marked.
-    val markedChapterIds = state.markedChapterIds
+    val chapterPersonalLists = state.chapterPersonalLists
     val goodDoujinChapterIds = state.goodDoujinChapterIds
-    // Writing a mark still goes through the store, which is what the state above watches.
-    val markStore = remember { Injekt.get<MangaMarkStore>() }
-    val undoPill = remember { Injekt.get<UndoPillService>() }
+    val personalListStore = remember { Injekt.get<PersonalListStore>() }
     val basePreferences = remember { Injekt.get<BasePreferences>() }
     val chapterCoversEnabled by basePreferences.localChapterCoversEnabled.collectPreferenceAsState()
     val chapterCoverGridEnabled by basePreferences.localChapterCoverGridEnabled.collectPreferenceAsState()
     val chapterLayoutAvailable = state.manga.isLocal() && chapterCoversEnabled
-    // Duplicate marks only make sense for the local library.
-    val onToggleMarkClicked: ((List<Chapter>) -> Unit)? = if (state.manga.isLocal()) {
-        { chapters ->
-            // Batch semantics: the bottom bar shows "unmark" only when every selected chapter is
-            // already marked, and "mark" otherwise. Follow that intent instead of toggling each
-            // chapter individually, which would unmark the ones already marked and mark the rest,
-            // making it impossible to keep several chapters flagged at once.
-            val allMarked = chapters.all { it.id in markedChapterIds }
-            // The entries as they stand, so the undo keeps the time each chapter was marked and
-            // the list keeps its order.
-            val chapterIds = chapters.mapTo(HashSet()) { it.id }
-            val existing = markStore.marks.value.filter { it.chapterId in chapterIds }
-            val chapterMarks = chapters.map { chapter ->
-                MangaMark(
-                    mangaId = state.manga.id,
-                    mangaTitle = state.manga.title,
-                    chapterId = chapter.id,
-                    chapterName = chapter.name,
-                    markedAt = System.currentTimeMillis(),
-                )
-            }
-            scope.launch {
-                markStore.setAll(chapterMarks, marked = !allMarked)
-                undoPill.show(
-                    context.stringResource(
-                        if (allMarked) MR.strings.undo_marks_removed else MR.strings.undo_marks_added,
-                        chapters.size,
-                    ),
-                ) {
-                    if (allMarked) {
-                        markStore.setAll(existing, true)
-                    } else {
-                        markStore.setAll(chapterMarks, false)
-                    }
-                }
-            }
+
+    var showMangaPersonalListSheet by remember { mutableStateOf(false) }
+    var pendingChaptersForPersonalList by remember { mutableStateOf<List<Chapter>?>(null) }
+
+    val onPersonalListsChaptersClicked: (List<Chapter>) -> Unit = { chapters ->
+        if (chapters.isNotEmpty()) {
+            pendingChaptersForPersonalList = chapters
         }
-    } else {
-        null
     }
     if (!isTabletUi) {
         MangaScreenSmallImpl(
@@ -305,9 +273,10 @@ fun MangaScreen(
             onChapterSelected = onChapterSelected,
             onAllChapterSelected = onAllChapterSelected,
             onInvertSelection = onInvertSelection,
-            markedChapterIds = markedChapterIds,
+            chapterPersonalLists = chapterPersonalLists,
             goodDoujinChapterIds = goodDoujinChapterIds,
-            onToggleMarkClicked = onToggleMarkClicked,
+            onMangaPersonalListsClicked = { showMangaPersonalListSheet = true },
+            onChaptersPersonalListsClicked = onPersonalListsChaptersClicked,
         )
     } else {
         MangaScreenLargeImpl(
@@ -360,10 +329,69 @@ fun MangaScreen(
             onChapterSelected = onChapterSelected,
             onAllChapterSelected = onAllChapterSelected,
             onInvertSelection = onInvertSelection,
-            markedChapterIds = markedChapterIds,
+            chapterPersonalLists = chapterPersonalLists,
             goodDoujinChapterIds = goodDoujinChapterIds,
-            onToggleMarkClicked = onToggleMarkClicked,
+            onMangaPersonalListsClicked = { showMangaPersonalListSheet = true },
+            onChaptersPersonalListsClicked = onPersonalListsChaptersClicked,
         )
+    }
+
+    if (showMangaPersonalListSheet) {
+        PersonalListPickerSheet(
+            store = personalListStore,
+            title = state.manga.title,
+            mangaId = state.manga.id,
+            chapterId = null,
+            initialScope = PickerGranularity.MANGA,
+            allowScopeSwitch = false,
+            onDismissRequest = { showMangaPersonalListSheet = false },
+            onSaved = { context.toast(MR.strings.personal_list_updated) },
+        )
+    }
+
+    pendingChaptersForPersonalList?.let { chapters ->
+        if (chapters.size == 1) {
+            val single = chapters.single()
+            PersonalListPickerSheet(
+                store = personalListStore,
+                title = single.translatedName?.takeIf { it.isNotBlank() } ?: single.name,
+                subtitle = state.manga.title,
+                mangaId = state.manga.id,
+                chapterId = single.id,
+                initialScope = PickerGranularity.CHAPTER,
+                allowScopeSwitch = true,
+                onDismissRequest = { pendingChaptersForPersonalList = null },
+                onSaved = {
+                    onAllChapterSelected(false)
+                    context.toast(MR.strings.personal_list_updated)
+                },
+            )
+        } else {
+            val initialCommon = remember(chapters, chapterPersonalLists) {
+                chapters
+                    .map { ch -> chapterPersonalLists[ch.id].orEmpty().mapTo(hashSetOf()) { it.id } }
+                    .reduceOrNull { acc, set -> acc.intersect(set).toHashSet() }
+                    .orEmpty()
+            }
+            PersonalListBatchPickerSheet(
+                store = personalListStore,
+                title = stringResource(MR.strings.personal_list_item_count, chapters.size),
+                initialSelectedListIds = initialCommon,
+                onDismissRequest = { pendingChaptersForPersonalList = null },
+                onConfirm = { targetIds, note ->
+                    onAllChapterSelected(false)
+                    scope.launch {
+                        personalListStore.setChaptersLists(
+                            mangaId = state.manga.id,
+                            chapterIds = chapters.map { it.id },
+                            targetListIds = targetIds,
+                            note = note.takeIf { it.isNotBlank() },
+                        )
+                        context.toast(MR.strings.personal_list_updated)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -434,10 +462,11 @@ private fun MangaScreenSmallImpl(
     onAllChapterSelected: (Boolean) -> Unit,
     onInvertSelection: () -> Unit,
 
-    // Duplicate marks (experimental)
-    markedChapterIds: Set<Long>,
+    // Personal lists & good doujins
+    chapterPersonalLists: Map<Long, List<PersonalList>>,
     goodDoujinChapterIds: Set<Long>,
-    onToggleMarkClicked: ((List<Chapter>) -> Unit)?,
+    onMangaPersonalListsClicked: () -> Unit,
+    onChaptersPersonalListsClicked: (List<Chapter>) -> Unit,
 ) {
     val context = LocalContext.current
     val chapterListState = rememberLazyListState()
@@ -544,9 +573,8 @@ private fun MangaScreenSmallImpl(
                 onMultiDeleteClicked = onMultiDeleteClicked,
                 onDeleteLocalChaptersClicked = onDeleteLocalChaptersClicked,
                 onMoveChaptersClicked = onMoveChaptersClicked,
-                markedChapterIds = markedChapterIds,
                 goodDoujinChapterIds = goodDoujinChapterIds,
-                onToggleMarkClicked = onToggleMarkClicked,
+                onPersonalListsClicked = onChaptersPersonalListsClicked,
                 onEditChapterTranslatedTitle = onEditChapterTranslatedTitle,
                 fillFraction = 1f,
             )
@@ -718,6 +746,8 @@ private fun MangaScreenSmallImpl(
                                 onTrackingClicked = onTrackingClicked,
                                 onEditIntervalClicked = onEditIntervalClicked,
                                 onEditCategory = onEditCategoryClicked,
+                                personalListBadges = state.mangaPersonalListBadges,
+                                onPersonalListsClicked = onMangaPersonalListsClicked,
                             )
                         }
 
@@ -792,7 +822,7 @@ private fun MangaScreenSmallImpl(
                             onChapterDragMovedChanged = { chapterDragMoved = it },
                             chapterSwipeStartAction = chapterSwipeStartAction,
                             chapterSwipeEndAction = chapterSwipeEndAction,
-                            markedChapterIds = markedChapterIds,
+                            chapterPersonalLists = chapterPersonalLists,
                             goodDoujinChapterIds = goodDoujinChapterIds,
                             onChapterClicked = onChapterClicked,
                             onDownloadChapter = onDownloadChapter,
@@ -895,10 +925,11 @@ fun MangaScreenLargeImpl(
     onAllChapterSelected: (Boolean) -> Unit,
     onInvertSelection: () -> Unit,
 
-    // Duplicate marks (experimental)
-    markedChapterIds: Set<Long>,
+    // Personal lists & good doujins
+    chapterPersonalLists: Map<Long, List<PersonalList>>,
     goodDoujinChapterIds: Set<Long>,
-    onToggleMarkClicked: ((List<Chapter>) -> Unit)?,
+    onMangaPersonalListsClicked: () -> Unit,
+    onChaptersPersonalListsClicked: (List<Chapter>) -> Unit,
 ) {
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
@@ -999,9 +1030,8 @@ fun MangaScreenLargeImpl(
                     onMultiDeleteClicked = onMultiDeleteClicked,
                     onDeleteLocalChaptersClicked = onDeleteLocalChaptersClicked,
                     onMoveChaptersClicked = onMoveChaptersClicked,
-                    markedChapterIds = markedChapterIds,
                     goodDoujinChapterIds = goodDoujinChapterIds,
-                    onToggleMarkClicked = onToggleMarkClicked,
+                    onPersonalListsClicked = onChaptersPersonalListsClicked,
                     onEditChapterTranslatedTitle = onEditChapterTranslatedTitle,
                     fillFraction = 0.5f,
                 )
@@ -1084,6 +1114,8 @@ fun MangaScreenLargeImpl(
                             onTrackingClicked = onTrackingClicked,
                             onEditIntervalClicked = onEditIntervalClicked,
                             onEditCategory = onEditCategoryClicked,
+                            personalListBadges = state.mangaPersonalListBadges,
+                            onPersonalListsClicked = onMangaPersonalListsClicked,
                         )
                         ExpandableMangaDescription(
                             defaultExpandState = true,
@@ -1232,7 +1264,7 @@ fun MangaScreenLargeImpl(
                                 onChapterDragMovedChanged = { chapterDragMoved = it },
                                 chapterSwipeStartAction = chapterSwipeStartAction,
                                 chapterSwipeEndAction = chapterSwipeEndAction,
-                                markedChapterIds = markedChapterIds,
+                                chapterPersonalLists = chapterPersonalLists,
                                 goodDoujinChapterIds = goodDoujinChapterIds,
                                 onChapterClicked = onChapterClicked,
                                 onDownloadChapter = onDownloadChapter,
@@ -1261,9 +1293,8 @@ private fun SharedMangaBottomActionMenu(
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
     onDeleteLocalChaptersClicked: (List<Chapter>) -> Unit,
     onMoveChaptersClicked: (List<Chapter>) -> Unit,
-    markedChapterIds: Set<Long>,
     goodDoujinChapterIds: Set<Long>,
-    onToggleMarkClicked: ((List<Chapter>) -> Unit)?,
+    onPersonalListsClicked: ((List<Chapter>) -> Unit)?,
     onEditChapterTranslatedTitle: (ChapterList.Item) -> Unit,
     fillFraction: Float,
     modifier: Modifier = Modifier,
@@ -1336,10 +1367,9 @@ private fun SharedMangaBottomActionMenu(
         onEditTranslatedTitleClicked = {
             onEditChapterTranslatedTitle(actedOn.single())
         }.takeIf { goodDoujinEnabled && actedOn.size == 1 },
-        onToggleMarkClicked = onToggleMarkClicked?.let { toggle ->
-            { toggle(actedOn.fastMap { it.chapter }) }
+        onPersonalListsClicked = onPersonalListsClicked?.let { action ->
+            { action(actedOn.fastMap { it.chapter }) }
         }.takeIf { actedOn.isNotEmpty() },
-        marksSelected = actedOn.isNotEmpty() && actedOn.fastAll { it.id in markedChapterIds },
         selectedCount = actedOn.size,
     )
 }
@@ -1511,7 +1541,7 @@ private fun LazyListScope.sharedChapterItems(
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     onChapterSelected: (ChapterList.Item, Boolean, Boolean) -> Unit,
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
-    markedChapterIds: Set<Long>,
+    chapterPersonalLists: Map<Long, List<PersonalList>>,
     goodDoujinChapterIds: Set<Long>,
 ) {
     val localManga = manga.isLocal()
@@ -1541,7 +1571,7 @@ private fun LazyListScope.sharedChapterItems(
             gridDragState = gridDragState,
             onChapterClicked = onChapterClicked,
             onChapterSelected = onChapterSelected,
-            markedChapterIds = markedChapterIds,
+            chapterPersonalLists = chapterPersonalLists,
             goodDoujinChapterIds = goodDoujinChapterIds,
             chapterSwipeStartAction = effectiveSwipeStart,
             chapterSwipeEndAction = effectiveSwipeEnd,
@@ -1694,7 +1724,7 @@ private fun LazyListScope.sharedChapterItems(
                 chapterSwipeStartAction = effectiveSwipeStart,
                 chapterSwipeEndAction = effectiveSwipeEnd,
                 goodDoujinMarked = item.chapter.id in goodDoujinChapterIds,
-                flagMarked = item.chapter.id in markedChapterIds,
+                personalLists = chapterPersonalLists[item.chapter.id].orEmpty(),
                 cover = if (showLocalChapterCovers) {
                     LocalChapterCover(
                         chapterId = item.chapter.id,
@@ -1742,7 +1772,7 @@ private fun LazyListScope.sharedChapterGridItems(
     gridDragState: ChapterGridDragState,
     onChapterClicked: (Chapter) -> Unit,
     onChapterSelected: (ChapterList.Item, Boolean, Boolean) -> Unit,
-    markedChapterIds: Set<Long>,
+    chapterPersonalLists: Map<Long, List<PersonalList>>,
     goodDoujinChapterIds: Set<Long>,
     chapterSwipeStartAction: LibraryPreferences.ChapterSwipeAction,
     chapterSwipeEndAction: LibraryPreferences.ChapterSwipeAction,
@@ -1799,7 +1829,7 @@ private fun LazyListScope.sharedChapterGridItems(
                         gridDragState = gridDragState,
                         isAnyChapterSelected = isAnyChapterSelected,
                         dragEnabled = dragEnabled,
-                        flagMarked = item.chapter.id in markedChapterIds,
+                        personalLists = chapterPersonalLists[item.chapter.id].orEmpty(),
                         goodDoujinMarked = item.chapter.id in goodDoujinChapterIds,
                         chapterSwipeStartAction = chapterSwipeStartAction,
                         chapterSwipeEndAction = chapterSwipeEndAction,
@@ -1829,7 +1859,7 @@ private fun ChapterGridCard(
     gridDragState: ChapterGridDragState,
     isAnyChapterSelected: Boolean,
     dragEnabled: Boolean,
-    flagMarked: Boolean,
+    personalLists: List<PersonalList>,
     goodDoujinMarked: Boolean,
     chapterSwipeStartAction: LibraryPreferences.ChapterSwipeAction,
     chapterSwipeEndAction: LibraryPreferences.ChapterSwipeAction,
@@ -1934,7 +1964,7 @@ private fun ChapterGridCard(
         selected = item.selected && !gridDragState.isDragging,
         bookmark = item.chapter.bookmark && !manga.isLocal(),
         goodDoujinMarked = goodDoujinMarked,
-        flagMarked = flagMarked,
+        personalLists = personalLists,
         chapterSwipeStartAction = chapterSwipeStartAction,
         chapterSwipeEndAction = chapterSwipeEndAction,
         downloadStateProvider = downloadStateProvider,

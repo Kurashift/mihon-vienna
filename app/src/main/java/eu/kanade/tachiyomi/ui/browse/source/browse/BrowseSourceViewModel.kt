@@ -35,7 +35,9 @@ import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.data.manga.PersonalListItem
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
@@ -139,7 +141,7 @@ class BrowseSourceViewModel(
     private val updateManga: UpdateManga = Injekt.get(),
     private val addTracks: AddTracks = Injekt.get(),
     private val mangaRepository: MangaRepository = Injekt.get(),
-    private val mangaMarkStore: MangaMarkStore = Injekt.get(),
+    val personalListStore: PersonalListStore = Injekt.get(),
     private val goodDoujinStore: GoodDoujinStore = Injekt.get(),
     getIncognitoState: GetIncognitoState = Injekt.get(),
     private val preferenceStore: PreferenceStore = Injekt.get(),
@@ -270,7 +272,7 @@ class BrowseSourceViewModel(
     )
     private val markFilterPreference = preferenceStore.getString(
         "browse_mark_filter_$sourceId",
-        MarkFilter.NONE.name,
+        MarkFilter.NONE.encode(),
     )
 
     private val dateAxisPreference: Preference<String> = preferenceStore.getString(
@@ -350,8 +352,7 @@ class BrowseSourceViewModel(
             markFilter = if (source is LocalSource && state.value.listing == Listing.Latest) {
                 MarkFilter.NONE
             } else {
-                runCatching { MarkFilter.valueOf(markFilterPreference.get()) }
-                    .getOrDefault(MarkFilter.NONE)
+                MarkFilter.decode(markFilterPreference.get())
             },
             sort = (source as? LocalSource)?.orderBySelection,
             dateAxis = runCatching { LocalDateAxis.valueOf(dateAxisPreference.get()) }
@@ -380,6 +381,8 @@ class BrowseSourceViewModel(
         .map { it.readingFilter }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, listControls.value.readingFilter)
+    val personalLists: StateFlow<List<PersonalList>> = personalListStore.lists
+
     val markFilter: StateFlow<MarkFilter> = listControls
         .map { it.markFilter }
         .distinctUntilChanged()
@@ -554,12 +557,12 @@ class BrowseSourceViewModel(
      * which is also the moment a moved work would otherwise keep resolving to its old url.
      */
     private val markUrlById: StateFlow<Map<Long, String>> = combine(
-        mangaMarkStore.marks,
+        personalListStore.items,
         goodDoujinStore.marks,
         progressSnapshot,
-    ) { marks, doujins, _ ->
-        val ids = HashSet<Long>(marks.size + doujins.size)
-        marks.mapTo(ids) { it.mangaId }
+    ) { personalItems, doujins, _ ->
+        val ids = HashSet<Long>(personalItems.size + doujins.size)
+        personalItems.mapTo(ids) { it.mangaId }
         doujins.mapTo(ids) { it.mangaId }
         ids
     }
@@ -571,19 +574,15 @@ class BrowseSourceViewModel(
     private val progressContext: StateFlow<ProgressContext> = combine(
         progressSnapshot,
         localListingSnapshot.map { it.chapterCounts }.distinctUntilChanged(),
-        mangaMarkStore.marks,
+        personalListStore.items,
         goodDoujinStore.marks,
         markUrlById,
-    ) { progressList, fsChapterCounts, duplicateMarks, goodDoujinMarks, markUrls ->
+    ) { progressList, fsChapterCounts, personalItems, goodDoujinMarks, markUrls ->
         // The database answers first; the snapshot built here only covers the window before that
         // read lands, so a mark never resolves to nothing while it is still in flight.
         val snapshotUrlByMangaId = progressList.associate { it.mangaId to it.url }
         val resolveUrl = { mangaId: Long -> markUrls[mangaId] ?: snapshotUrlByMangaId[mangaId] }
-        // Keyed by url, valued by the newest mark time on that work: membership is what the mark
-        // filters ask ("is this flagged?"), and the time is what the date ordering reads when the
-        // axis is the mark date. Several chapters of one work can be marked, so the newest wins -
-        // the list then tracks when the work was last marked, which is what a mark list is about.
-        val flaggedUrls = newestMarkByUrl(duplicateMarks, resolveUrl)
+        val personalListUrlsByListId = newestPersonalItemsByListIdAndUrl(personalItems, resolveUrl)
         val goodDoujinUrls = newestMarkByUrl(goodDoujinMarks, resolveUrl)
 
         ProgressContext(
@@ -594,7 +593,7 @@ class BrowseSourceViewModel(
                 .filter { it.progress.lastOpenedAt > 0L }
                 .maxByOrNull { it.progress.lastOpenedAt }
                 ?.mangaId,
-            flaggedUrls = flaggedUrls,
+            personalListUrlsByListId = personalListUrlsByListId,
             goodDoujinUrls = goodDoujinUrls,
         )
     }
@@ -817,7 +816,11 @@ class BrowseSourceViewModel(
             readingFilter = readingFilter,
             markFilter = markFilter,
             context = FilterContext(
-                flaggedUrls = if (markFilter == MarkFilter.FLAGGED) context.flaggedUrls else emptyMap(),
+                flaggedUrls = if (markFilter is MarkFilter.PERSONAL_LIST) {
+                    context.personalListUrlsByListId[markFilter.listId].orEmpty()
+                } else {
+                    emptyMap()
+                },
                 goodDoujinUrls = if (markFilter == MarkFilter.GOOD_DOUJIN) context.goodDoujinUrls else emptyMap(),
                 favoriteUrls = if (markFilter == MarkFilter.NOT_IN_LIBRARY) favoriteUrls else emptySet(),
                 finishedUrls = if (readingFilter != ReadingFilter.ALL) {
@@ -890,7 +893,7 @@ class BrowseSourceViewModel(
             val readingFilter = applied.readingFilter
             val markUrls = when (markFilter) {
                 MarkFilter.NONE -> null
-                MarkFilter.FLAGGED -> context.flaggedUrls.keys
+                is MarkFilter.PERSONAL_LIST -> context.flaggedUrls.keys
                 MarkFilter.GOOD_DOUJIN -> context.goodDoujinUrls.keys
                 // Every url the library does not hold. Built from the snapshot rather than left
                 // null so the pager walks only the matches instead of the whole library.
@@ -1259,7 +1262,7 @@ class BrowseSourceViewModel(
         }
         val markMatch = when (applied.markFilter) {
             MarkFilter.NONE -> true
-            MarkFilter.FLAGGED -> url in applied.context.flaggedUrls
+            is MarkFilter.PERSONAL_LIST -> url in applied.context.flaggedUrls
             MarkFilter.GOOD_DOUJIN -> url in applied.context.goodDoujinUrls
             MarkFilter.NOT_IN_LIBRARY -> url !in applied.context.favoriteUrls
         }
@@ -1338,6 +1341,18 @@ class BrowseSourceViewModel(
                     pagingSources.forEach { it.invalidate() }
                 }
                 seeded = true
+            }
+        }
+        // 如果当前正筛选的自定义清单被删除了，自动退回「全部」，避免停留在空筛态。
+        viewModelScope.launchIO {
+            var hasSeenLists = false
+            personalListStore.lists.collect { lists ->
+                if (lists.isNotEmpty()) hasSeenLists = true
+                if (!hasSeenLists) return@collect
+                val active = listControls.value.markFilter as? MarkFilter.PERSONAL_LIST ?: return@collect
+                if (lists.none { it.id == active.listId }) {
+                    setMarkFilter(MarkFilter.NONE)
+                }
             }
         }
 
@@ -1502,7 +1517,7 @@ class BrowseSourceViewModel(
 
     private fun setMarkFilter(filter: MarkFilter) {
         applyFilters(readingFilter = listControls.value.readingFilter, markFilter = filter)
-        markFilterPreference.set(filter.name)
+        markFilterPreference.set(filter.encode())
     }
 
     /**
@@ -1700,7 +1715,7 @@ class BrowseSourceViewModel(
     private fun matchesMarkFilter(filter: MarkFilter, url: String, context: ProgressContext): Boolean {
         return when (filter) {
             MarkFilter.NONE -> true
-            MarkFilter.FLAGGED -> url in context.flaggedUrls
+            is MarkFilter.PERSONAL_LIST -> url in context.personalListUrlsByListId[filter.listId].orEmpty()
             MarkFilter.GOOD_DOUJIN -> url in context.goodDoujinUrls
             MarkFilter.NOT_IN_LIBRARY -> true
         }
@@ -1723,7 +1738,7 @@ class BrowseSourceViewModel(
         }
         val markedUrls = when (markFilter) {
             MarkFilter.NONE -> null
-            MarkFilter.FLAGGED -> flaggedUrls.keys
+            is MarkFilter.PERSONAL_LIST -> personalListUrlsByListId[markFilter.listId].orEmpty().keys
             MarkFilter.GOOD_DOUJIN -> goodDoujinUrls.keys
             MarkFilter.NOT_IN_LIBRARY -> null
         }
@@ -2390,12 +2405,6 @@ class BrowseSourceViewModel(
                 coverManager.copyCustomCover(keeper.id, duplicate.id)
                 chapterRepository.mergeRelocatedChapter(merged, duplicate.id)
                 coverManager.deleteCustomCover(duplicate.id)
-                mangaMarkStore.merge(
-                    chapterId = keeper.id,
-                    duplicateChapterId = duplicate.id,
-                    mangaId = keeper.mangaId,
-                    mangaTitle = mangaTitle,
-                )
             }
         }
 
@@ -2464,11 +2473,6 @@ class BrowseSourceViewModel(
                         ),
                     ),
                 )
-                mangaMarkStore.relocate(
-                    chapterId = candidate.chapterId,
-                    mangaId = targetManga.id,
-                    mangaTitle = targetManga.title,
-                )
             } else {
                 val oldReadAt = readAt(chapter.mangaId, chapter.id)
                 val duplicateReadAt = readAt(duplicate.mangaId, duplicate.id)
@@ -2484,12 +2488,6 @@ class BrowseSourceViewModel(
                     duplicateChapterId = duplicate.id,
                 )
                 coverManager.deleteCustomCover(duplicate.id)
-                mangaMarkStore.merge(
-                    chapterId = candidate.chapterId,
-                    duplicateChapterId = duplicate.id,
-                    mangaId = targetManga.id,
-                    mangaTitle = targetManga.title,
-                )
             }
         }
     }
@@ -2610,11 +2608,38 @@ class BrowseSourceViewModel(
         FINISHED,
     }
 
-    enum class MarkFilter {
-        NONE,
-        FLAGGED,
-        GOOD_DOUJIN,
-        NOT_IN_LIBRARY,
+    @Suppress("ktlint:standard:class-naming")
+    sealed interface MarkFilter {
+        data object NONE : MarkFilter
+        data class PERSONAL_LIST(val listId: Long) : MarkFilter
+        data object GOOD_DOUJIN : MarkFilter
+        data object NOT_IN_LIBRARY : MarkFilter
+
+        fun encode(): String = when (this) {
+            NONE -> "NONE"
+            is PERSONAL_LIST -> "LIST:$listId"
+            GOOD_DOUJIN -> "GOOD_DOUJIN"
+            NOT_IN_LIBRARY -> "NOT_IN_LIBRARY"
+        }
+
+        companion object {
+            fun decode(raw: String): MarkFilter = when {
+                raw == "GOOD_DOUJIN" -> GOOD_DOUJIN
+                raw == "NOT_IN_LIBRARY" -> NOT_IN_LIBRARY
+                raw.startsWith("LIST:") -> raw.removePrefix("LIST:").toLongOrNull()
+                    ?.let { PERSONAL_LIST(it) } ?: NONE
+                else -> NONE
+            }
+        }
+    }
+
+    fun addSelectedMangaToPersonalLists(targetListIds: Set<Long>, note: String) {
+        val selected = selectionInternal.value
+        if (selected.isEmpty() || targetListIds.isEmpty()) return
+        clearSelection()
+        viewModelScope.launchIO {
+            personalListStore.addMangasToLists(selected, targetListIds, note)
+        }
     }
 
     sealed class Listing(open val query: String?, open val filters: FilterList) {
@@ -2694,12 +2719,11 @@ class BrowseSourceViewModel(
         val fsChapterCounts: Map<String, Long>,
         val lastReadMangaId: Long? = null,
         /**
-         * Urls of the works carrying at least one chapter mark, valued by the newest mark time on
-         * that work. Membership answers the mark filters; the value feeds the date ordering when
-         * the filter in force is a mark filter.
+         * Urls of works belonging to each personal list (either as whole-work entries or via
+         * marked chapters), valued by the newest addition time on that work.
          */
-        val flaggedUrls: Map<String, Long> = emptyMap(),
-        /** As [flaggedUrls], for the good-doujin mark. */
+        val personalListUrlsByListId: Map<Long, Map<String, Long>> = emptyMap(),
+        /** As [personalListUrlsByListId], for the good-doujin mark. */
         val goodDoujinUrls: Map<String, Long> = emptyMap(),
     ) {
         fun progressFor(mangaId: Long, url: String): MangaProgress {
@@ -2751,6 +2775,23 @@ internal fun pendingLocalMoveNames(
  * Marks whose work no longer resolves to a url are dropped, exactly as the set-building it
  * replaces did - a mark outliving its work must not invent an entry.
  */
+private fun newestPersonalItemsByListIdAndUrl(
+    items: List<PersonalListItem>,
+    resolveUrl: (Long) -> String?,
+): Map<Long, Map<String, Long>> {
+    if (items.isEmpty()) return emptyMap()
+    val result = HashMap<Long, HashMap<String, Long>>()
+    items.forEach { item ->
+        val url = resolveUrl(item.mangaId) ?: item.mangaUrl
+        val map = result.getOrPut(item.listId) { HashMap() }
+        val current = map[url]
+        if (current == null || item.addedAt > current) {
+            map[url] = item.addedAt
+        }
+    }
+    return result
+}
+
 private fun newestMarkByUrl(
     marks: List<MangaMark>,
     resolveUrl: (Long) -> String?,

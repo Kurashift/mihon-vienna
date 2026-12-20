@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkRemove
 import androidx.compose.material.icons.outlined.Delete
@@ -43,7 +42,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import eu.kanade.presentation.mylists.PersonalListDotIndicators
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.data.manga.PersonalList
 import me.saket.swipe.SwipeableActionsBox
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.i18n.MR
@@ -67,7 +68,7 @@ fun MangaChapterListItem(
     chapterSwipeStartAction: LibraryPreferences.ChapterSwipeAction,
     chapterSwipeEndAction: LibraryPreferences.ChapterSwipeAction,
     goodDoujinMarked: Boolean = false,
-    flagMarked: Boolean = false,
+    personalLists: List<PersonalList> = emptyList(),
     cover: Any? = null,
     onLongClick: (() -> Unit)?,
     onClick: () -> Unit,
@@ -206,7 +207,7 @@ fun MangaChapterListItem(
                                 )
                             }
                         }
-                    } else if (scanlator != null || goodDoujinMarked || bookmark || flagMarked) {
+                    } else if (scanlator != null || goodDoujinMarked || bookmark || personalLists.isNotEmpty()) {
                         // 在线行的第二行：汉化组名在左，标记靠右，正好落在进度值下方。两样都没有时
                         // 整行不排，普通在线篇目就是干净的一行标题加进度。
                         Row(
@@ -223,7 +224,7 @@ fun MangaChapterListItem(
                             ChapterMarks(
                                 goodDoujinMarked = goodDoujinMarked,
                                 bookmark = bookmark,
-                                flagMarked = flagMarked,
+                                personalLists = personalLists,
                             )
                         }
                     }
@@ -297,12 +298,10 @@ fun MangaChapterListItem(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (flagMarked) {
-                                    StatusIcon(
-                                        imageVector = Icons.Filled.Flag,
-                                        contentDescription = stringResource(
-                                            MR.strings.action_mark_duplicate,
-                                        ),
+                                if (personalLists.isNotEmpty()) {
+                                    PersonalListDotIndicators(
+                                        lists = personalLists,
+                                        iconSizeDp = 15,
                                     )
                                 }
                                 if (downloadIndicatorEnabled) {
@@ -347,9 +346,9 @@ fun MangaChapterListItem(
 private fun ChapterMarks(
     goodDoujinMarked: Boolean,
     bookmark: Boolean,
-    flagMarked: Boolean,
+    personalLists: List<PersonalList>,
 ) {
-    if (!goodDoujinMarked && !bookmark && !flagMarked) return
+    if (!goodDoujinMarked && !bookmark && personalLists.isEmpty()) return
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -369,11 +368,10 @@ private fun ChapterMarks(
                 size = 14.dp,
             )
         }
-        if (flagMarked) {
-            StatusIcon(
-                imageVector = Icons.Filled.Flag,
-                contentDescription = stringResource(MR.strings.action_mark_duplicate),
-                size = 14.dp,
+        if (personalLists.isNotEmpty()) {
+            PersonalListDotIndicators(
+                lists = personalLists,
+                iconSizeDp = 14,
             )
         }
     }

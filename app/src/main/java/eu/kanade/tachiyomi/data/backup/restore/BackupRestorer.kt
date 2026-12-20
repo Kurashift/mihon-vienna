@@ -9,12 +9,14 @@ import eu.kanade.tachiyomi.data.backup.ReadingRestoreContext
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionStore
 import eu.kanade.tachiyomi.data.backup.models.BackupMarks
+import eu.kanade.tachiyomi.data.backup.models.BackupPersonalList
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MarksRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.PersonalListsRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
 import eu.kanade.tachiyomi.data.backup.toLegacyReadingRecords
 import eu.kanade.tachiyomi.data.download.DownloadCache
@@ -57,6 +59,7 @@ class BackupRestorer(
     private val mangaRestorer: MangaRestorer = MangaRestorer(),
     private val decoder: BackupDecoder = BackupDecoder(context),
     private val marksRestorer: MarksRestorer = MarksRestorer(database),
+    private val personalListsRestorer: PersonalListsRestorer = PersonalListsRestorer(database),
     private val historyRepository: HistoryRepository = Injekt.get(),
 ) {
 
@@ -152,6 +155,7 @@ class BackupRestorer(
                     uri,
                     if (options.categories) backup.backupCategories else emptyList(),
                     backup.backupMarks,
+                    backup.backupPersonalLists,
                     readingContext,
                 ).join()
             }
@@ -185,6 +189,7 @@ class BackupRestorer(
         uri: Uri,
         backupCategories: List<BackupCategory>,
         backupMarks: List<BackupMarks>,
+        backupPersonalLists: List<BackupPersonalList>,
         readingContext: ReadingRestoreContext,
     ) = launch {
         var restoredCount = 0
@@ -211,9 +216,10 @@ class BackupRestorer(
             notifier.showRestoreProgress(lastTitle, restoreProgress.load(), restoreAmount, isSync)
         }
 
-        // Marks point at manga/chapter ids from the backup, so they can only be
+        // Marks and personal lists point at manga/chapter ids from the backup, so they can only be
         // restored once the mangas above exist again.
-        marksRestorer(backupMarks)
+        personalListsRestorer(backupPersonalLists)
+        marksRestorer(backupMarks, skipLegacyDefaultMarks = backupPersonalLists.isNotEmpty())
     }
 
     private fun CoroutineScope.restoreAppPreferences(

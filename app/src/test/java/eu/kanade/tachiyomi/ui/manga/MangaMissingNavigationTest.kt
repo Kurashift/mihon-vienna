@@ -9,7 +9,7 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import io.mockk.coEvery
 import io.mockk.every
@@ -63,8 +63,9 @@ class MangaMissingNavigationTest {
         every { downloads.progressFlow() } returns emptyFlow()
         val downloadCache = mockk<DownloadCache>()
         every { downloadCache.changes } returns MutableSharedFlow()
-        val marks = mockk<MangaMarkStore>()
-        every { marks.marks } returns MutableStateFlow(emptyList())
+        val personalLists = mockk<PersonalListStore>()
+        every { personalLists.lists } returns MutableStateFlow(emptyList())
+        every { personalLists.items } returns MutableStateFlow(emptyList())
         val goodDoujins = mockk<GoodDoujinStore>()
         every { goodDoujins.marks } returns MutableStateFlow(emptyList())
         val deletionService = mockk<LocalEntryDeletionService>()
@@ -98,7 +99,7 @@ class MangaMissingNavigationTest {
             addTracks = mockk(),
             setMangaCategories = mockk(),
             mangaRepository = mockk(),
-            mangaMarkStore = marks,
+            personalListStore = personalLists,
             goodDoujinStore = goodDoujins,
             undoPill = mockk(),
             randomSelectionCooldown = mockk(),

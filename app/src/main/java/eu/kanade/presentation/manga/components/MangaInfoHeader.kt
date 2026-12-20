@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAddCheck
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.HourglassEmpty
@@ -107,7 +109,9 @@ import eu.kanade.presentation.components.TitleSelectionCallback
 import eu.kanade.presentation.components.TitleSelectionController
 import eu.kanade.presentation.components.clearTextSelection
 import eu.kanade.presentation.components.updateSelectableTitle
+import eu.kanade.presentation.mylists.PersonalListBadgeRow
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import kotlinx.datetime.TimeZone
@@ -277,16 +281,75 @@ fun MangaActionRow(
     onEditIntervalClicked: (() -> Unit)?,
     onEditCategory: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    personalListBadges: List<Pair<PersonalList, String>> = emptyList(),
+    onPersonalListsClicked: (() -> Unit)? = null,
 ) {
-    // Local entries only keep the library action: the expected update time is an artifact of
-    // the fetch interval a folder never has, and no tracker can be matched to a local file.
+    val inPersonalLists = personalListBadges.isNotEmpty()
+    val listButtonTitle = when {
+        personalListBadges.size == 1 -> personalListBadges.first().first.name
+        personalListBadges.size > 1 -> "${stringResource(
+            MR.strings.personal_list_action_short,
+        )} (${personalListBadges.size})"
+        else -> stringResource(MR.strings.personal_list_action_short)
+    }
+    val listButtonIcon = if (inPersonalLists) {
+        Icons.AutoMirrored.Outlined.PlaylistAddCheck
+    } else {
+        Icons.AutoMirrored.Outlined.PlaylistAdd
+    }
+
     if (isLocalSource) {
-        LibraryActionButton(
-            favorite = favorite,
-            onAddToLibraryClicked = onAddToLibraryClicked,
-            onEditCategory = onEditCategory,
-            modifier = modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp),
-        )
+        Column(modifier = modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LibraryActionButton(
+                    favorite = favorite,
+                    onAddToLibraryClicked = onAddToLibraryClicked,
+                    onEditCategory = onEditCategory,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onPersonalListsClicked != null) {
+                    val contentColor = if (inPersonalLists) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    TextButton(
+                        onClick = onPersonalListsClicked,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = listButtonIcon,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = contentColor,
+                            )
+                            Text(
+                                text = listButtonTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = contentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            if (inPersonalLists && onPersonalListsClicked != null) {
+                PersonalListBadgeRow(
+                    badges = personalListBadges,
+                    onClick = onPersonalListsClicked,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                )
+            }
+        }
         return
     }
 
@@ -302,53 +365,70 @@ fun MangaActionRow(
         }
     }
 
-    Row(modifier = modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp)) {
-        MangaActionButton(
-            title = libraryButtonTitle(favorite),
-            icon = libraryButtonIcon(favorite),
-            color = if (favorite) MaterialTheme.colorScheme.primary else defaultActionButtonColor,
-            onClick = onAddToLibraryClicked,
-            onLongClick = onEditCategory,
-        )
-        MangaActionButton(
-            title = when (nextUpdateDays) {
-                null -> stringResource(MR.strings.not_applicable)
-                0 -> stringResource(MR.strings.manga_interval_expected_update_soon)
-                else -> pluralStringResource(
-                    MR.plurals.day,
-                    count = nextUpdateDays,
-                    nextUpdateDays,
-                )
-            },
-            icon = Icons.Default.HourglassEmpty,
-            color = if (isUserIntervalMode) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                defaultActionButtonColor
-            },
-            onClick = { onEditIntervalClicked?.invoke() },
-        )
-        MangaActionButton(
-            title = if (trackingCount == 0) {
-                stringResource(MR.strings.manga_tracking_tab)
-            } else {
-                pluralStringResource(MR.plurals.num_trackers, count = trackingCount, trackingCount)
-            },
-            icon = if (trackingCount == 0) Icons.Outlined.Sync else Icons.Outlined.Done,
-            color = if (trackingCount == 0) {
-                defaultActionButtonColor
-            } else {
-                MaterialTheme.colorScheme.primary
-            },
-            onClick = onTrackingClicked,
-        )
-        if (onWebViewClicked != null) {
+    Column(modifier = modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp)) {
+        Row {
             MangaActionButton(
-                title = stringResource(MR.strings.action_web_view),
-                icon = Icons.Outlined.Public,
-                color = defaultActionButtonColor,
-                onClick = onWebViewClicked,
-                onLongClick = onWebViewLongClicked,
+                title = libraryButtonTitle(favorite),
+                icon = libraryButtonIcon(favorite),
+                color = if (favorite) MaterialTheme.colorScheme.primary else defaultActionButtonColor,
+                onClick = onAddToLibraryClicked,
+                onLongClick = onEditCategory,
+            )
+            if (onPersonalListsClicked != null) {
+                MangaActionButton(
+                    title = listButtonTitle,
+                    icon = listButtonIcon,
+                    color = if (inPersonalLists) MaterialTheme.colorScheme.primary else defaultActionButtonColor,
+                    onClick = onPersonalListsClicked,
+                )
+            }
+            MangaActionButton(
+                title = when (nextUpdateDays) {
+                    null -> stringResource(MR.strings.not_applicable)
+                    0 -> stringResource(MR.strings.manga_interval_expected_update_soon)
+                    else -> pluralStringResource(
+                        MR.plurals.day,
+                        count = nextUpdateDays,
+                        nextUpdateDays,
+                    )
+                },
+                icon = Icons.Default.HourglassEmpty,
+                color = if (isUserIntervalMode) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    defaultActionButtonColor
+                },
+                onClick = { onEditIntervalClicked?.invoke() },
+            )
+            MangaActionButton(
+                title = if (trackingCount == 0) {
+                    stringResource(MR.strings.manga_tracking_tab)
+                } else {
+                    pluralStringResource(MR.plurals.num_trackers, count = trackingCount, trackingCount)
+                },
+                icon = if (trackingCount == 0) Icons.Outlined.Sync else Icons.Outlined.Done,
+                color = if (trackingCount == 0) {
+                    defaultActionButtonColor
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+                onClick = onTrackingClicked,
+            )
+            if (onWebViewClicked != null) {
+                MangaActionButton(
+                    title = stringResource(MR.strings.action_web_view),
+                    icon = Icons.Outlined.Public,
+                    color = defaultActionButtonColor,
+                    onClick = onWebViewClicked,
+                    onLongClick = onWebViewLongClicked,
+                )
+            }
+        }
+        if (inPersonalLists && onPersonalListsClicked != null) {
+            PersonalListBadgeRow(
+                badges = personalListBadges,
+                onClick = onPersonalListsClicked,
+                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
             )
         }
     }

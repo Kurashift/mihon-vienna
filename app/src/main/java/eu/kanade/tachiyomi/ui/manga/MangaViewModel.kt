@@ -38,7 +38,9 @@ import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
 import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.data.manga.PersonalListItem
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
 import eu.kanade.tachiyomi.data.track.EnhancedTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -148,7 +150,7 @@ class MangaViewModel(
     private val addTracks: AddTracks = Injekt.get(),
     private val setMangaCategories: SetMangaCategories = Injekt.get(),
     private val mangaRepository: MangaRepository = Injekt.get(),
-    private val mangaMarkStore: MangaMarkStore = Injekt.get(),
+    private val personalListStore: PersonalListStore = Injekt.get(),
     private val goodDoujinStore: GoodDoujinStore = Injekt.get(),
     private val undoPill: UndoPillService = Injekt.get(),
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
@@ -271,16 +273,24 @@ class MangaViewModel(
         // the marks it reads can never be a frame apart.
         viewModelScope.launch(Dispatchers.IO + subscriberGate) {
             combine(
-                mangaMarkStore.marks,
+                personalListStore.lists,
+                personalListStore.items,
                 goodDoujinStore.marks,
-            ) { marks, doujins -> marks to doujins }
+            ) { lists, items, doujins ->
+                Triple(lists, items, doujins)
+            }
                 .pausedWhileUnsubscribed()
-                .map { (marks, doujins) -> marks.chapterIdsOf(mangaId) to doujins.chapterIdsOf(mangaId) }
+                .map { (lists, items, doujins) ->
+                    val resolved = resolvePersonalListsForManga(mangaId, lists, items)
+                    resolved to doujins.chapterIdsOf(mangaId)
+                }
                 .distinctUntilChanged()
-                .collectLatest { (markedChapterIds, goodDoujinChapterIds) ->
+                .collectLatest { (resolved, goodDoujinChapterIds) ->
                     updateSuccessState {
                         it.copy(
-                            markedChapterIds = markedChapterIds,
+                            personalLists = resolved.allLists,
+                            mangaPersonalListBadges = resolved.mangaBadges,
+                            chapterPersonalLists = resolved.chapterLists,
                             goodDoujinChapterIds = goodDoujinChapterIds,
                         )
                     }
@@ -375,6 +385,11 @@ class MangaViewModel(
             // filename-only check below and run a full sync only when that folder actually changed.
             val needRefreshChapter = chapters.isEmpty() && !isLocalManga
 
+            val initialLists = resolvePersonalListsForManga(
+                mangaId = mangaId,
+                lists = personalListStore.lists.value,
+                items = personalListStore.items.value,
+            )
             // Show what we have earlier
             mutableState.update {
                 State.Success(
@@ -383,7 +398,9 @@ class MangaViewModel(
                     isFromSource = isFromSource,
                     chapters = chapters,
                     chapterScope = chapterScopeInternal.value,
-                    markedChapterIds = mangaMarkStore.marks.value.chapterIdsOf(mangaId),
+                    personalLists = initialLists.allLists,
+                    mangaPersonalListBadges = initialLists.mangaBadges,
+                    chapterPersonalLists = initialLists.chapterLists,
                     goodDoujinChapterIds = goodDoujinStore.marks.value.chapterIdsOf(mangaId),
                     availableScanlators = getAvailableScanlators.await(mangaId),
                     excludedScanlators = getExcludedScanlators.await(mangaId),
@@ -885,7 +902,11 @@ class MangaViewModel(
         // keeps a jump inside it: without this the pick could land on a work carrying none of the
         // marked chapters the destination then tries to show, which is an empty page.
         val markedIds = chapterScopeInternal.value.randomPoolMangaIds(
-            markedMangaIds = mangaMarkStore.marks.value.map { it.mangaId },
+            personalListMangaIds = { listId ->
+                personalListStore.items.value
+                    .filter { it.listId == listId }
+                    .map { it.mangaId }
+            },
             goodDoujinMangaIds = goodDoujinStore.marks.value.map { it.mangaId },
         )
         fun List<Long>.withinMark(): List<Long> {
@@ -1736,7 +1757,9 @@ class MangaViewModel(
             val isFromSource: Boolean,
             val chapters: List<ChapterList.Item>,
             val chapterScope: ChapterScope,
-            val markedChapterIds: Set<Long>,
+            val personalLists: List<PersonalList> = emptyList(),
+            val mangaPersonalListBadges: List<Pair<PersonalList, String>> = emptyList(),
+            val chapterPersonalLists: Map<Long, List<PersonalList>> = emptyMap(),
             val goodDoujinChapterIds: Set<Long>,
             val availableScanlators: Set<String>,
             val excludedScanlators: Set<String>,
@@ -1777,10 +1800,21 @@ class MangaViewModel(
                 val unreadFilter = manga.unreadFilter
                 val downloadedFilter = manga.downloadedFilter
                 val bookmarkedFilter = manga.bookmarkedFilter
+                val mangaListIds = mangaPersonalListBadges.mapTo(hashSetOf()) { it.first.id }
+                val chapterListIdMap = chapterPersonalLists.mapValues { (_, lists) ->
+                    lists.mapTo(hashSetOf()) { it.id }
+                }
                 return asSequence()
                     // The scope narrows to the chapters that put the work on the list the reader
                     // came from, so it reads the mark stores the same way the browse list does.
-                    .filter { chapterScope.includes(it.id, markedChapterIds, goodDoujinChapterIds) }
+                    .filter {
+                        chapterScope.includes(
+                            chapterId = it.id,
+                            mangaPersonalListIds = mangaListIds,
+                            chapterPersonalListIds = chapterListIdMap,
+                            goodDoujinChapterIds = goodDoujinChapterIds,
+                        )
+                    }
                     .filter { (chapter) -> applyFilter(unreadFilter) { !chapter.read } }
                     .filter { (chapter) -> applyFilter(bookmarkedFilter) { chapter.bookmark } }
                     .filter { applyFilter(downloadedFilter) { it.isDownloaded || isLocalManga } }
@@ -1793,6 +1827,40 @@ class MangaViewModel(
 /** Chapter ids of one work's marks, read out of a mark store's whole list. */
 private fun List<MangaMark>.chapterIdsOf(mangaId: Long): Set<Long> =
     filterTo(mutableSetOf()) { it.mangaId == mangaId }.mapTo(mutableSetOf()) { it.chapterId }
+
+private data class ResolvedMangaPersonalLists(
+    val allLists: List<PersonalList>,
+    val mangaBadges: List<Pair<PersonalList, String>>,
+    val chapterLists: Map<Long, List<PersonalList>>,
+)
+
+private fun resolvePersonalListsForManga(
+    mangaId: Long,
+    lists: List<PersonalList>,
+    items: List<PersonalListItem>,
+): ResolvedMangaPersonalLists {
+    val listById = lists.associateBy { it.id }
+    val orderIndex = lists.withIndex().associate { (index, list) -> list.id to index }
+    val relevant = items.filter { it.mangaId == mangaId }
+    val mangaBadges = relevant
+        .filter { it.chapterId == null }
+        .mapNotNull { item -> listById[item.listId]?.let { it to item.note } }
+        .sortedBy { orderIndex[it.first.id] ?: Int.MAX_VALUE }
+    val chapterLists = relevant
+        .filter { it.chapterId != null }
+        .groupBy { it.chapterId!! }
+        .mapValues { (_, listItems) ->
+            listItems
+                .mapNotNull { listById[it.listId] }
+                .distinctBy { it.id }
+                .sortedBy { orderIndex[it.id] ?: Int.MAX_VALUE }
+        }
+    return ResolvedMangaPersonalLists(
+        allLists = lists,
+        mangaBadges = mangaBadges,
+        chapterLists = chapterLists,
+    )
+}
 
 internal data class RandomGoodDoujinResult(
     val hasEntries: Boolean,

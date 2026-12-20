@@ -7,15 +7,20 @@ import org.junit.jupiter.api.Test
 
 class LocalMarkFilterTest {
 
-    /**
-     * Only a mark filter narrows a work's own page. "Not on a shelf" says where the work is filed
-     * rather than which chapters were kept, so it opens the work whole like an unfiltered list.
-     */
     @Test
     fun `mark filters map to the displayed part of a work`() {
-        assertEquals(ChapterScope.FLAGGED, MarkFilter.FLAGGED.toChapterScope())
+        assertEquals(ChapterScope.PERSONAL_LIST(42L), MarkFilter.PERSONAL_LIST(42L).toChapterScope())
         assertEquals(ChapterScope.GOOD_DOUJIN, MarkFilter.GOOD_DOUJIN.toChapterScope())
         assertEquals(ChapterScope.ALL, MarkFilter.NONE.toChapterScope())
         assertEquals(ChapterScope.ALL, MarkFilter.NOT_IN_LIBRARY.toChapterScope())
+    }
+
+    @Test
+    fun `mark filters encode and decode stably`() {
+        assertEquals(MarkFilter.NONE, MarkFilter.decode(MarkFilter.NONE.encode()))
+        assertEquals(MarkFilter.GOOD_DOUJIN, MarkFilter.decode(MarkFilter.GOOD_DOUJIN.encode()))
+        assertEquals(MarkFilter.NOT_IN_LIBRARY, MarkFilter.decode(MarkFilter.NOT_IN_LIBRARY.encode()))
+        assertEquals(MarkFilter.PERSONAL_LIST(7L), MarkFilter.decode(MarkFilter.PERSONAL_LIST(7L).encode()))
+        assertEquals(MarkFilter.NONE, MarkFilter.decode("FLAGGED"))
     }
 }

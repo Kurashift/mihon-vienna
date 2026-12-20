@@ -72,6 +72,8 @@ import eu.kanade.domain.base.BasePreferences
 import eu.kanade.presentation.audio.AudioQuickPlaySheet
 import eu.kanade.presentation.audio.AudioReaderFloatingBar
 import eu.kanade.presentation.components.ReaderPageDeletionSnackbar
+import eu.kanade.presentation.mylists.PersonalListPickerSheet
+import eu.kanade.presentation.mylists.PickerGranularity
 import eu.kanade.presentation.reader.DisplayRefreshHost
 import eu.kanade.presentation.reader.ReaderContentOverlay
 import eu.kanade.presentation.reader.ReaderPageActionsDialog
@@ -909,6 +911,8 @@ class ReaderActivity : BaseActivity() {
             }
         }
 
+        var showPersonalListSheet by remember { mutableStateOf(false) }
+
         ReaderAppBars(
             visible = state.menuVisible,
             audioControls = audioControls,
@@ -917,7 +921,9 @@ class ReaderActivity : BaseActivity() {
             chapterTitle = chapterTitle,
             navigateUp = onBackPressedDispatcher::onBackPressed,
             goodDoujinMarked = state.goodDoujinMarked,
+            inPersonalLists = state.inPersonalLists,
             onToggleGoodDoujin = viewModel::toggleCurrentChapterGoodDoujin.takeIf { state.manga?.isLocal() == true },
+            onOpenPersonalLists = { showPersonalListSheet = true }.takeIf { state.manga != null },
             onOpenManga = { openMangaScreen() },
             onOpenInWebView = ::openChapterInWebView.takeIf { isHttpSource },
             onOpenInBrowser = ::openChapterInBrowser.takeIf { isHttpSource },
@@ -971,6 +977,28 @@ class ReaderActivity : BaseActivity() {
             onClickAudio = onToggleAudio,
             onClickSettings = viewModel::openSettingsDialog,
         )
+
+        if (showPersonalListSheet) {
+            val currentManga = state.manga
+            val currentChapterId = state.currentChapter?.chapter?.id
+            if (currentManga != null) {
+                PersonalListPickerSheet(
+                    store = viewModel.personalListStore,
+                    title = chapterTitle ?: currentManga.title,
+                    subtitle = if (chapterTitle != null) currentManga.title else null,
+                    mangaId = currentManga.id,
+                    chapterId = currentChapterId,
+                    initialScope = if (currentChapterId != null) {
+                        PickerGranularity.CHAPTER
+                    } else {
+                        PickerGranularity.MANGA
+                    },
+                    allowScopeSwitch = currentChapterId != null,
+                    onDismissRequest = { showPersonalListSheet = false },
+                    onSaved = { toast(MR.strings.personal_list_updated) },
+                )
+            }
+        }
     }
 
     /**
