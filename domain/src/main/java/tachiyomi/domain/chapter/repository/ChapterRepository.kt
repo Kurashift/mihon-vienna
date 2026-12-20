@@ -3,7 +3,7 @@ package tachiyomi.domain.chapter.repository
 import kotlinx.coroutines.flow.Flow
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterReadState
-import tachiyomi.domain.chapter.model.ChapterTranslatedName
+import tachiyomi.domain.chapter.model.ChapterSearchName
 import tachiyomi.domain.chapter.model.ChapterUpdate
 
 interface ChapterRepository {
@@ -59,7 +59,7 @@ interface ChapterRepository {
         applyScanlatorFilter: Boolean = false,
     ): Flow<List<Chapter>>
 
-    fun observeTranslatedNames(mangaIds: List<Long>): Flow<List<ChapterTranslatedName>>
+    fun observeSearchNames(mangaIds: List<Long>): Flow<List<ChapterSearchName>>
 
     /**
      * Returns the manually assigned Chinese translated names (中文译名) of every chapter whose
