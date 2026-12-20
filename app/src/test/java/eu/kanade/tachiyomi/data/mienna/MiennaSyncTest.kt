@@ -217,4 +217,108 @@ class MiennaSyncTest {
         )
         assertEquals("https://69.12.91.97:5015#pin=$hex64", shareWithPin?.baseUrl)
     }
+
+    @Test
+    fun `chapter merge syncs reread timestamp, first-page open, and history hide tombstone`() {
+        // 1) 已读重看：远端 lastOpenedAt 更新应推进手机历史时间
+        val localRead = LocalChapterSnapshot(
+            read = true,
+            lastPageRead = 24L,
+            totalPages = 24L,
+            translatedName = null,
+            lastReadAtMs = 1_000_000L,
+            updatedAtMs = 1_000_000L,
+        )
+        val serverReread = ServerChapterSnapshot(
+            syncUid = "ch-reread",
+            workSyncUid = "w-1",
+            relPath = "A/B.cbz",
+            originalTitle = "B.cbz",
+            pageCount = 24L,
+            readPage = 23L,
+            isRead = true,
+            lastReadAt = 1_000_000L,
+            lastOpenedAt = 2_500_000L,
+            updatedAt = 2_500_000L,
+        )
+        val rereadDecision = MiennaSyncMapper.resolveChapterMerge(localRead, serverReread)
+        assertEquals(2_500_000L, rereadDecision?.historyLastReadAt)
+        assertFalse(rereadDecision?.hideHistory ?: true)
+
+        // 2) 仅打开第 1 页（readPage=0，但 lastOpenedAt 较新）也应产生历史时间与 1-based 第 1 页
+        val localUnread = LocalChapterSnapshot(
+            read = false,
+            lastPageRead = 0L,
+            totalPages = 20L,
+            translatedName = null,
+            lastReadAtMs = 0L,
+            updatedAtMs = 0L,
+        )
+        val serverFirstOpen = ServerChapterSnapshot(
+            syncUid = "ch-open",
+            workSyncUid = "w-1",
+            relPath = "A/C.cbz",
+            originalTitle = "C.cbz",
+            pageCount = 20L,
+            readPage = 0L,
+            isRead = false,
+            lastReadAt = null,
+            lastOpenedAt = 3_000_000L,
+            updatedAt = 3_000_000L,
+        )
+        val openDecision = MiennaSyncMapper.resolveChapterMerge(localUnread, serverFirstOpen)
+        assertEquals(1L, openDecision?.lastPageRead)
+        assertEquals(3_000_000L, openDecision?.historyLastReadAt)
+
+        // 3) 远端历史隐藏墓碑晚于本地最后阅读时间，应触发 hideHistory=true 且不复活
+        val serverHidden = ServerChapterSnapshot(
+            syncUid = "ch-hide",
+            workSyncUid = "w-1",
+            relPath = "A/B.cbz",
+            originalTitle = "B.cbz",
+            pageCount = 24L,
+            readPage = 23L,
+            isRead = true,
+            lastReadAt = 1_000_000L,
+            lastOpenedAt = 1_000_000L,
+            historyHiddenAt = 5_000_000L,
+            historyVisibilityUpdatedAt = 5_000_000L,
+            updatedAt = 5_000_000L,
+        )
+        val hideDecision = MiennaSyncMapper.resolveChapterMerge(localRead, serverHidden)
+        assertTrue(hideDecision?.hideHistory == true)
+        assertNull(hideDecision?.historyLastReadAt)
+    }
+
+    @Test
+    fun `clock skew clamping error classification and cloud device digest work reliably`() {
+        val now = 1_800_000_000_000L
+        val normalTs = now + 60_000L
+        val farFutureTs = now + 365L * 24L * 3600L * 1000L
+        assertEquals(normalTs, MiennaSyncMapper.clampRemoteTs(normalTs, now))
+        assertEquals(now, MiennaSyncMapper.clampRemoteTs(farFutureTs, now))
+
+        assertEquals(
+            "tls_pin_mismatch",
+            MiennaSyncClient.classifyCloudError(RuntimeException("云同步服务器证书指纹不匹配")).first,
+        )
+        assertEquals(
+            "auth_failed",
+            MiennaSyncClient.classifyCloudError(RuntimeException("HTTP 401 Unauthorized")).first,
+        )
+        assertEquals(
+            "quota_exceeded",
+            MiennaSyncClient.classifyCloudError(RuntimeException("HTTP 507 quota exceeded")).first,
+        )
+        assertEquals(
+            "network_unreachable",
+            MiennaSyncClient.classifyCloudError(RuntimeException("Failed to connect: timeout")).first,
+        )
+
+        val hex64 = "0123456789abcdef".repeat(4)
+        val modern = CloudDeviceItem(filename = "pc.json.gz", size = 1024, updatedAt = 99L, sha256 = hex64)
+        assertEquals(hex64, modern.fingerprint())
+        val legacy = CloudDeviceItem(filename = "old.json.gz", size = 512, updatedAt = 88L, sha256 = "")
+        assertEquals("legacy:512:88", legacy.fingerprint())
+    }
 }

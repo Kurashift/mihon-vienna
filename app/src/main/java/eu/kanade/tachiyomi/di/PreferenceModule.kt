@@ -86,6 +86,9 @@ class PreferenceModule(val app: Application) : InjektModule {
             BasePreferences(app, get())
         }
         addSingletonFactory {
+            MiennaPreferences(get())
+        }
+        addSingletonFactory {
             val basePreferences = get<BasePreferences>()
             PersonalListStore(
                 database = get(),
@@ -94,6 +97,7 @@ class PreferenceModule(val app: Application) : InjektModule {
                 defaultMarksName = app.stringResource(MR.strings.marks_list_title),
                 defaultDroppedName = app.stringResource(MR.strings.personal_list_preset_dropped),
                 defaultAuthorsName = app.stringResource(MR.strings.personal_list_preset_authors),
+                deletionTombstonePreference = get<MiennaPreferences>().personalListDeletionsJson,
             )
         }
         addSingletonFactory {
@@ -104,9 +108,6 @@ class PreferenceModule(val app: Application) : InjektModule {
         }
         addSingletonFactory {
             MangaCoverUpdateStore()
-        }
-        addSingletonFactory {
-            MiennaPreferences(get())
         }
     }
 }

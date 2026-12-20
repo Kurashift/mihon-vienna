@@ -3,19 +3,25 @@ package eu.kanade.tachiyomi.data.mienna
 import android.os.Build
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
+import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
+import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
 import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.category.model.Category
@@ -24,6 +30,7 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.model.HistoryUpdate
+import tachiyomi.domain.history.model.PermanentReadingRecord
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
@@ -32,7 +39,9 @@ import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.image.LocalChapterCoverManager
 import java.io.IOException
 import java.util.Date
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 enum class MiennaSyncChannel {
     CLOUD,
@@ -55,11 +64,17 @@ data class MiennaSyncReport(
     val unmatchedWorks: Int,
     val unmatchedChapters: Int,
     val unmatchedDetails: List<UnmatchedSyncItem> = emptyList(),
+    val skippedUnchangedPeers: Int = 0,
+    val skippedUpload: Boolean = false,
+    val partialFailure: Boolean = false,
+    val skippedPeerReasons: List<String> = emptyList(),
 )
 
 private data class ChapterHistorySummary(
+    val historyId: Long? = null,
     val lastReadAt: Long,
     val readDuration: Long,
+    val hidden: Boolean = false,
 )
 
 private data class OutgoingSyncBundle(
@@ -69,6 +84,10 @@ private data class OutgoingSyncBundle(
     val collections: List<CollectionSyncRecord>,
     val collectionItems: List<CollectionItemSyncRecord>,
     val durations: List<DurationBucketSyncRecord>,
+    val personalLists: List<PersonalListSyncRecord>,
+    val personalListItems: List<PersonalListItemSyncRecord>,
+    val ledgerRecords: List<ReadingLedgerSyncRecord>,
+    val randomCooldowns: List<RandomCooldownSyncRecord>,
     val coverBytesByHash: Map<String, ByteArray>,
 )
 
@@ -76,8 +95,8 @@ private data class OutgoingSyncBundle(
  * Mienna PC ↔ Mihon Vienna 对称全量同步服务（Sync Protocol v2 + WebDAV 离线错峰中转）：
  * - 配对校验与设备登记
  * - 阅读器实时回写单篇进度
- * - 基于 `sync_uid` / `rel_path` / `updated_at` 的全量增量双向合并（进度、译名、好本子、标记、分类、书签、时长与自定义封面）
- * - WebDAV 离线错峰中转（设备不必同时在线）
+ * - 基于 `sync_uid` / `rel_path` / `updated_at` 的全量增量双向合并（进度、译名、好本子、自定义个人清单、永久阅读账本、冷却池、分类、书签、时长与自定义封面）
+ * - WebDAV / 云中继离线错峰中转（设备不必同时在线）
  */
 class MiennaSyncService(
     private val preferences: MiennaPreferences,
@@ -89,12 +108,101 @@ class MiennaSyncService(
     private val personalListStore: PersonalListStore,
     private val categoryRepository: CategoryRepository,
     private val localChapterCoverManager: LocalChapterCoverManager,
+    private val randomSelectionCooldown: RandomSelectionCooldown? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    private val digestJson = Json { ignoreUnknownKeys = true }
     private val lastLifecycleSyncAt = AtomicLong(0L)
+    private val isApplyingRemote = AtomicBoolean(false)
+    private val dirtyLock = Any()
+    private var debounceSyncJob: Job? = null
     private val _activeSyncChannel = MutableStateFlow<MiennaSyncChannel?>(null)
     val activeSyncChannel: StateFlow<MiennaSyncChannel?> = _activeSyncChannel.asStateFlow()
+
+    init {
+        observeLocalMutationsForDebouncedSync()
+    }
+
+    private fun observeLocalMutationsForDebouncedSync() {
+        fun attachFlow(block: suspend () -> Unit) {
+            scope.launch {
+                runCatching { block() }.onFailure { err ->
+                    logcat(LogPriority.DEBUG, err) { "Mienna 本地变更监听结束" }
+                }
+            }
+        }
+        attachFlow {
+            personalListStore.lists.drop(1).collect {
+                if (!isApplyingRemote.get()) markLocalDirtyAndScheduleSync()
+            }
+        }
+        attachFlow {
+            personalListStore.items.drop(1).collect {
+                if (!isApplyingRemote.get()) markLocalDirtyAndScheduleSync()
+            }
+        }
+        attachFlow {
+            goodDoujinStore.marks.drop(1).collect {
+                if (!isApplyingRemote.get()) markLocalDirtyAndScheduleSync()
+            }
+        }
+        attachFlow {
+            categoryRepository.getAllAsFlow().drop(1).collect {
+                if (!isApplyingRemote.get()) markLocalDirtyAndScheduleSync()
+            }
+        }
+    }
+
+    /**
+     * 标记本机有尚未推送的同步数据，并启动 8 秒防抖后台静默同步；
+     * 连续修改清单、好本子、分类时只会在停手后打包上传一次。
+     */
+    fun markLocalDirtyAndScheduleSync(debounceMs: Long = 8_000L) {
+        if (!preferences.isCloudRelayConfigured() &&
+            !preferences.isConfigured() &&
+            !preferences.isWebdavConfigured()
+        ) {
+            return
+        }
+        preferences.cloudPendingLocalChanges.set(true)
+        synchronized(dirtyLock) {
+            debounceSyncJob?.cancel()
+            debounceSyncJob = scope.launch {
+                if (debounceMs > 0L) delay(debounceMs)
+                runBestEffortAutoSync()
+            }
+        }
+    }
+
+    /** App 切入后台时立即冲刷未推送的脏标改动，避免等不到 8 秒防抖就被系统回收。 */
+    fun flushPendingSyncAsync() {
+        if (!preferences.cloudPendingLocalChanges.get()) return
+        if (!preferences.isCloudRelayConfigured() &&
+            !preferences.isConfigured() &&
+            !preferences.isWebdavConfigured()
+        ) {
+            return
+        }
+        synchronized(dirtyLock) {
+            debounceSyncJob?.cancel()
+            debounceSyncJob = scope.launch {
+                runBestEffortAutoSync()
+            }
+        }
+    }
+
+    private suspend fun runBestEffortAutoSync() {
+        runCatching {
+            when {
+                preferences.isCloudRelayConfigured() -> syncViaCloudRelay()
+                preferences.isConfigured() -> syncBidirectional(fullResync = false)
+                preferences.isWebdavConfigured() -> syncViaWebdavRelay()
+            }
+        }.onFailure { err ->
+            logcat(LogPriority.DEBUG, err) { "Mienna 后台自动同步跳过（可能离线或未开启）" }
+        }
+    }
 
     private fun currentPhoneDeviceName(): String {
         val model = Build.MODEL?.trim().orEmpty()
@@ -173,13 +281,17 @@ class MiennaSyncService(
                     val allMangas = loadSyncableMangas()
                     val mangaById = allMangas.associateBy { it.id }
                     val allChapters = allMangas.keysChunkedLoadChapters()
-                    val historyByChapterId = loadHistoryByChapterId(allMangas)
+                    val permanentRecords = runCatching {
+                        historyRepository.exportPermanentRecords()
+                    }.getOrDefault(emptyList())
+                    val historyByChapterId = loadHistoryByChapterId(allMangas, allChapters, permanentRecords)
 
                     val outgoing = buildOutgoingBundle(
                         allMangas = allMangas,
                         mangaById = mangaById,
                         allChapters = allChapters,
                         historyByChapterId = historyByChapterId,
+                        permanentRecords = permanentRecords,
                         since = since,
                     )
 
@@ -201,6 +313,10 @@ class MiennaSyncService(
                             collections = outgoing.collections,
                             collectionItems = outgoing.collectionItems,
                             durations = outgoing.durations,
+                            personalLists = outgoing.personalLists,
+                            personalListItems = outgoing.personalListItems,
+                            ledgerRecords = outgoing.ledgerRecords,
+                            randomCooldowns = outgoing.randomCooldowns,
                         ),
                     )
 
@@ -215,6 +331,10 @@ class MiennaSyncService(
                         serverCollections = mergeResult.serverCollections,
                         serverCollectionItems = mergeResult.serverCollectionItems,
                         serverDurations = mergeResult.serverDurations,
+                        serverPersonalLists = mergeResult.serverPersonalLists,
+                        serverPersonalListItems = mergeResult.serverPersonalListItems,
+                        serverLedgerRecords = mergeResult.serverLedgerRecords,
+                        serverRandomCooldowns = mergeResult.serverRandomCooldowns,
                         coverDownloader = { hash -> client.downloadSyncCover(baseUrl, token, hash) },
                     )
 
@@ -264,22 +384,55 @@ class MiennaSyncService(
         if (!lastLifecycleSyncAt.compareAndSet(prev, now)) return
 
         scope.launch {
-            runCatching {
-                when {
-                    preferences.isCloudRelayConfigured() -> syncViaCloudRelay()
-                    preferences.isConfigured() -> syncBidirectional(fullResync = false)
-                    preferences.isWebdavConfigured() -> syncViaWebdavRelay()
-                }
-            }.onFailure { err ->
-                logcat(LogPriority.DEBUG, err) { "Mienna 后台自动同步跳过（可能离线或未开启）" }
-            }
+            runBestEffortAutoSync()
+        }
+    }
+
+    /** 列举当前云同步房间内所有设备槽位（供高级设置清理旧设备）。 */
+    suspend fun listCloudRoomDevices(): List<CloudDeviceItem> = withContext(Dispatchers.IO) {
+        val endpoint = MiennaSyncClient.parseCloudUrlAndPin(preferences.cloudRelayUrl.get())
+        val pass = preferences.cloudRelayPassphrase.get().trim()
+        if (pass.length < 4) {
+            throw IOException("同步口令至少需要 4 个字符")
+        }
+        val (roomId, authToken) = MiennaSyncClient.deriveCloudRoomAndToken(pass)
+        client.listCloudRoom(endpoint.baseUrl, roomId, authToken, endpoint.certPinSha256).devices
+    }
+
+    /** 删除当前云同步房间中已退役的旧设备槽位（禁止删除当前手机自身槽位）。 */
+    suspend fun deleteCloudRoomDevice(filename: String): Boolean = withContext(Dispatchers.IO) {
+        val selfFileName = "${MiennaSyncMapper.sanitizeFilename(preferences.getOrCreateClientId())}.json.gz"
+        if (filename == selfFileName) {
+            throw IOException("不能删除当前设备的同步槽位")
+        }
+        val endpoint = MiennaSyncClient.parseCloudUrlAndPin(preferences.cloudRelayUrl.get())
+        val pass = preferences.cloudRelayPassphrase.get().trim()
+        if (pass.length < 4) {
+            throw IOException("同步口令至少需要 4 个字符")
+        }
+        val (roomId, authToken) = MiennaSyncClient.deriveCloudRoomAndToken(pass)
+        client.deleteCloudDevice(endpoint.baseUrl, roomId, filename, authToken, endpoint.certPinSha256)
+    }
+
+    private fun loadConsumedPeerDigests(): MutableMap<String, String> {
+        val raw = preferences.cloudConsumedPeerDigestsJson.get().trim()
+        if (raw.isEmpty()) return LinkedHashMap()
+        return runCatching {
+            digestJson.decodeFromString<Map<String, String>>(raw).toMutableMap()
+        }.getOrElse { LinkedHashMap() }
+    }
+
+    private fun saveConsumedPeerDigests(map: Map<String, String>) {
+        runCatching {
+            preferences.cloudConsumedPeerDigestsJson.set(digestJson.encodeToString(map))
         }
     }
 
     /**
      * 通过免注册轻量云中继（`mienna-relay`）执行跨公网/错峰对称同步。
+     * 支持 SHA-256 零浪费跳过未变更设备包、时钟偏移护栏、部分失败可见及服务器重建自动补传。
      */
-    suspend fun syncViaCloudRelay(): MiennaSyncReport =
+    suspend fun syncViaCloudRelay(forceCheckLocal: Boolean = false): MiennaSyncReport =
         syncMutex.withLock {
             _activeSyncChannel.value = MiennaSyncChannel.CLOUD
             try {
@@ -293,47 +446,288 @@ class MiennaSyncService(
                     }
                     val (roomId, authToken) = MiennaSyncClient.deriveCloudRoomAndToken(pass)
 
-                    val report = runRelayTransportSync(
-                        listPeerFiles = { client.listCloudPeerFiles(base, roomId, authToken, certPin) },
-                        downloadPeerFile = { fname ->
-                            client.downloadCloudBytes("$base/v1/rooms/$roomId/devices/$fname", authToken, certPin)
-                        },
-                        downloadCover = { hash ->
-                            client.downloadCloudBytes("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
-                        },
-                        coverExists = { hash ->
-                            client.cloudCoverExists("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
-                        },
-                        uploadCover = { hash, bytes ->
-                            client.uploadCloudBytes(
-                                "$base/v1/rooms/$roomId/covers/$hash.webp",
-                                authToken,
-                                bytes,
-                                isWebp = true,
-                                certPinSha256 = certPin,
-                            )
-                        },
-                        uploadSelfFile = { fname, bytes ->
-                            client.uploadCloudBytes(
-                                "$base/v1/rooms/$roomId/devices/$fname",
-                                authToken,
-                                bytes,
-                                isWebp = false,
-                                certPinSha256 = certPin,
-                            )
-                        },
-                    )
+                    val roomResp = client.listCloudRoom(base, roomId, authToken, certPin)
+                    if (roomResp.serverTime > 0L) {
+                        val skew = System.currentTimeMillis() - roomResp.serverTime
+                        if (abs(skew) > MiennaSyncMapper.MAX_FUTURE_SKEW_MS) {
+                            val mins = (abs(skew) + 30_000L) / 60_000L
+                            val msg = "本机系统时间与服务器相差约 $mins 分钟，已暂停同步以保护数据，请先校准系统时间"
+                            preferences.cloudLastError.set(msg)
+                            throw IOException(msg)
+                        }
+                    }
 
+                    val selfClientId = preferences.getOrCreateClientId()
+                    val selfFileName = "${MiennaSyncMapper.sanitizeFilename(selfClientId)}.json.gz"
+                    val remoteSelfItem = roomResp.devices.firstOrNull { it.filename == selfFileName }
+                    val remoteSelfFp = remoteSelfItem?.fingerprint()
+                    val consumedMap = loadConsumedPeerDigests()
+
+                    var skippedUnchanged = 0
+                    val skippedReasons = ArrayList<String>()
+                    var attemptedPeers = 0
+                    var mergedPeers = 0
+
+                    val allMangas = loadSyncableMangas()
+                    val mangaById = allMangas.associateBy { it.id }
+                    val allChapters = allMangas.keysChunkedLoadChapters()
+                    val initialPermanent =
+                        runCatching { historyRepository.exportPermanentRecords() }.getOrDefault(emptyList())
+                    val historyByChapterId = loadHistoryByChapterId(allMangas, allChapters, initialPermanent)
+
+                    var totalWorksUpdated = 0
+                    var totalChaptersUpdated = 0
+                    var totalTranslationsUpdated = 0
+                    var totalMarksUpdated = 0
+                    var totalCollectionsUpdated = 0
+                    var totalCoversUpdated = 0
+                    val allUnmatched = ArrayList<UnmatchedSyncItem>()
+
+                    val downloadCover: (String) -> ByteArray? = { hash ->
+                        client.downloadCloudBytes("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
+                    }
+
+                    for (dev in roomResp.devices) {
+                        if (dev.filename == selfFileName || !dev.filename.endsWith(".json.gz")) continue
+                        val fp = dev.fingerprint()
+                        if (consumedMap[dev.filename] == fp) {
+                            skippedUnchanged += 1
+                            continue
+                        }
+                        attemptedPeers += 1
+                        val raw = runCatching {
+                            client.downloadCloudBytes(
+                                "$base/v1/rooms/$roomId/devices/${dev.filename}",
+                                authToken,
+                                certPin,
+                            )
+                        }.getOrNull()
+                        if (raw == null) {
+                            skippedReasons.add("${dev.filename}: 下载失败")
+                            continue
+                        }
+                        val env = runCatching { client.decodeEnvelopeGzip(raw) }.getOrElse { err ->
+                            skippedReasons.add("${dev.filename}: 解析失败（${err.message ?: err.javaClass.simpleName}）")
+                            null
+                        } ?: continue
+                        if (env.clientId == selfClientId) continue
+
+                        val peerWorks = env.works.mapNotNull { w ->
+                            val rel = w.relPath ?: return@mapNotNull null
+                            ServerWorkSnapshot(
+                                syncUid = w.syncUid ?: "",
+                                relPath = rel,
+                                originalTitle = rel.substringAfterLast('/'),
+                                translatedTitle = w.translatedTitle,
+                                favorite = w.favorite ?: false,
+                                rating = w.rating,
+                                notes = w.notes.orEmpty(),
+                                readingMode = w.readingMode ?: "smart_spread",
+                                spreadOffset = w.spreadOffset ?: 1L,
+                                hiddenAt = w.hiddenAt,
+                                hiddenUpdatedAt = w.hiddenUpdatedAt ?: 0L,
+                                customCoverHash = w.customCoverHash,
+                                customCoverUpdatedAt = w.customCoverUpdatedAt ?: 0L,
+                                updatedAt = w.updatedAt,
+                            )
+                        }
+                        val peerChapters = env.chapters.mapNotNull { c ->
+                            val rel = c.relPath ?: return@mapNotNull null
+                            ServerChapterSnapshot(
+                                syncUid = c.syncUid ?: "",
+                                workSyncUid = "",
+                                relPath = rel,
+                                contentHash = c.contentHash,
+                                originalTitle = rel.substringAfterLast('/'),
+                                translatedTitle = c.translatedTitle,
+                                pageCount = 0L,
+                                readPage = c.readPage ?: 0L,
+                                isRead = c.isRead ?: false,
+                                bookmark = c.bookmark ?: false,
+                                bookmarkUpdatedAt = c.bookmarkUpdatedAt ?: 0L,
+                                lastReadAt = c.lastReadAt,
+                                markedReadAt = c.markedReadAt,
+                                lastOpenedAt = c.lastOpenedAt,
+                                historyHiddenAt = c.historyHiddenAt,
+                                historyVisibilityUpdatedAt = c.historyVisibilityUpdatedAt ?: 0L,
+                                customCoverHash = c.customCoverHash,
+                                customCoverUpdatedAt = c.customCoverUpdatedAt ?: 0L,
+                                updatedAt = c.updatedAt,
+                            )
+                        }
+
+                        isApplyingRemote.set(true)
+                        val stats = try {
+                            applyIncomingState(
+                                allMangas = allMangas,
+                                mangaById = mangaById,
+                                allChapters = allChapters,
+                                historyByChapterId = historyByChapterId,
+                                serverWorks = peerWorks,
+                                serverChapters = peerChapters,
+                                serverMarks = env.marks,
+                                serverCollections = env.collections,
+                                serverCollectionItems = env.collectionItems,
+                                serverDurations = env.durations,
+                                serverPersonalLists = env.personalLists,
+                                serverPersonalListItems = env.personalListItems,
+                                serverLedgerRecords = env.ledgerRecords,
+                                serverRandomCooldowns = env.randomCooldowns,
+                                coverDownloader = downloadCover,
+                            )
+                        } finally {
+                            isApplyingRemote.set(false)
+                        }
+                        totalWorksUpdated += stats.worksUpdated
+                        totalChaptersUpdated += stats.chaptersUpdated
+                        totalTranslationsUpdated += stats.translationsUpdated
+                        totalMarksUpdated += stats.marksUpdated
+                        totalCollectionsUpdated += stats.collectionsUpdated
+                        totalCoversUpdated += stats.coversUpdated
+                        allUnmatched.addAll(stats.unmatchedDetails)
+                        consumedMap[dev.filename] = fp
+                        mergedPeers += 1
+                    }
+
+                    if (mergedPeers > 0) {
+                        saveConsumedPeerDigests(consumedMap)
+                    }
+
+                    // 所有有变化的对端均失败时，绝不静默假成功
+                    if (attemptedPeers > 0 && mergedPeers == 0 && skippedReasons.isNotEmpty()) {
+                        val msg = "拉取对端同步包失败（${skippedReasons.first()}）"
+                        preferences.cloudLastError.set(msg)
+                        throw IOException(msg)
+                    }
+
+                    val pulledTotal = totalWorksUpdated + totalChaptersUpdated +
+                        totalMarksUpdated + totalCollectionsUpdated
+                    val lastUploaded = preferences.cloudLastUploadedSha256.get().trim()
+                    val selfSlotMatches = remoteSelfFp != null &&
+                        lastUploaded.isNotEmpty() &&
+                        remoteSelfFp == lastUploaded
+                    val needUpload = forceCheckLocal ||
+                        preferences.cloudPendingLocalChanges.get() ||
+                        pulledTotal > 0 ||
+                        !selfSlotMatches
+
+                    var pushedWorks = 0
+                    var pushedChapters = 0
+                    var pushedMarks = 0
+                    var pushedCollections = 0
+                    var skippedUpload = false
+                    val now = System.currentTimeMillis()
+
+                    if (needUpload) {
+                        val refreshedMangas = loadSyncableMangas()
+                        val refreshedById = refreshedMangas.associateBy { it.id }
+                        val refreshedChapters = refreshedMangas.keysChunkedLoadChapters()
+                        val refreshedPermanent =
+                            runCatching { historyRepository.exportPermanentRecords() }.getOrDefault(emptyList())
+                        val refreshedHistory =
+                            loadHistoryByChapterId(refreshedMangas, refreshedChapters, refreshedPermanent)
+                        val outgoing = buildOutgoingBundle(
+                            allMangas = refreshedMangas,
+                            mangaById = refreshedById,
+                            allChapters = refreshedChapters,
+                            historyByChapterId = refreshedHistory,
+                            permanentRecords = refreshedPermanent,
+                            since = 0L,
+                        )
+                        for ((hash, bytes) in outgoing.coverBytesByHash) {
+                            if (!client.cloudCoverExists(
+                                    "$base/v1/rooms/$roomId/covers/$hash.webp",
+                                    authToken,
+                                    certPin,
+                                )
+                            ) {
+                                runCatching {
+                                    client.uploadCloudBytes(
+                                        "$base/v1/rooms/$roomId/covers/$hash.webp",
+                                        authToken,
+                                        bytes,
+                                        isWebp = true,
+                                        certPinSha256 = certPin,
+                                    )
+                                }
+                            }
+                        }
+                        val envelope = SyncRelayEnvelope(
+                            schemaVersion = 2,
+                            clientId = selfClientId,
+                            deviceName = currentPhoneDeviceName(),
+                            generatedAt = now,
+                            works = outgoing.works,
+                            chapters = outgoing.chapters,
+                            marks = outgoing.marks,
+                            collections = outgoing.collections,
+                            collectionItems = outgoing.collectionItems,
+                            durations = outgoing.durations,
+                            personalLists = outgoing.personalLists,
+                            personalListItems = outgoing.personalListItems,
+                            ledgerRecords = outgoing.ledgerRecords,
+                            randomCooldowns = outgoing.randomCooldowns,
+                        )
+                        val gzPayload = client.encodeEnvelopeGzip(envelope)
+                        val confirmedSha = client.uploadCloudBytes(
+                            "$base/v1/rooms/$roomId/devices/$selfFileName",
+                            authToken,
+                            gzPayload,
+                            isWebp = false,
+                            certPinSha256 = certPin,
+                        )
+                        preferences.cloudLastUploadedSha256.set(confirmedSha)
+                        pushedWorks = outgoing.works.size
+                        pushedChapters = outgoing.chapters.size
+                        pushedMarks = outgoing.marks.size
+                        pushedCollections = outgoing.collections.size
+                    } else {
+                        skippedUpload = true
+                    }
+
+                    saveUnmatchedReport(allUnmatched)
                     preferences.cloudRelayEnabled.set(true)
-                    preferences.lastCloudSyncAt.set(report.serverTime)
-                    val pulledTotal = report.pulledWorksUpdated + report.pulledChaptersUpdated +
-                        report.pulledMarksUpdated + report.pulledCollectionsUpdated
+                    preferences.cloudPendingLocalChanges.set(false)
+                    val partialFailure = skippedReasons.isNotEmpty()
+                    if (!partialFailure) {
+                        preferences.lastCloudSyncAt.set(now)
+                        preferences.cloudLastError.set("")
+                    } else {
+                        preferences.cloudLastError.set("部分设备包拉取失败（${skippedReasons.first()}），下次将自动重试")
+                    }
                     preferences.lastCloudSyncSummary.set(
-                        "上传 ${report.pushedChaptersApplied} 篇 · 回写 $pulledTotal 项" +
-                            if (report.unmatchedDetails.isNotEmpty()) " · 未匹配 ${report.unmatchedDetails.size}" else "",
+                        if (skippedUpload && pulledTotal == 0) {
+                            "已是最新（无需传输）"
+                        } else {
+                            "上传 $pushedChapters 篇 · 回写 $pulledTotal 项" +
+                                if (allUnmatched.isNotEmpty()) " · 未匹配 ${allUnmatched.size}" else ""
+                        },
                     )
-                    report
+                    MiennaSyncReport(
+                        serverTime = now,
+                        pushedWorksApplied = pushedWorks,
+                        pushedChaptersApplied = pushedChapters,
+                        pushedMarksApplied = pushedMarks,
+                        pushedCollectionsApplied = pushedCollections,
+                        pulledWorksUpdated = totalWorksUpdated,
+                        pulledChaptersUpdated = totalChaptersUpdated,
+                        pulledTranslationsUpdated = totalTranslationsUpdated,
+                        pulledMarksUpdated = totalMarksUpdated,
+                        pulledCollectionsUpdated = totalCollectionsUpdated,
+                        pulledCoversUpdated = totalCoversUpdated,
+                        unmatchedWorks = allUnmatched.count { it.kind == "work" },
+                        unmatchedChapters = allUnmatched.count { it.kind == "chapter" },
+                        unmatchedDetails = allUnmatched,
+                        skippedUnchangedPeers = skippedUnchanged,
+                        skippedUpload = skippedUpload,
+                        partialFailure = partialFailure,
+                        skippedPeerReasons = skippedReasons,
+                    )
                 }
+            } catch (err: Throwable) {
+                val (_, friendly) = MiennaSyncClient.classifyCloudError(err)
+                preferences.cloudLastError.set(friendly)
+                throw IOException(friendly, err)
             } finally {
                 _activeSyncChannel.value = null
             }
@@ -397,7 +791,8 @@ class MiennaSyncService(
         val allMangas = loadSyncableMangas()
         val mangaById = allMangas.associateBy { it.id }
         val allChapters = allMangas.keysChunkedLoadChapters()
-        val historyByChapterId = loadHistoryByChapterId(allMangas)
+        val initialPermanent = runCatching { historyRepository.exportPermanentRecords() }.getOrDefault(emptyList())
+        val historyByChapterId = loadHistoryByChapterId(allMangas, allChapters, initialPermanent)
 
         var totalWorksUpdated = 0
         var totalChaptersUpdated = 0
@@ -451,6 +846,8 @@ class MiennaSyncService(
                     lastReadAt = c.lastReadAt,
                     markedReadAt = c.markedReadAt,
                     lastOpenedAt = c.lastOpenedAt,
+                    historyHiddenAt = c.historyHiddenAt,
+                    historyVisibilityUpdatedAt = c.historyVisibilityUpdatedAt ?: 0L,
                     customCoverHash = c.customCoverHash,
                     customCoverUpdatedAt = c.customCoverUpdatedAt ?: 0L,
                     updatedAt = c.updatedAt,
@@ -468,6 +865,10 @@ class MiennaSyncService(
                 serverCollections = env.collections,
                 serverCollectionItems = env.collectionItems,
                 serverDurations = env.durations,
+                serverPersonalLists = env.personalLists,
+                serverPersonalListItems = env.personalListItems,
+                serverLedgerRecords = env.ledgerRecords,
+                serverRandomCooldowns = env.randomCooldowns,
                 coverDownloader = downloadCover,
             )
             totalWorksUpdated += stats.worksUpdated
@@ -483,12 +884,14 @@ class MiennaSyncService(
         val refreshedMangas = loadSyncableMangas()
         val refreshedById = refreshedMangas.associateBy { it.id }
         val refreshedChapters = refreshedMangas.keysChunkedLoadChapters()
-        val refreshedHistory = loadHistoryByChapterId(refreshedMangas)
+        val refreshedPermanent = runCatching { historyRepository.exportPermanentRecords() }.getOrDefault(emptyList())
+        val refreshedHistory = loadHistoryByChapterId(refreshedMangas, refreshedChapters, refreshedPermanent)
         val outgoing = buildOutgoingBundle(
             allMangas = refreshedMangas,
             mangaById = refreshedById,
             allChapters = refreshedChapters,
             historyByChapterId = refreshedHistory,
+            permanentRecords = refreshedPermanent,
             since = 0L,
         )
 
@@ -510,6 +913,10 @@ class MiennaSyncService(
             collections = outgoing.collections,
             collectionItems = outgoing.collectionItems,
             durations = outgoing.durations,
+            personalLists = outgoing.personalLists,
+            personalListItems = outgoing.personalListItems,
+            ledgerRecords = outgoing.ledgerRecords,
+            randomCooldowns = outgoing.randomCooldowns,
         )
         val gzPayload = client.encodeEnvelopeGzip(envelope)
         uploadSelfFile(selfFileName, gzPayload)
@@ -550,6 +957,7 @@ class MiennaSyncService(
         mangaById: Map<Long, Manga>,
         allChapters: List<Chapter>,
         historyByChapterId: Map<Long, ChapterHistorySummary>,
+        permanentRecords: List<PermanentReadingRecord>,
         since: Long,
     ): OutgoingSyncBundle {
         val now = System.currentTimeMillis()
@@ -585,6 +993,7 @@ class MiennaSyncService(
                 chapter = chapter,
                 identity = identity,
                 lastReadAt = lastReadAt,
+                historyHidden = hist?.hidden ?: false,
                 customCoverHash = customCoverHash,
                 since = since,
             )?.let(chapters::add)
@@ -603,7 +1012,7 @@ class MiennaSyncService(
             }
         }
 
-        // 好本子 & 标记
+        // 好本子 & 旧版兼容标记
         val marks = ArrayList<MarkSyncRecord>()
         for (mark in goodDoujinStore.marks.value) {
             val ch = chapterById[mark.chapterId] ?: continue
@@ -620,29 +1029,197 @@ class MiennaSyncService(
                 ),
             )
         }
+
+        // 完整自定义个人清单（PersonalListStore）+ 作品级/篇目级条目 + 轻量删除墓碑
         val personalSnapshot = personalListStore.snapshot()
+        val tombstones = personalListStore.exportTombstones()
+        val listById = personalSnapshot.lists.associateBy { it.id }
+        val activeListKeys = HashSet<String>()
+        val personalLists =
+            ArrayList<PersonalListSyncRecord>(personalSnapshot.lists.size + tombstones.deletedLists.size)
+        for (pl in personalSnapshot.lists) {
+            val key = PersonalListStore.tombstoneListKey(pl.slug, pl.name)
+            activeListKeys.add(key)
+            personalLists.add(
+                PersonalListSyncRecord(
+                    syncUid = pl.slug?.let { "preset:$it" },
+                    slug = pl.slug,
+                    name = pl.name,
+                    colorKey = pl.colorKey,
+                    iconKey = pl.iconKey,
+                    sortOrder = pl.sortOrder.toLong(),
+                    createdAt = pl.createdAt.coerceAtLeast(1L),
+                    updatedAt = pl.createdAt.coerceAtLeast(1L),
+                    deletedAt = null,
+                ),
+            )
+        }
+        for ((listKey, deletedAt) in tombstones.deletedLists) {
+            if (listKey in activeListKeys || deletedAt <= 0L) continue
+            val (slug, name) = if (listKey.startsWith("slug:")) {
+                val s = listKey.removePrefix("slug:")
+                s to s
+            } else {
+                null to listKey.removePrefix("name:")
+            }
+            if (name.isBlank()) continue
+            personalLists.add(
+                PersonalListSyncRecord(
+                    syncUid = slug?.let { "preset:$it" },
+                    slug = slug,
+                    name = name,
+                    createdAt = deletedAt,
+                    updatedAt = deletedAt,
+                    deletedAt = deletedAt,
+                ),
+            )
+        }
+
+        val personalListItems = ArrayList<PersonalListItemSyncRecord>()
+        val activeItemKeys = HashSet<String>()
         val defaultMarksListId = personalSnapshot.lists
             .firstOrNull { it.slug == PersonalListStore.DEFAULT_MARKS_LIST_SLUG }
             ?.id
-        if (defaultMarksListId != null) {
-            for (item in personalSnapshot.items) {
-                if (item.listId != defaultMarksListId) continue
-                val chapterId = item.chapterId ?: continue
+
+        for (item in personalSnapshot.items) {
+            val list = listById[item.listId] ?: continue
+            val parent = mangaById[item.mangaId] ?: continue
+            val workIdentity = resolveMangaIdentity(parent) ?: continue
+            val listKey = PersonalListStore.tombstoneListKey(list.slug, list.name)
+            val chapterId = item.chapterId
+            if (chapterId != null) {
                 val ch = chapterById[chapterId] ?: continue
-                val parent = mangaById[ch.mangaId] ?: continue
-                val identity = resolveChapterIdentity(ch, parent) ?: continue
-                marks.add(
-                    MarkSyncRecord(
-                        chapterSyncUid = identity.syncUid.ifEmpty { null },
-                        relPath = identity.relPath.ifEmpty { null },
-                        listType = "flag",
-                        markedAt = item.addedAt.coerceAtLeast(1L),
-                        deletedAt = null,
+                val chIdentity = resolveChapterIdentity(ch, parent) ?: continue
+                PersonalListStore.tombstoneItemKeyFromRel(listKey, workIdentity.relPath, chIdentity.relPath)
+                    ?.let(activeItemKeys::add)
+                personalListItems.add(
+                    PersonalListItemSyncRecord(
+                        listSyncUid = list.slug?.let { "preset:$it" },
+                        listSlug = list.slug,
+                        listName = list.name,
+                        workSyncUid = workIdentity.syncUid.ifEmpty { null },
+                        workRelPath = workIdentity.relPath.ifEmpty { null },
+                        chapterSyncUid = chIdentity.syncUid.ifEmpty { null },
+                        chapterRelPath = chIdentity.relPath.ifEmpty { null },
+                        note = item.note,
+                        addedAt = item.addedAt.coerceAtLeast(1L),
                         updatedAt = item.addedAt.coerceAtLeast(1L),
+                        deletedAt = null,
+                    ),
+                )
+                if (item.listId == defaultMarksListId) {
+                    marks.add(
+                        MarkSyncRecord(
+                            chapterSyncUid = chIdentity.syncUid.ifEmpty { null },
+                            relPath = chIdentity.relPath.ifEmpty { null },
+                            listType = "flag",
+                            markedAt = item.addedAt.coerceAtLeast(1L),
+                            deletedAt = null,
+                            updatedAt = item.addedAt.coerceAtLeast(1L),
+                        ),
+                    )
+                }
+            } else {
+                PersonalListStore.tombstoneItemKeyFromRel(listKey, workIdentity.relPath, null)
+                    ?.let(activeItemKeys::add)
+                personalListItems.add(
+                    PersonalListItemSyncRecord(
+                        listSyncUid = list.slug?.let { "preset:$it" },
+                        listSlug = list.slug,
+                        listName = list.name,
+                        workSyncUid = workIdentity.syncUid.ifEmpty { null },
+                        workRelPath = workIdentity.relPath.ifEmpty { null },
+                        chapterSyncUid = null,
+                        chapterRelPath = null,
+                        note = item.note,
+                        addedAt = item.addedAt.coerceAtLeast(1L),
+                        updatedAt = item.addedAt.coerceAtLeast(1L),
+                        deletedAt = null,
                     ),
                 )
             }
         }
+        for ((itemKey, deletedAt) in tombstones.deletedItems) {
+            if (itemKey in activeItemKeys || deletedAt <= 0L) continue
+            val sepIdx = itemKey.indexOf('|')
+            if (sepIdx <= 0) continue
+            val listKey = itemKey.substring(0, sepIdx)
+            val targetPart = itemKey.substring(sepIdx + 1)
+            val (listSlug, listName) = if (listKey.startsWith("slug:")) {
+                val s = listKey.removePrefix("slug:")
+                s to (personalSnapshot.lists.firstOrNull { it.slug == s }?.name ?: s)
+            } else {
+                null to listKey.removePrefix("name:")
+            }
+            val (workRel, chapterRel) = when {
+                targetPart.startsWith("c:") -> null to targetPart.removePrefix("c:")
+                targetPart.startsWith("w:") -> targetPart.removePrefix("w:") to null
+                else -> continue
+            }
+            personalListItems.add(
+                PersonalListItemSyncRecord(
+                    listSyncUid = listSlug?.let { "preset:$it" },
+                    listSlug = listSlug,
+                    listName = listName,
+                    workRelPath = workRel,
+                    chapterRelPath = chapterRel,
+                    note = "",
+                    addedAt = deletedAt,
+                    updatedAt = deletedAt,
+                    deletedAt = deletedAt,
+                ),
+            )
+        }
+
+        // 永久阅读账本（含本地源与线上源历史记录与隐藏态）
+        val ledgerRecords = permanentRecords.mapNotNull { rec ->
+            if (rec.recordKey.isBlank() || rec.workKey.isBlank()) return@mapNotNull null
+            val normMangaUrl = if (rec.sourceId == LocalSource.ID) {
+                MiennaSyncMapper.normalizeRelPath(rec.mangaUrl)
+            } else {
+                rec.mangaUrl
+            }
+            val normChapterUrl = if (rec.sourceId == LocalSource.ID) {
+                MiennaSyncMapper.normalizeRelPath(rec.chapterUrl)
+            } else {
+                rec.chapterUrl
+            }
+            // 若在手机端被隐藏，将 visibilityUpdatedAt 置为 readAt + 1 以覆盖尚未隐藏时的旧 readAt，
+            // 同时不阻挡未来更新的阅读活动（T_new > readAt + 1）自动重新显示。
+            val visTs = if (rec.hidden) maxOf(rec.readAt + 1L, 1L) else rec.readAt
+            ReadingLedgerSyncRecord(
+                recordKey = rec.recordKey,
+                workKey = rec.workKey,
+                sourceId = rec.sourceId,
+                mangaUrl = normMangaUrl,
+                mangaTitle = rec.mangaTitle,
+                chapterUrl = normChapterUrl,
+                chapterName = rec.chapterName,
+                readAt = rec.readAt.coerceAtLeast(0L),
+                readDuration = rec.readDuration.coerceAtLeast(0L),
+                hasReadActivity = rec.hasReadActivity,
+                completed = rec.completed,
+                stateVersion = rec.stateVersion.coerceAtLeast(0L),
+                stateActor = rec.stateActor,
+                hidden = rec.hidden,
+                visibilityUpdatedAt = visTs,
+                updatedAt = maxOf(rec.readAt, visTs, 1L),
+            )
+        }
+
+        // 50 部 / 1 小时随机冷却池
+        val randomCooldowns = randomSelectionCooldown
+            ?.exportActiveEntries()
+            .orEmpty()
+            .mapNotNull { (mangaId, pickedAt) ->
+                val manga = mangaById[mangaId] ?: return@mapNotNull null
+                val identity = resolveMangaIdentity(manga) ?: return@mapNotNull null
+                RandomCooldownSyncRecord(
+                    workSyncUid = identity.syncUid.ifEmpty { null },
+                    workRelPath = identity.relPath.ifEmpty { null },
+                    pickedAt = pickedAt,
+                )
+            }
 
         // 书架分类与归属
         val allCategories = categoryRepository.getAll().filterNot { it.isSystemCategory }
@@ -680,6 +1257,10 @@ class MiennaSyncService(
             collections = collections,
             collectionItems = collectionItems,
             durations = durations,
+            personalLists = personalLists,
+            personalListItems = personalListItems,
+            ledgerRecords = ledgerRecords,
+            randomCooldowns = randomCooldowns,
             coverBytesByHash = coverBytesByHash,
         )
     }
@@ -705,6 +1286,10 @@ class MiennaSyncService(
         serverCollections: List<CollectionSyncRecord>,
         serverCollectionItems: List<CollectionItemSyncRecord>,
         serverDurations: List<DurationBucketSyncRecord>,
+        serverPersonalLists: List<PersonalListSyncRecord>,
+        serverPersonalListItems: List<PersonalListItemSyncRecord>,
+        serverLedgerRecords: List<ReadingLedgerSyncRecord>,
+        serverRandomCooldowns: List<RandomCooldownSyncRecord>,
         coverDownloader: (String) -> ByteArray?,
     ): PullApplyStats {
         val unmatched = ArrayList<UnmatchedSyncItem>()
@@ -728,6 +1313,14 @@ class MiennaSyncService(
             mangaById = mangaById,
             chapterLookup = matchedChapterByKey,
             allChapters = allChapters,
+            hasStructuredPersonalListItems = serverPersonalListItems.isNotEmpty(),
+        )
+        val personalListsUpdated = applyServerPersonalLists(
+            serverPersonalLists = serverPersonalLists,
+            serverPersonalListItems = serverPersonalListItems,
+            mangaById = mangaById,
+            mangaLookup = matchedMangaByKey,
+            chapterLookup = matchedChapterByKey,
         )
         val collectionsUpdated = applyServerCollections(
             serverCollections = serverCollections,
@@ -740,12 +1333,21 @@ class MiennaSyncService(
             chapterLookup = matchedChapterByKey,
             historyByChapterId = historyByChapterId,
         )
+        applyServerLedgerRecords(
+            serverLedgerRecords = serverLedgerRecords,
+            chapterLookup = matchedChapterByKey,
+            historyByChapterId = historyByChapterId,
+        )
+        applyServerRandomCooldowns(
+            serverRandomCooldowns = serverRandomCooldowns,
+            mangaLookup = matchedMangaByKey,
+        )
 
         return PullApplyStats(
             worksUpdated = worksUpdated,
             chaptersUpdated = chaptersUpdated,
             translationsUpdated = translationsUpdated,
-            marksUpdated = marksUpdated,
+            marksUpdated = marksUpdated + personalListsUpdated,
             collectionsUpdated = collectionsUpdated,
             coversUpdated = coversUpdated,
             unmatchedDetails = unmatched,
@@ -766,17 +1368,42 @@ class MiennaSyncService(
             .flatMap { chunk -> chapterRepository.getChaptersByMangaIds(chunk) }
     }
 
-    private suspend fun loadHistoryByChapterId(mangas: List<Manga>): Map<Long, ChapterHistorySummary> {
+    private suspend fun loadHistoryByChapterId(
+        mangas: List<Manga>,
+        chapters: List<Chapter>,
+        permanentRecords: List<PermanentReadingRecord>,
+    ): Map<Long, ChapterHistorySummary> {
+        val hiddenByLocation = HashSet<String>()
+        for (rec in permanentRecords) {
+            if (!rec.hidden) continue
+            val normCh = if (rec.sourceId == LocalSource.ID) {
+                MiennaSyncMapper.normalizeRelPath(rec.chapterUrl)
+            } else {
+                rec.chapterUrl
+            }
+            hiddenByLocation.add("${rec.sourceId}|$normCh")
+        }
+        val mangaById = mangas.associateBy { it.id }
+        val chapterById = chapters.associateBy { it.id }
         val result = HashMap<Long, ChapterHistorySummary>()
         for (manga in mangas) {
             val histories = historyRepository.getHistoryByMangaId(manga.id)
             for (h in histories) {
                 val readAt = h.readAt?.time ?: 0L
                 val dur = h.readDuration.coerceAtLeast(0L)
+                val ch = chapterById[h.chapterId]
+                val normChUrl = if (ch != null) {
+                    if (manga.source == LocalSource.ID) MiennaSyncMapper.normalizeRelPath(ch.url) else ch.url
+                } else {
+                    ""
+                }
+                val isHidden = normChUrl.isNotEmpty() && "${manga.source}|$normChUrl" in hiddenByLocation
                 val prev = result[h.chapterId]
                 result[h.chapterId] = ChapterHistorySummary(
+                    historyId = h.id,
                     lastReadAt = maxOf(prev?.lastReadAt ?: 0L, readAt),
                     readDuration = maxOf(prev?.readDuration ?: 0L, dur),
+                    hidden = isHidden || (prev?.hidden ?: false),
                 )
             }
         }
@@ -848,13 +1475,17 @@ class MiennaSyncService(
         chapter: Chapter,
         identity: MiennaIdentity,
         lastReadAt: Long,
+        historyHidden: Boolean,
         customCoverHash: String?,
         since: Long,
     ): ChapterSyncDelta? {
         val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(chapter.lastModifiedAt)
-        val updatedAt = maxOf(lastModifiedMs, lastReadAt)
+        val visibilityTs = if (historyHidden) maxOf(lastReadAt + 1L, 1L) else lastReadAt
+        val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs)
         val hasLocalState = chapter.read ||
             chapter.lastPageRead > 0L ||
+            lastReadAt > 0L ||
+            historyHidden ||
             chapter.bookmark ||
             !chapter.translatedNameOrNull.isNullOrEmpty() ||
             customCoverHash != null
@@ -877,6 +1508,9 @@ class MiennaSyncService(
             bookmarkUpdatedAt = updatedAt.coerceAtLeast(1L),
             lastReadAt = lastReadAt.takeIf { it > 0L },
             markedReadAt = chapter.markedReadAt.takeIf { it > 0L },
+            lastOpenedAt = lastReadAt.takeIf { it > 0L },
+            historyHiddenAt = if (historyHidden) visibilityTs else null,
+            historyVisibilityUpdatedAt = visibilityTs.takeIf { it > 0L },
             customCoverHash = customCoverHash,
             customCoverUpdatedAt = if (customCoverHash != null) updatedAt.coerceAtLeast(1L) else null,
             updatedAt = updatedAt.coerceAtLeast(1L),
@@ -1022,6 +1656,7 @@ class MiennaSyncService(
 
         val chapterUpdates = ArrayList<ChapterUpdate>()
         val historyUpdates = ArrayList<HistoryUpdate>()
+        val historyIdsToHide = LinkedHashSet<Long>()
         var translationsUpdated = 0
         var coversUpdated = 0
 
@@ -1066,6 +1701,7 @@ class MiennaSyncService(
                         lastReadAtMs = localLastReadAt,
                         updatedAtMs = localUpdatedMs,
                         bookmark = chapter.bookmark,
+                        historyHidden = hist?.hidden ?: false,
                     ),
                     server = sc,
                 )
@@ -1116,6 +1752,9 @@ class MiennaSyncService(
                             ),
                         )
                     }
+                    if (decision?.hideHistory == true) {
+                        hist?.historyId?.let(historyIdsToHide::add)
+                    }
                 }
             }
         }
@@ -1126,6 +1765,9 @@ class MiennaSyncService(
         for (hu in historyUpdates) {
             historyRepository.upsertHistory(hu)
         }
+        if (historyIdsToHide.isNotEmpty()) {
+            historyRepository.hideHistory(historyIdsToHide)
+        }
         return ChapterApplyResult(chapterUpdates.size, translationsUpdated, coversUpdated, byKey)
     }
 
@@ -1134,6 +1776,7 @@ class MiennaSyncService(
         mangaById: Map<Long, Manga>,
         chapterLookup: Map<String, List<Chapter>>,
         allChapters: List<Chapter>,
+        hasStructuredPersonalListItems: Boolean = false,
     ): Int {
         if (serverMarks.isEmpty() || allChapters.isEmpty()) return 0
         var updated = 0
@@ -1142,6 +1785,7 @@ class MiennaSyncService(
             ?.id
         for (mark in serverMarks) {
             if (mark.listType != "good_doujin" && mark.listType != "flag") continue
+            if (mark.listType == "flag" && hasStructuredPersonalListItems) continue
             val candidates = LinkedHashSet<Chapter>()
             mark.chapterSyncUid?.takeIf { it.isNotBlank() }?.let { uid ->
                 chapterLookup["uid:$uid"]?.let(candidates::addAll)
@@ -1290,6 +1934,283 @@ class MiennaSyncService(
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun applyServerPersonalLists(
+        serverPersonalLists: List<PersonalListSyncRecord>,
+        serverPersonalListItems: List<PersonalListItemSyncRecord>,
+        mangaById: Map<Long, Manga>,
+        mangaLookup: Map<String, List<Manga>>,
+        chapterLookup: Map<String, List<Chapter>>,
+    ): Int {
+        if (serverPersonalLists.isEmpty() && serverPersonalListItems.isEmpty()) return 0
+        var updated = 0
+        val tombstones = personalListStore.exportTombstones()
+        val initialSnapshot = personalListStore.snapshot()
+        val bySlug = initialSnapshot.lists.mapNotNull { pl -> pl.slug?.let { it to pl } }.toMap().toMutableMap()
+        val byName = initialSnapshot.lists.associateBy { it.name.trim() }.toMutableMap()
+        val bySyncUid = HashMap<String, PersonalList>()
+
+        for (remote in serverPersonalLists) {
+            val cleanName = remote.name.trim()
+            val cleanSlug = remote.slug?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanName.isEmpty() && cleanSlug == null) continue
+            val listKey = PersonalListStore.tombstoneListKey(cleanSlug, cleanName)
+            val localDeletedAt = tombstones.deletedLists[listKey] ?: 0L
+
+            val existing = cleanSlug?.let(bySlug::get) ?: byName[cleanName]
+
+            if (remote.deletedAt != null) {
+                val remoteDeletedAt = maxOf(remote.deletedAt, remote.updatedAt)
+                personalListStore.recordExternalListDeletion(
+                    cleanSlug,
+                    cleanName.ifEmpty {
+                        cleanSlug.orEmpty()
+                    },
+                    remoteDeletedAt,
+                )
+                if (existing != null && remoteDeletedAt >= existing.createdAt) {
+                    personalListStore.deleteList(existing.id, recordTombstone = false)
+                    cleanSlug?.let(bySlug::remove)
+                    byName.remove(existing.name.trim())
+                    updated++
+                }
+                continue
+            }
+
+            // 本机有更新的删除墓碑则不复活
+            if (localDeletedAt > 0L && localDeletedAt >= remote.updatedAt) {
+                continue
+            }
+
+            val resolved: PersonalList = if (existing == null) {
+                val created = personalListStore.createList(
+                    name = cleanName.ifEmpty { cleanSlug ?: "清单" },
+                    colorKey = remote.colorKey,
+                    iconKey = remote.iconKey,
+                    slug = cleanSlug,
+                    createdAt = remote.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                )
+                cleanSlug?.let { bySlug[it] = created }
+                byName[created.name.trim()] = created
+                updated++
+                created
+            } else {
+                if (
+                    remote.updatedAt > existing.createdAt &&
+                    (
+                        (cleanName.isNotEmpty() && cleanName != existing.name) ||
+                            remote.colorKey != existing.colorKey ||
+                            remote.iconKey != existing.iconKey
+                        )
+                ) {
+                    personalListStore.updateList(
+                        listId = existing.id,
+                        name = cleanName.ifEmpty { existing.name },
+                        colorKey = remote.colorKey,
+                        iconKey = remote.iconKey,
+                    )
+                    updated++
+                }
+                existing
+            }
+            remote.syncUid?.takeIf { it.isNotBlank() }?.let { bySyncUid[it] = resolved }
+        }
+
+        if (serverPersonalListItems.isEmpty()) return updated
+
+        val refreshed = personalListStore.snapshot()
+        val activeListsById = refreshed.lists.associateBy { it.id }
+        val activeItemsByManga = refreshed.items
+            .filter { it.chapterId == null }
+            .associateBy { it.listId to it.mangaId }
+            .toMutableMap()
+        val activeItemsByChapter = refreshed.items
+            .filter { it.chapterId != null }
+            .associateBy { it.listId to it.chapterId!! }
+            .toMutableMap()
+        val draftsToAdd = ArrayList<PersonalListItemDraft>()
+        val idsToRemove = LinkedHashSet<Long>()
+
+        for (item in serverPersonalListItems) {
+            val targetList = item.listSyncUid?.let(bySyncUid::get)
+                ?: item.listSlug?.trim()?.let(bySlug::get)
+                ?: item.listName?.trim()?.let(byName::get)
+                ?: continue
+            val liveList = activeListsById[targetList.id] ?: continue
+            val listKey = PersonalListStore.tombstoneListKey(liveList.slug, liveList.name)
+
+            val isChapterLevel = !item.chapterSyncUid.isNullOrBlank() || !item.chapterRelPath.isNullOrBlank()
+            if (isChapterLevel) {
+                val candidates = LinkedHashSet<Chapter>()
+                item.chapterSyncUid?.takeIf {
+                    it.isNotBlank()
+                }?.let { chapterLookup["uid:$it"]?.let(candidates::addAll) }
+                item.chapterRelPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }?.let {
+                    chapterLookup["rel:$it"]?.let(candidates::addAll)
+                }
+                for (ch in candidates) {
+                    val parent = mangaById[ch.mangaId] ?: continue
+                    val chRel = resolveChapterIdentity(ch, parent)?.relPath ?: item.chapterRelPath
+                    val itemKey = PersonalListStore.tombstoneItemKeyFromRel(listKey, item.workRelPath, chRel)
+                    val localDelAt = itemKey?.let { tombstones.deletedItems[it] } ?: 0L
+                    val existing = activeItemsByChapter[liveList.id to ch.id]
+
+                    if (item.deletedAt != null) {
+                        val delAt = maxOf(item.deletedAt, item.updatedAt)
+                        personalListStore.recordExternalItemDeletion(liveList.slug, liveList.name, null, chRel, delAt)
+                        if (existing != null && delAt >= existing.addedAt) {
+                            idsToRemove.add(existing.id)
+                            activeItemsByChapter.remove(liveList.id to ch.id)
+                            updated++
+                        }
+                    } else if (localDelAt == 0L || item.updatedAt > localDelAt) {
+                        if (existing == null) {
+                            personalListStore.clearExternalItemTombstone(liveList.slug, liveList.name, null, chRel)
+                            draftsToAdd.add(
+                                PersonalListItemDraft(
+                                    listId = liveList.id,
+                                    mangaId = parent.id,
+                                    chapterId = ch.id,
+                                    note = item.note,
+                                    addedAt = item.addedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                ),
+                            )
+                            updated++
+                        } else if (item.note.trim() != existing.note.trim() && item.updatedAt > existing.addedAt &&
+                            item.note.isNotBlank()
+                        ) {
+                            personalListStore.updateItemNote(existing.id, item.note)
+                            updated++
+                        }
+                    }
+                }
+            } else {
+                val candidates = LinkedHashSet<Manga>()
+                item.workSyncUid?.takeIf { it.isNotBlank() }?.let { mangaLookup["uid:$it"]?.let(candidates::addAll) }
+                item.workRelPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }?.let {
+                    mangaLookup["rel:$it"]?.let(candidates::addAll)
+                }
+                for (manga in candidates) {
+                    val wRel = resolveMangaIdentity(manga)?.relPath ?: item.workRelPath
+                    val itemKey = PersonalListStore.tombstoneItemKeyFromRel(listKey, wRel, null)
+                    val localDelAt = itemKey?.let { tombstones.deletedItems[it] } ?: 0L
+                    val existing = activeItemsByManga[liveList.id to manga.id]
+
+                    if (item.deletedAt != null) {
+                        val delAt = maxOf(item.deletedAt, item.updatedAt)
+                        personalListStore.recordExternalItemDeletion(liveList.slug, liveList.name, wRel, null, delAt)
+                        if (existing != null && delAt >= existing.addedAt) {
+                            idsToRemove.add(existing.id)
+                            activeItemsByManga.remove(liveList.id to manga.id)
+                            updated++
+                        }
+                    } else if (localDelAt == 0L || item.updatedAt > localDelAt) {
+                        if (existing == null) {
+                            personalListStore.clearExternalItemTombstone(liveList.slug, liveList.name, wRel, null)
+                            draftsToAdd.add(
+                                PersonalListItemDraft(
+                                    listId = liveList.id,
+                                    mangaId = manga.id,
+                                    chapterId = null,
+                                    note = item.note,
+                                    addedAt = item.addedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                ),
+                            )
+                            updated++
+                        } else if (item.note.trim() != existing.note.trim() && item.updatedAt > existing.addedAt &&
+                            item.note.isNotBlank()
+                        ) {
+                            personalListStore.updateItemNote(existing.id, item.note)
+                            updated++
+                        }
+                    }
+                }
+            }
+        }
+
+        if (idsToRemove.isNotEmpty()) {
+            personalListStore.removeItems(idsToRemove, recordTombstone = false)
+        }
+        if (draftsToAdd.isNotEmpty()) {
+            personalListStore.addDrafts(draftsToAdd)
+        }
+        return updated
+    }
+
+    private suspend fun applyServerLedgerRecords(
+        serverLedgerRecords: List<ReadingLedgerSyncRecord>,
+        chapterLookup: Map<String, List<Chapter>>,
+        historyByChapterId: Map<Long, ChapterHistorySummary>,
+    ) {
+        if (serverLedgerRecords.isEmpty()) return
+        val converted = serverLedgerRecords.mapNotNull { rec ->
+            if (rec.recordKey.isBlank() || rec.workKey.isBlank()) return@mapNotNull null
+            PermanentReadingRecord(
+                recordKey = rec.recordKey,
+                workKey = rec.workKey,
+                sourceId = rec.sourceId,
+                mangaUrl = rec.mangaUrl,
+                mangaTitle = rec.mangaTitle,
+                chapterUrl = rec.chapterUrl,
+                chapterName = rec.chapterName,
+                readAt = rec.readAt.coerceAtLeast(0L),
+                readDuration = rec.readDuration.coerceAtLeast(0L),
+                hasReadActivity = rec.hasReadActivity,
+                completed = rec.completed,
+                stateVersion = rec.stateVersion.coerceAtLeast(0L),
+                stateActor = rec.stateActor,
+                hidden = rec.hidden,
+            )
+        }
+        if (converted.isNotEmpty()) {
+            runCatching {
+                historyRepository.importPermanentRecords(converted, legacyMode = false)
+            }.onFailure { err ->
+                logcat(LogPriority.WARN, err) { "回写永久阅读账本失败" }
+            }
+        }
+
+        // 若对端对某本地章节执行了较新的历史隐藏，确保手机端本地历史列表也同步隐藏
+        val toHideIds = LinkedHashSet<Long>()
+        for (rec in serverLedgerRecords) {
+            if (!rec.hidden || rec.sourceId != LocalSource.ID) continue
+            val normRel = MiennaSyncMapper.normalizeRelPath(rec.chapterUrl)
+            if (normRel.isEmpty()) continue
+            val chapters = chapterLookup["rel:$normRel"] ?: continue
+            for (ch in chapters) {
+                val summary = historyByChapterId[ch.id] ?: continue
+                if (!summary.hidden && rec.visibilityUpdatedAt > summary.lastReadAt) {
+                    summary.historyId?.let(toHideIds::add)
+                }
+            }
+        }
+        if (toHideIds.isNotEmpty()) {
+            runCatching { historyRepository.hideHistory(toHideIds) }
+        }
+    }
+
+    private fun applyServerRandomCooldowns(
+        serverRandomCooldowns: List<RandomCooldownSyncRecord>,
+        mangaLookup: Map<String, List<Manga>>,
+    ) {
+        val cooldown = randomSelectionCooldown ?: return
+        if (serverRandomCooldowns.isEmpty()) return
+        val pairs = ArrayList<Pair<Long, Long>>()
+        for (item in serverRandomCooldowns) {
+            if (item.pickedAt <= 0L) continue
+            val candidates = LinkedHashSet<Manga>()
+            item.workSyncUid?.takeIf { it.isNotBlank() }?.let { mangaLookup["uid:$it"]?.let(candidates::addAll) }
+            item.workRelPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }?.let {
+                mangaLookup["rel:$it"]?.let(candidates::addAll)
+            }
+            for (m in candidates) {
+                pairs.add(m.id to item.pickedAt)
+            }
+        }
+        if (pairs.isNotEmpty()) {
+            cooldown.mergeExternalEntries(pairs)
         }
     }
 }

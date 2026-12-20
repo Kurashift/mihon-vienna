@@ -307,6 +307,7 @@ class AppModule(
                 personalListStore = get(),
                 categoryRepository = get(),
                 localChapterCoverManager = get(),
+                randomSelectionCooldown = get(),
             )
         }
         addSingletonFactory {

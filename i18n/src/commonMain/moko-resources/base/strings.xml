@@ -1673,6 +1673,13 @@
     <string name="mienna_tab_cloud">Cloud sync</string>
     <string name="mienna_tab_lan">LAN</string>
     <string name="mienna_status_running">Running</string>
+    <string name="mienna_status_synced">Synced</string>
+    <string name="mienna_status_pending">Pending sync</string>
+    <string name="mienna_status_pending_hint">Local changes queued</string>
+    <string name="mienna_status_error">Sync error</string>
+    <string name="mienna_room_devices">Room devices</string>
+    <string name="mienna_device_self">This device</string>
+    <string name="mienna_sync_up_to_date">Already up to date</string>
     <string name="mienna_status_off">Off</string>
     <string name="mienna_status_connected">Connected</string>
     <string name="mienna_status_disconnected">Not connected</string>

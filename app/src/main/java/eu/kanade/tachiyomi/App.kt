@@ -31,6 +31,7 @@ import eu.kanade.tachiyomi.data.coil.MangaCoverKeyer
 import eu.kanade.tachiyomi.data.coil.MangaKeyer
 import eu.kanade.tachiyomi.data.coil.TachiyomiImageDecoder
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.data.updater.AppUpdateState
 import eu.kanade.tachiyomi.di.AppModule
@@ -214,10 +215,16 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         // again. Moving between the app's own activities does not reach here, so the reader never
         // gets the dialog on top of a page.
         AppUpdateState.resetPromptForNewVisit()
+        runCatching {
+            Injekt.get<MiennaSyncService>().triggerLifecycleSyncAsync(minIntervalMs = 30_000L)
+        }
     }
 
     override fun onStop(owner: LifecycleOwner) {
         SecureActivityDelegate.onApplicationStopped()
+        runCatching {
+            Injekt.get<MiennaSyncService>().flushPendingSyncAsync()
+        }
     }
 
     override fun getPackageName(): String {

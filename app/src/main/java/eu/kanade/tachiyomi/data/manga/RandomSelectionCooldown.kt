@@ -85,6 +85,42 @@ class RandomSelectionCooldown(
         writeEntries(entries)
     }
 
+    /** 导出当前冷却窗口（1 小时内，最多 50 部）的 `(mangaId, pickedAtMs)` 列表，供跨设备同步。 */
+    @Synchronized
+    fun exportActiveEntries(): List<Pair<Long, Long>> {
+        return activeEntries().map { it.mangaId to it.at }
+    }
+
+    /** 合并来自对端设备的随机冷却记录（同作品取最新时间，按 1 小时窗口与 50 部上限裁剪）。 */
+    @Synchronized
+    fun mergeExternalEntries(external: List<Pair<Long, Long>>): Int {
+        if (external.isEmpty()) return 0
+        val currentTime = now()
+        val byManga = LinkedHashMap<Long, Long>()
+        for (entry in activeEntries()) {
+            byManga[entry.mangaId] = maxOf(byManga[entry.mangaId] ?: 0L, entry.at)
+        }
+        var changed = 0
+        for ((mangaId, pickedAt) in external) {
+            if (mangaId <= 0L) continue
+            val age = currentTime - pickedAt
+            if (age < 0L || age >= WINDOW_MILLIS) continue
+            val prev = byManga[mangaId]
+            if (prev == null || pickedAt > prev) {
+                byManga[mangaId] = pickedAt
+                changed++
+            }
+        }
+        if (changed > 0) {
+            val merged = byManga.entries
+                .sortedBy { it.value }
+                .takeLast(MAX_ENTRIES)
+                .map { Entry(it.key, it.value) }
+            writeEntries(merged)
+        }
+        return changed
+    }
+
     private fun <T> resolvePool(pool: List<T>, mangaId: (T) -> Long): List<T> {
         val entries = activeEntries()
         val cooledMangaIds = entries.mapTo(mutableSetOf()) { it.mangaId }

@@ -1521,6 +1521,13 @@
     <string name="mienna_tab_cloud">云同步</string>
     <string name="mienna_tab_lan">局域网</string>
     <string name="mienna_status_running">运行中</string>
+    <string name="mienna_status_synced">已同步</string>
+    <string name="mienna_status_pending">待同步</string>
+    <string name="mienna_status_pending_hint">本地改动等待自动推送</string>
+    <string name="mienna_status_error">同步异常</string>
+    <string name="mienna_room_devices">房间设备</string>
+    <string name="mienna_device_self">本机</string>
+    <string name="mienna_sync_up_to_date">已是最新</string>
     <string name="mienna_status_off">未启用</string>
     <string name="mienna_status_connected">已连接</string>
     <string name="mienna_status_disconnected">未连接</string>
