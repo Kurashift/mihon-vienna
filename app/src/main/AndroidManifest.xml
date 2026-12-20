@@ -96,6 +96,17 @@
                 <data android:host="extension-store" />
             </intent-filter>
 
+            <!-- Deeplink to pair with Mienna PC over LAN -->
+            <intent-filter android:label="@string/pref_category_mienna_pc">
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="mienna" />
+                <data android:host="pair" />
+            </intent-filter>
+
             <!-- Open backup files -->
             <intent-filter android:label="@string/pref_restore_backup">
                 <action android:name="android.intent.action.VIEW" />

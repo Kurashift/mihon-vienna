@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ChromeReaderMode
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.CollectionsBookmark
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.GetApp
 import androidx.compose.material.icons.outlined.Palette
@@ -176,6 +177,7 @@ object SettingsMainScreen : Screen() {
         Item(MR.strings.pref_category_downloads, Icons.Outlined.GetApp, SettingsDownloadScreen),
         Item(MR.strings.browse, Icons.Outlined.Explore, SettingsBrowseScreen),
         Item(MR.strings.pref_category_tracking, Icons.Outlined.Sync, SettingsTrackingScreen),
+        Item(MR.strings.pref_category_mienna_pc, Icons.Outlined.Devices, SettingsMiennaScreen),
         Item(MR.strings.pref_category_security, Icons.Outlined.Security, SettingsSecurityScreen),
         Item(MR.strings.pref_category_advanced, Icons.Outlined.Code, SettingsAdvancedScreen),
     )

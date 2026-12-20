@@ -1,0 +1,149 @@
+package eu.kanade.tachiyomi.data.mienna
+
+import tachiyomi.core.common.preference.PreferenceStore
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+
+data class MiennaPairConfig(
+    val baseUrl: String,
+    val token: String,
+    val deviceName: String?,
+)
+
+object MiennaPairUriParser {
+
+    /**
+     * 解析 Mienna PC 生成的配对链接：
+     * `mienna://pair?host=192.168.1.100&port=14280&token=<hex>&name=<url-encoded>`
+     */
+    fun parse(rawInput: String): MiennaPairConfig? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("mienna", ignoreCase = true)) return null
+        val authority = uri.host ?: uri.authority
+        if (!authority.equals("pair", ignoreCase = true)) return null
+
+        val params = parseQueryParams(uri.rawQuery.orEmpty())
+        val host = params["host"]?.trim().orEmpty()
+        val token = params["token"]?.trim().orEmpty()
+        if (host.isEmpty() || token.isEmpty()) return null
+
+        val port = params["port"]?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
+        val name = params["name"]?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedHost = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+
+        return MiennaPairConfig(
+            baseUrl = "http://$normalizedHost:$port",
+            token = token,
+            deviceName = name,
+        )
+    }
+
+    fun normalizeBaseUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "http://$trimmed"
+        }
+    }
+
+    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val idx = pair.indexOf('=')
+            val rawKey = if (idx >= 0) pair.substring(0, idx) else pair
+            val rawValue = if (idx >= 0) pair.substring(idx + 1) else ""
+            val key = decodeComponent(rawKey)
+            val value = decodeComponent(rawValue)
+            if (key.isNotEmpty()) {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
+    private fun decodeComponent(raw: String): String {
+        return runCatching {
+            URLDecoder.decode(raw, StandardCharsets.UTF_8.name())
+        }.getOrDefault(raw)
+    }
+
+    const val DEFAULT_PORT = 14280
+}
+
+class MiennaPreferences(
+    private val preferenceStore: PreferenceStore,
+) {
+    val baseUrl = preferenceStore.getString("mienna_pc_base_url", "")
+
+    val bearerToken = preferenceStore.getString("mienna_pc_bearer_token", "")
+
+    val deviceName = preferenceStore.getString("mienna_pc_device_name", "")
+
+    val clientId = preferenceStore.getString("mienna_pc_client_id", "")
+
+    /** 0 表示原图直出，否则为服务端自适应缩放宽度（如 1600 / 1280 / 960）。 */
+    val mobileMaxWidth = preferenceStore.getInt("mienna_pc_mobile_max_width", DEFAULT_MOBILE_MAX_WIDTH)
+
+    /** 在阅读器阅读 Mienna PC 局域网作品时，翻页/读完自动回写进度到电脑端。 */
+    val autoPushProgress = preferenceStore.getBoolean("mienna_pc_auto_push_progress", true)
+
+    /** 上次双向同步成功的水位时间戳（电脑端 server_time，Unix ms）。 */
+    val lastSyncAt = preferenceStore.getLong("mienna_pc_last_sync_at", 0L)
+
+    /** 上次同步结果摘要，供设置页展示。 */
+    val lastSyncSummary = preferenceStore.getString("mienna_pc_last_sync_summary", "")
+
+    fun isConfigured(): Boolean {
+        return baseUrl.get().isNotBlank() && bearerToken.get().isNotBlank()
+    }
+
+    fun normalizedBaseUrl(): String {
+        return MiennaPairUriParser.normalizeBaseUrl(baseUrl.get())
+    }
+
+    fun getOrCreateClientId(): String {
+        val existing = clientId.get().trim()
+        if (existing.isNotEmpty()) return existing
+        val generated = "mihon-vienna-${UUID.randomUUID()}"
+        clientId.set(generated)
+        return generated
+    }
+
+    fun applyPairConfig(config: MiennaPairConfig) {
+        val prevUrl = normalizedBaseUrl()
+        val nextUrl = MiennaPairUriParser.normalizeBaseUrl(config.baseUrl)
+        baseUrl.set(nextUrl)
+        bearerToken.set(config.token.trim())
+        if (!config.deviceName.isNullOrBlank()) {
+            deviceName.set(config.deviceName.trim())
+        }
+        // 换了新主机地址时清空旧同步水位，避免漏拉增量。
+        if (prevUrl.isNotEmpty() && prevUrl != nextUrl) {
+            lastSyncAt.set(0L)
+            lastSyncSummary.set("")
+        }
+    }
+
+    fun clearPairing() {
+        baseUrl.set("")
+        bearerToken.set("")
+        deviceName.set("")
+        lastSyncAt.set(0L)
+        lastSyncSummary.set("")
+    }
+
+    companion object {
+        const val DEFAULT_MOBILE_MAX_WIDTH = 1280
+    }
+}

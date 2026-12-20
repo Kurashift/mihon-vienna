@@ -41,6 +41,8 @@ import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferService
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncClient
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.search.SearchHistoryStore
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -284,6 +286,24 @@ class AppModule(
         }
         addSingletonFactory { StorageManager(app, get()) }
         addSingletonFactory { LocalRandomScope(get(), get()) }
+        addSingletonFactory {
+            val lanClient = OkHttpClient.Builder()
+                .connectTimeout(8.seconds)
+                .readTimeout(20.seconds)
+                .writeTimeout(20.seconds)
+                .callTimeout(30.seconds)
+                .build()
+            MiennaSyncClient(client = lanClient, json = get())
+        }
+        addSingletonFactory {
+            MiennaSyncService(
+                preferences = get(),
+                client = get(),
+                mangaRepository = get(),
+                chapterRepository = get(),
+                historyRepository = get(),
+            )
+        }
     }
 
     @OptIn(UnstableApi::class)

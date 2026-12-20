@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.source
 import android.content.Context
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.extension.ExtensionManager
+import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,11 +54,15 @@ class AndroidSourceManager(
                             Injekt.get(),
                             Injekt.get(),
                         )
+                    val miennaSource = sourcesMapFlow.value[MiennaLanSource.ID] as? MiennaLanSource
+                        ?: MiennaLanSource(Injekt.get())
                     val mutableMap = ConcurrentHashMap<Long, Source>(
                         mapOf(
                             LocalSource.ID to localSource,
+                            MiennaLanSource.ID to miennaSource,
                         ),
                     )
+                    registerStubSource(StubSource.from(miennaSource))
                     extensions.forEach { extension ->
                         extension.sources.forEach {
                             mutableMap[it.id] = it

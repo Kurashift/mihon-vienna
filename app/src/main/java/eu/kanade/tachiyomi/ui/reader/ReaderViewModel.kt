@@ -21,9 +21,11 @@ import eu.kanade.tachiyomi.data.manga.LocalRandomScope
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.saver.Location
+import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel
@@ -128,6 +130,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     private val localRandomScope: LocalRandomScope = Injekt.get(),
     private val pageDeletionService: ReaderPageDeletionService = Injekt.get(),
+    private val miennaSyncService: MiennaSyncService = Injekt.get(),
 ) : ViewModel() {
 
     private val mutableState = MutableStateFlow(State())
@@ -931,6 +934,14 @@ class ReaderViewModel @JvmOverloads constructor(
             // 正常滑到最后一页读完的那一刻，和详情页手动标记已读记录同一个时间口径。
             completedAt = completedTimestamp(),
         )
+
+        if (manga?.source == MiennaLanSource.ID) {
+            miennaSyncService.pushReaderProgressAsync(
+                chapterUrl = readerChapter.chapter.url,
+                pageIndexZeroBased = decision.pageIndex,
+                isRead = decision.completed,
+            )
+        }
     }
 
     private fun completedTimestamp(): Long = Clock.System.now().toEpochMilliseconds()

@@ -17,6 +17,7 @@ import eu.kanade.presentation.more.settings.screen.SettingsBackupScreen
 import eu.kanade.presentation.more.settings.screen.SettingsDataScreen
 import eu.kanade.presentation.more.settings.screen.SettingsDownloadScreen
 import eu.kanade.presentation.more.settings.screen.SettingsMainScreen
+import eu.kanade.presentation.more.settings.screen.SettingsMiennaScreen
 import eu.kanade.presentation.more.settings.screen.SettingsTrackingScreen
 import eu.kanade.presentation.more.settings.screen.about.AboutScreen
 import eu.kanade.presentation.util.DefaultNavigatorScreenTransition
@@ -42,6 +43,7 @@ class SettingsScreen(
                     Destination.Backup.id -> SettingsBackupScreen
                     Destination.Tracking.id -> SettingsTrackingScreen
                     Destination.Download.id -> SettingsDownloadScreen
+                    Destination.Mienna.id -> SettingsMiennaScreen
                     else -> SettingsMainScreen
                 },
                 onBackPressed = null,
@@ -65,6 +67,7 @@ class SettingsScreen(
                     Destination.Backup.id -> SettingsBackupScreen
                     Destination.Tracking.id -> SettingsTrackingScreen
                     Destination.Download.id -> SettingsDownloadScreen
+                    Destination.Mienna.id -> SettingsMiennaScreen
                     else -> SettingsAppearanceScreen
                 },
                 onBackPressed = null,
@@ -91,5 +94,6 @@ class SettingsScreen(
         data object Tracking : Destination(2)
         data object Backup : Destination(3)
         data object Download : Destination(4)
+        data object Mienna : Destination(5)
     }
 }

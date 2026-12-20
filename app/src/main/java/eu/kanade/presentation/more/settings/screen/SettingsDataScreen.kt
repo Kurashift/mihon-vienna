@@ -61,6 +61,10 @@ object SettingsDataScreen : SearchableSettings {
             DataExportActions.chapterTitles(),
             DataExportActions.libraryList(),
             Preference.PreferenceItem.TextPreference(
+                title = stringResource(MR.strings.pref_category_mienna_pc),
+                onClick = { navigator.push(SettingsMiennaScreen) },
+            ),
+            Preference.PreferenceItem.TextPreference(
                 title = stringResource(MR.strings.settings_backup_restore),
                 onClick = { navigator.push(SettingsBackupScreen) },
             ),
