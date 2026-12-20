@@ -91,6 +91,7 @@ import eu.kanade.presentation.components.LocalDeletionHost
 import eu.kanade.presentation.components.ReaderPageDeletionHost
 import eu.kanade.presentation.components.UndoPillHost
 import eu.kanade.presentation.more.UpdateAvailableDialog
+import eu.kanade.presentation.more.settings.screen.SettingsMiennaScreen
 import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
 import eu.kanade.presentation.more.settings.screen.data.RestoreBackupScreen
 import eu.kanade.presentation.util.AssistContentScreen
@@ -101,6 +102,9 @@ import eu.kanade.tachiyomi.data.audio.AudioPlayItem
 import eu.kanade.tachiyomi.data.audio.toWorkSnapshot
 import eu.kanade.tachiyomi.data.cache.ChapterCache
 import eu.kanade.tachiyomi.data.download.DownloadCache
+import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
+import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.updater.AppUpdateChecker
 import eu.kanade.tachiyomi.data.updater.AppUpdateDownloadService
@@ -160,6 +164,8 @@ class MainActivity : BaseActivity() {
 
     private val libraryPreferences: LibraryPreferences by injectLazy()
     private val preferences: BasePreferences by injectLazy()
+    private val miennaPreferences: MiennaPreferences by injectLazy()
+    private val miennaSyncService: MiennaSyncService by injectLazy()
 
     private val downloadCache: DownloadCache by injectLazy()
     private val chapterCache: ChapterCache by injectLazy()
@@ -257,6 +263,10 @@ class MainActivity : BaseActivity() {
                 }
             } else {
                 val context = LocalContext.current
+
+                LaunchedEffect(Unit) {
+                    miennaSyncService.triggerLifecycleSyncAsync(minIntervalMs = 0L)
+                }
 
                 val downloadOnly by preferences.downloadedOnly.collectAsState()
                 val indexing by downloadCache.isInitializing.collectAsState()
@@ -871,6 +881,32 @@ class MainActivity : BaseActivity() {
                         navigator.push(ExtensionStoresScreen(repoUrl))
                     }
                 }
+                // Deep link to pair with Mienna PC
+                else if (intent.isMiennaPairIntent()) {
+                    val rawUri = intent.data?.toString().orEmpty()
+                    val parsed = MiennaPairUriParser.parse(rawUri)
+                    if (parsed != null) {
+                        miennaPreferences.applyPairConfig(parsed)
+                        SettingsMiennaScreen.requestAutoVerifyOnOpen()
+                        navigator.popUntilRoot()
+                        navigator.push(SettingsScreen(SettingsScreen.Destination.Mienna))
+                    } else {
+                        toast(MR.strings.mienna_pair_uri_invalid)
+                    }
+                }
+                // Deep link to apply Mienna cloud sync config
+                else if (intent.isMiennaCloudIntent()) {
+                    val rawUri = intent.data?.toString().orEmpty()
+                    val parsed = MiennaPairUriParser.parseCloudShareUri(rawUri)
+                    if (parsed != null) {
+                        miennaPreferences.applyCloudConfig(parsed)
+                        SettingsMiennaScreen.requestAutoCloudSyncOnOpen()
+                        navigator.popUntilRoot()
+                        navigator.push(SettingsScreen(SettingsScreen.Destination.Mienna))
+                    } else {
+                        toast(MR.strings.mienna_pair_uri_invalid)
+                    }
+                }
                 null
             }
             else -> return false
@@ -887,6 +923,16 @@ class MainActivity : BaseActivity() {
     private fun Intent.isAddExtensionStoreIntent(): Boolean {
         return (scheme == "tachiyomi" && data?.host == "add-repo") ||
             (scheme == "mihon" && data?.host == "extension-store")
+    }
+
+    private fun Intent.isMiennaPairIntent(): Boolean {
+        return scheme.equals("mienna", ignoreCase = true) &&
+            data?.host.equals("pair", ignoreCase = true)
+    }
+
+    private fun Intent.isMiennaCloudIntent(): Boolean {
+        return scheme.equals("mienna-cloud", ignoreCase = true) &&
+            data?.host.equals("sync", ignoreCase = true)
     }
 
     companion object {

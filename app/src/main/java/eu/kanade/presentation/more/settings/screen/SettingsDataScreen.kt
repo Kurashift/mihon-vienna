@@ -22,6 +22,7 @@ import com.hippo.unifile.UniFile
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.ui.local.LocalImportScreen
 import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.collections.immutable.persistentListOf
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.storage.displayablePath
@@ -55,11 +56,9 @@ object SettingsDataScreen : SearchableSettings {
 
         return listOf(
             Preference.PreferenceItem.TextPreference(
-                title = stringResource(MR.strings.import_local_works),
-                onClick = { navigator.push(LocalImportScreen()) },
+                title = stringResource(MR.strings.pref_category_mienna_pc),
+                onClick = { navigator.push(SettingsMiennaScreen) },
             ),
-            DataExportActions.chapterTitles(),
-            DataExportActions.libraryList(),
             Preference.PreferenceItem.TextPreference(
                 title = stringResource(MR.strings.settings_backup_restore),
                 onClick = { navigator.push(SettingsBackupScreen) },
@@ -67,6 +66,17 @@ object SettingsDataScreen : SearchableSettings {
             Preference.PreferenceItem.TextPreference(
                 title = stringResource(MR.strings.settings_storage),
                 onClick = { navigator.push(SettingsStorageScreen) },
+            ),
+            Preference.PreferenceGroup(
+                title = stringResource(MR.strings.label_import_export),
+                preferenceItems = persistentListOf(
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.import_local_works),
+                        onClick = { navigator.push(LocalImportScreen()) },
+                    ),
+                    DataExportActions.chapterTitles(),
+                    DataExportActions.libraryList(),
+                ),
             ),
         )
     }

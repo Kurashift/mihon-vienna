@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
+import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.system.isDebugBuildType
@@ -103,6 +104,9 @@ class PreferenceModule(val app: Application) : InjektModule {
         }
         addSingletonFactory {
             MangaCoverUpdateStore()
+        }
+        addSingletonFactory {
+            MiennaPreferences(get())
         }
     }
 }

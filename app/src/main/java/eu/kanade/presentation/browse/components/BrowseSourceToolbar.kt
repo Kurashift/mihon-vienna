@@ -1,15 +1,33 @@
 package eu.kanade.presentation.browse.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.AppBarTitle
@@ -23,6 +41,12 @@ import tachiyomi.domain.library.model.LibraryDisplayMode
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.source.local.LocalSource
+
+enum class LocalSyncMenuState {
+    OFF,
+    ACTIVE,
+    SYNCING,
+}
 
 @Composable
 fun BrowseSourceToolbar(
@@ -40,6 +64,8 @@ fun BrowseSourceToolbar(
     onRefreshChapters: (() -> Unit)? = null,
     onImportLocalChapters: (() -> Unit)? = null,
     onChapterTitleTranslations: (() -> Unit)? = null,
+    localSyncMenuState: LocalSyncMenuState = LocalSyncMenuState.OFF,
+    onOpenMultiDeviceSync: (() -> Unit)? = null,
     onClearHistoryClick: () -> Unit,
     onSearch: (String) -> Unit,
     scrollBehavior: TopAppBarScrollBehavior? = null,
@@ -132,6 +158,23 @@ fun BrowseSourceToolbar(
                             title = stringResource(MR.strings.label_more),
                             icon = Icons.Outlined.MoreVert,
                             content = { dismiss ->
+                                if (isLocalSource && onOpenMultiDeviceSync != null) {
+                                    val syncLabel = if (localSyncMenuState == LocalSyncMenuState.SYNCING) {
+                                        stringResource(MR.strings.mienna_syncing_short)
+                                    } else {
+                                        stringResource(MR.strings.pref_category_mienna_pc)
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(syncLabel) },
+                                        trailingIcon = {
+                                            SyncMenuStatusIndicator(state = localSyncMenuState)
+                                        },
+                                        onClick = {
+                                            dismiss()
+                                            onOpenMultiDeviceSync()
+                                        },
+                                    )
+                                }
                                 val actions = buildList {
                                     if (isLocalSource) {
                                         onRefreshChapters?.let {
@@ -176,4 +219,70 @@ fun BrowseSourceToolbar(
         },
         scrollBehavior = scrollBehavior,
     )
+}
+
+@Composable
+private fun SyncMenuStatusIndicator(state: LocalSyncMenuState) {
+    when (state) {
+        LocalSyncMenuState.OFF -> {
+            Box(
+                modifier = Modifier.size(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+            }
+        }
+        LocalSyncMenuState.SYNCING -> {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 1.8.dp,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        LocalSyncMenuState.ACTIVE -> {
+            val transition = rememberInfiniteTransition(label = "menu-sync-pulse")
+            val scale by transition.animateFloat(
+                initialValue = 1f,
+                targetValue = 2.1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "menu-pulse-scale",
+            )
+            val alpha by transition.animateFloat(
+                initialValue = 0.55f,
+                targetValue = 0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "menu-pulse-alpha",
+            )
+            val dotColor = MaterialTheme.colorScheme.tertiary
+            Box(
+                modifier = Modifier.size(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .scale(scale)
+                        .clip(CircleShape)
+                        .background(dotColor.copy(alpha = alpha)),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
+        }
+    }
 }

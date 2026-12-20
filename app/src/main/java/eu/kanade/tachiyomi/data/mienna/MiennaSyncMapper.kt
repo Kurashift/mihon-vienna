@@ -1,0 +1,309 @@
+package eu.kanade.tachiyomi.data.mienna
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+data class MiennaIdentity(
+    val syncUid: String,
+    val relPath: String,
+)
+
+/**
+ * 内存级身份缓存：在浏览 `MiennaLanSource` 时记录 PC 端整型 ID 到 `(sync_uid, rel_path)` 的映射，
+ * 让尚未入库 `memo` 的作品/篇目也能在双向同步时即时精确认领。
+ */
+object MiennaIdentityCache {
+    private val workIdentities = ConcurrentHashMap<Long, MiennaIdentity>()
+    private val chapterIdentities = ConcurrentHashMap<Long, MiennaIdentity>()
+
+    fun recordWork(workId: Long, syncUid: String, relPath: String) {
+        if (syncUid.isNotBlank() || relPath.isNotBlank()) {
+            workIdentities[workId] = MiennaIdentity(syncUid.trim(), MiennaSyncMapper.normalizeRelPath(relPath))
+        }
+    }
+
+    fun recordChapter(chapterId: Long, syncUid: String, relPath: String) {
+        if (syncUid.isNotBlank() || relPath.isNotBlank()) {
+            chapterIdentities[chapterId] = MiennaIdentity(syncUid.trim(), MiennaSyncMapper.normalizeRelPath(relPath))
+        }
+    }
+
+    fun getWork(workId: Long): MiennaIdentity? = workIdentities[workId]
+
+    fun getChapter(chapterId: Long): MiennaIdentity? = chapterIdentities[chapterId]
+}
+
+data class LocalChapterSnapshot(
+    val read: Boolean,
+    val lastPageRead: Long,
+    val totalPages: Long,
+    val translatedName: String?,
+    val lastReadAtMs: Long,
+    val updatedAtMs: Long,
+    val bookmark: Boolean = false,
+)
+
+data class ChapterMergeDecision(
+    val read: Boolean?,
+    val lastPageRead: Long?,
+    val totalPages: Long?,
+    val translatedName: String?,
+    val markedReadAt: Long?,
+    val historyLastReadAt: Long?,
+    val bookmark: Boolean? = null,
+) {
+    val hasChanges: Boolean
+        get() = read != null ||
+            lastPageRead != null ||
+            totalPages != null ||
+            translatedName != null ||
+            markedReadAt != null ||
+            historyLastReadAt != null ||
+            bookmark != null
+}
+
+/**
+ * Mihon Vienna ↔ Mienna PC 同步数据换算与确定性冲突消解（纯逻辑，便于单元测试）。
+ */
+object MiennaSyncMapper {
+
+    const val MEMO_KEY_SYNC_UID = "mienna_sync_uid"
+    const val MEMO_KEY_REL_PATH = "mienna_rel_path"
+
+    private val WORK_URL_REGEX = Regex("""^/api/v1/works/(\d+)$""")
+    private val CHAPTER_URL_REGEX = Regex("""^/api/v1/chapters/(\d+)$""")
+
+    fun normalizeRelPath(raw: String): String {
+        return raw.trim()
+            .replace('\\', '/')
+            .trim('/')
+    }
+
+    /**
+     * Mihon SQLite 触发器写入的 `last_modified_at` / `favorite_modified_at` 是秒级 Unix 时间戳，
+     * 而 `history.lastRead`、`marked_read_at` 与 Mienna PC 全链路都是毫秒级。
+     */
+    fun normalizeToMillis(rawTimestamp: Long): Long {
+        if (rawTimestamp <= 0L) return 0L
+        return if (rawTimestamp < 10_000_000_000L) rawTimestamp * 1000L else rawTimestamp
+    }
+
+    fun extractMiennaWorkId(mangaUrl: String): Long? {
+        return WORK_URL_REGEX.matchEntire(mangaUrl.trim())?.groupValues?.get(1)?.toLongOrNull()
+    }
+
+    fun extractMiennaChapterId(chapterUrl: String): Long? {
+        return CHAPTER_URL_REGEX.matchEntire(chapterUrl.trim())?.groupValues?.get(1)?.toLongOrNull()
+    }
+
+    /**
+     * Mihon Vienna `last_page_read` 是 1-based（0=未读，1=看过第1页，totalPages=读完），
+     * Mienna PC `read_page` 是 0-based（0..page_count-1）。
+     */
+    fun mihonToMiennaReadPage(
+        read: Boolean,
+        lastPageRead: Long,
+        totalPages: Long,
+    ): Long {
+        if (read) {
+            val upper = if (totalPages > 0L) totalPages - 1L else (lastPageRead - 1L)
+            return upper.coerceAtLeast(0L)
+        }
+        return if (lastPageRead > 0L) {
+            (lastPageRead - 1L).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+    }
+
+    /**
+     * 将 Mienna PC 的 0-based 进度换算回 Mihon Vienna 1-based `lastPageRead`。
+     */
+    fun miennaToMihonLastPageRead(
+        serverReadPage: Long,
+        serverIsRead: Boolean,
+        serverPageCount: Long,
+        serverLastReadAt: Long?,
+        localTotalPages: Long,
+    ): Long {
+        val effectiveTotal = when {
+            localTotalPages > 0L -> localTotalPages
+            serverPageCount > 0L -> serverPageCount
+            else -> 0L
+        }
+        if (serverIsRead) {
+            return if (effectiveTotal > 0L) effectiveTotal else (serverReadPage + 1L).coerceAtLeast(1L)
+        }
+        val hasProgress = serverReadPage > 0L || (serverLastReadAt != null && serverLastReadAt > 0L)
+        if (!hasProgress) return 0L
+        val converted = (serverReadPage + 1L).coerceAtLeast(1L)
+        return if (effectiveTotal > 0L) converted.coerceAtMost(effectiveTotal) else converted
+    }
+
+    /**
+     * 计算电脑端 `ServerChapterSnapshot` 回写到手机端 `Chapter` 的变更计划。
+     * 规则与 Mienna PC `crates/mienna-core/src/sync/mod.rs` 对称：
+     * 1. 译名：非空优先 + LWW，空值绝不抹除手机已有译名；
+     * 2. 阅读状态：`is_read = true` 优先防进度倒退；
+     * 3. 页级进度：`last_read_at` 较新胜出；同时间戳取较大页码。
+     */
+    fun resolveChapterMerge(
+        local: LocalChapterSnapshot,
+        server: ServerChapterSnapshot,
+    ): ChapterMergeDecision? {
+        if (server.deletedAt != null) return null
+
+        val localTrans = local.translatedName?.trim()?.takeIf { it.isNotEmpty() }
+        val serverTrans = server.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val nextTranslatedName = when {
+            serverTrans == null -> null
+            localTrans == null -> serverTrans
+            serverTrans != localTrans && server.updatedAt > local.updatedAtMs -> serverTrans
+            else -> null
+        }
+
+        val serverLastReadAt = server.lastReadAt ?: 0L
+        val serverLastPage1Based = miennaToMihonLastPageRead(
+            serverReadPage = server.readPage,
+            serverIsRead = server.isRead,
+            serverPageCount = server.pageCount,
+            serverLastReadAt = server.lastReadAt,
+            localTotalPages = local.totalPages,
+        )
+
+        var nextRead: Boolean? = null
+        var nextLastPageRead: Long? = null
+        var nextMarkedReadAt: Long? = null
+        var nextHistoryLastReadAt: Long? = null
+
+        if (server.isRead && !local.read) {
+            nextRead = true
+            if (serverLastPage1Based != local.lastPageRead) {
+                nextLastPageRead = serverLastPage1Based
+            }
+            val readTimestamp = serverLastReadAt.takeIf { it > 0L } ?: server.updatedAt
+            if (readTimestamp > 0L) {
+                nextMarkedReadAt = readTimestamp
+                if (readTimestamp > local.lastReadAtMs) {
+                    nextHistoryLastReadAt = readTimestamp
+                }
+            }
+        } else if (!local.read && !server.isRead) {
+            val takeServerProgress = when {
+                serverLastReadAt > local.lastReadAtMs -> serverLastPage1Based > 0L
+                serverLastReadAt == local.lastReadAtMs -> serverLastPage1Based > local.lastPageRead
+                else -> false
+            }
+            if (takeServerProgress && serverLastPage1Based != local.lastPageRead) {
+                nextLastPageRead = serverLastPage1Based
+                if (serverLastReadAt > local.lastReadAtMs) {
+                    nextHistoryLastReadAt = serverLastReadAt
+                }
+            }
+        }
+
+        val nextTotalPages = if (local.totalPages <= 0L && server.pageCount > 0L) {
+            server.pageCount
+        } else {
+            null
+        }
+
+        val nextBookmark = if (
+            server.bookmark != local.bookmark &&
+            (server.bookmarkUpdatedAt > local.updatedAtMs || (server.bookmark && !local.bookmark))
+        ) {
+            server.bookmark
+        } else {
+            null
+        }
+
+        val decision = ChapterMergeDecision(
+            read = nextRead,
+            lastPageRead = nextLastPageRead,
+            totalPages = nextTotalPages,
+            translatedName = nextTranslatedName,
+            markedReadAt = nextMarkedReadAt,
+            historyLastReadAt = nextHistoryLastReadAt,
+            bookmark = nextBookmark,
+        )
+        return decision.takeIf { it.hasChanges }
+    }
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val sb = StringBuilder(64)
+        for (b in digest) {
+            sb.append(String.format("%02x", b))
+        }
+        return sb.toString()
+    }
+
+    fun gzipCompress(plain: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { it.write(plain) }
+        return out.toByteArray()
+    }
+
+    fun gzipDecompress(raw: ByteArray): ByteArray {
+        return if (raw.size >= 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()) {
+            GZIPInputStream(ByteArrayInputStream(raw)).use { it.readBytes() }
+        } else {
+            raw
+        }
+    }
+
+    fun sanitizeFilename(raw: String): String {
+        return raw.map { ch ->
+            if (ch.isLetterOrDigit() || ch == '-' || ch == '_') ch else '_'
+        }.joinToString("")
+    }
+
+    fun extractWebdavJsonGzFilenames(xml: String): List<String> {
+        val result = LinkedHashSet<String>()
+        val lower = xml.lowercase()
+        var cursor = 0
+        while (true) {
+            val relStart = lower.indexOf("href>", cursor)
+            if (relStart < 0) break
+            val contentStart = relStart + 5
+            val contentEnd = lower.indexOf("</", contentStart)
+            if (contentEnd < 0) break
+            val href = xml.substring(contentStart, contentEnd).trim().trimEnd('/')
+            val fname = href.substringAfterLast('/')
+            if (fname.endsWith(".json.gz") && !fname.contains("..")) {
+                result.add(fname)
+            }
+            cursor = contentEnd + 2
+        }
+        return result.toList()
+    }
+
+    fun readMemoString(memo: JsonObject, key: String): String? {
+        return memo[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun withMiennaIdentity(memo: JsonObject, syncUid: String, relPath: String): JsonObject? {
+        val cleanUid = syncUid.trim()
+        val cleanRel = normalizeRelPath(relPath)
+        val existingUid = readMemoString(memo, MEMO_KEY_SYNC_UID)
+        val existingRel = readMemoString(memo, MEMO_KEY_REL_PATH)
+        if (existingUid == cleanUid && existingRel == cleanRel) return null
+
+        val updated = LinkedHashMap(memo)
+        if (cleanUid.isNotEmpty()) {
+            updated[MEMO_KEY_SYNC_UID] = JsonPrimitive(cleanUid)
+        }
+        if (cleanRel.isNotEmpty()) {
+            updated[MEMO_KEY_REL_PATH] = JsonPrimitive(cleanRel)
+        }
+        return JsonObject(updated)
+    }
+}
