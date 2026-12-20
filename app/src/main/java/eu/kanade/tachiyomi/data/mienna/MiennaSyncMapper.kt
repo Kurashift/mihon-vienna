@@ -486,7 +486,9 @@ object MiennaSyncMapper {
             Manga.CHAPTER_SORTING_UPLOAD_DATE -> "import_date"
             else -> "alphabet"
         }
-        val sortDir = if (sortMode == "custom" || (chapterFlags and Manga.CHAPTER_SORT_DIR_MASK) == Manga.CHAPTER_SORT_ASC) {
+        val sortDir = if (sortMode == "custom" ||
+            (chapterFlags and Manga.CHAPTER_SORT_DIR_MASK) == Manga.CHAPTER_SORT_ASC
+        ) {
             "asc"
         } else {
             "desc"

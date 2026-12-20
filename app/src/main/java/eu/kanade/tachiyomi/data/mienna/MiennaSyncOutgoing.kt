@@ -1,0 +1,585 @@
+package eu.kanade.tachiyomi.data.mienna
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import eu.kanade.domain.manga.model.toSManga
+import eu.kanade.tachiyomi.data.cache.CoverCache
+import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
+import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
+import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
+import eu.kanade.tachiyomi.data.manga.MangaMark
+import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
+import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
+import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import logcat.LogPriority
+import tachiyomi.core.common.util.system.logcat
+import tachiyomi.domain.category.model.Category
+import tachiyomi.domain.category.repository.CategoryRepository
+import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.model.ChapterUpdate
+import tachiyomi.domain.chapter.repository.ChapterRepository
+import tachiyomi.domain.history.model.HistoryUpdate
+import tachiyomi.domain.history.model.PermanentReadingRecord
+import tachiyomi.domain.history.repository.HistoryRepository
+import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaUpdate
+import tachiyomi.domain.manga.repository.MangaRepository
+import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.source.local.LocalSource
+import tachiyomi.source.local.image.LocalChapterCoverManager
+import tachiyomi.source.local.image.LocalCoverManager
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.Collections
+import java.util.Date
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+
+private const val SYNC_COVER_MAX_WIDTH = 420
+private const val SYNC_COVER_MAX_HEIGHT = 630
+private const val SYNC_COVER_WEBP_QUALITY = 78
+private const val MAX_SYNC_COVER_BYTES = 512 * 1024
+
+internal suspend fun MiennaSyncService.buildOutgoingBundle(
+    allMangas: List<Manga>,
+    mangaById: Map<Long, Manga>,
+    allChapters: List<Chapter>,
+    historyByChapterId: Map<Long, ChapterHistorySummary>,
+    permanentRecords: List<PermanentReadingRecord>,
+    since: Long,
+): OutgoingSyncBundle {
+    val now = System.currentTimeMillis()
+    val clientId = preferences.getOrCreateClientId()
+    val coverBytesByHash = HashMap<String, ByteArray>()
+
+    val works = allMangas.mapNotNull { manga ->
+        buildOutgoingWorkDelta(manga, since, coverBytesByHash)
+    }
+
+    val chapters = ArrayList<ChapterSyncDelta>()
+    val durations = ArrayList<DurationBucketSyncRecord>()
+    val chapterById = HashMap<Long, Chapter>(allChapters.size)
+
+    for (chapter in allChapters) {
+        chapterById[chapter.id] = chapter
+        val parentManga = mangaById[chapter.mangaId] ?: continue
+        val identity = resolveChapterIdentity(chapter, parentManga) ?: continue
+        val hist = historyByChapterId[chapter.id]
+        val lastReadAt = maxOf(hist?.lastReadAt ?: 0L, chapter.markedReadAt)
+
+        var customCoverHash: String? = null
+        if (parentManga.source == LocalSource.ID) {
+            val coverBytes = localChapterCoverManager.exportCustom(chapter.id)
+            if (coverBytes != null && coverBytes.isNotEmpty()) {
+                val h = MiennaSyncMapper.sha256Hex(coverBytes)
+                customCoverHash = h
+                coverBytesByHash.putIfAbsent(h, coverBytes)
+            }
+        }
+
+        buildOutgoingChapterDelta(
+            chapter = chapter,
+            identity = identity,
+            lastReadAt = lastReadAt,
+            historyHidden = hist?.hidden ?: false,
+            customCoverHash = customCoverHash,
+            since = since,
+        )?.let(chapters::add)
+
+        val durMs = hist?.readDuration ?: 0L
+        if (durMs > 0L) {
+            durations.add(
+                DurationBucketSyncRecord(
+                    chapterSyncUid = identity.syncUid.ifEmpty { null },
+                    relPath = identity.relPath.ifEmpty { null },
+                    clientId = clientId,
+                    durationMs = durMs,
+                    updatedAt = maxOf(lastReadAt, now),
+                ),
+            )
+        }
+    }
+
+    // 好本子 & 旧版兼容标记
+    val marks = ArrayList<MarkSyncRecord>()
+    for (mark in goodDoujinStore.marks.value) {
+        val ch = chapterById[mark.chapterId] ?: continue
+        val parent = mangaById[ch.mangaId] ?: continue
+        val identity = resolveChapterIdentity(ch, parent) ?: continue
+        marks.add(
+            MarkSyncRecord(
+                chapterSyncUid = identity.syncUid.ifEmpty { null },
+                relPath = identity.relPath.ifEmpty { null },
+                listType = "good_doujin",
+                markedAt = mark.markedAt.coerceAtLeast(1L),
+                deletedAt = null,
+                updatedAt = mark.markedAt.coerceAtLeast(1L),
+            ),
+        )
+    }
+
+    // 完整自定义个人清单（PersonalListStore）+ 作品级/篇目级条目 + 轻量删除墓碑
+    val personalSnapshot = personalListStore.snapshot()
+    val tombstones = personalListStore.exportTombstones()
+    val listById = personalSnapshot.lists.associateBy { it.id }
+    val activeListKeys = HashSet<String>()
+    val personalLists =
+        ArrayList<PersonalListSyncRecord>(personalSnapshot.lists.size + tombstones.deletedLists.size)
+    for (pl in personalSnapshot.lists) {
+        val key = PersonalListStore.tombstoneListKey(pl.slug, pl.name)
+        activeListKeys.add(key)
+        personalLists.add(
+            PersonalListSyncRecord(
+                syncUid = pl.slug?.let { "preset:$it" },
+                slug = pl.slug,
+                name = pl.name,
+                colorKey = pl.colorKey,
+                iconKey = pl.iconKey,
+                sortOrder = pl.sortOrder.toLong(),
+                createdAt = pl.createdAt.coerceAtLeast(1L),
+                updatedAt = pl.createdAt.coerceAtLeast(1L),
+                deletedAt = null,
+            ),
+        )
+    }
+    for ((listKey, deletedAt) in tombstones.deletedLists) {
+        if (listKey in activeListKeys || deletedAt <= 0L) continue
+        val (slug, name) = if (listKey.startsWith("slug:")) {
+            val s = listKey.removePrefix("slug:")
+            s to s
+        } else {
+            null to listKey.removePrefix("name:")
+        }
+        if (name.isBlank()) continue
+        personalLists.add(
+            PersonalListSyncRecord(
+                syncUid = slug?.let { "preset:$it" },
+                slug = slug,
+                name = name,
+                createdAt = deletedAt,
+                updatedAt = deletedAt,
+                deletedAt = deletedAt,
+            ),
+        )
+    }
+
+    val personalListItems = ArrayList<PersonalListItemSyncRecord>()
+    val activeItemKeys = HashSet<String>()
+    val defaultMarksListId = personalSnapshot.lists
+        .firstOrNull { it.slug == PersonalListStore.DEFAULT_MARKS_LIST_SLUG }
+        ?.id
+
+    for (item in personalSnapshot.items) {
+        val list = listById[item.listId] ?: continue
+        val parent = mangaById[item.mangaId] ?: continue
+        val workIdentity = resolveMangaIdentity(parent) ?: continue
+        val listKey = PersonalListStore.tombstoneListKey(list.slug, list.name)
+        val chapterId = item.chapterId
+        if (chapterId != null) {
+            val ch = chapterById[chapterId] ?: continue
+            val chIdentity = resolveChapterIdentity(ch, parent) ?: continue
+            PersonalListStore.tombstoneItemKeyFromRel(listKey, workIdentity.relPath, chIdentity.relPath)
+                ?.let(activeItemKeys::add)
+            personalListItems.add(
+                PersonalListItemSyncRecord(
+                    listSyncUid = list.slug?.let { "preset:$it" },
+                    listSlug = list.slug,
+                    listName = list.name,
+                    workSyncUid = workIdentity.syncUid.ifEmpty { null },
+                    workRelPath = workIdentity.relPath.ifEmpty { null },
+                    chapterSyncUid = chIdentity.syncUid.ifEmpty { null },
+                    chapterRelPath = chIdentity.relPath.ifEmpty { null },
+                    note = item.note,
+                    addedAt = item.addedAt.coerceAtLeast(1L),
+                    updatedAt = item.addedAt.coerceAtLeast(1L),
+                    deletedAt = null,
+                ),
+            )
+            if (item.listId == defaultMarksListId) {
+                marks.add(
+                    MarkSyncRecord(
+                        chapterSyncUid = chIdentity.syncUid.ifEmpty { null },
+                        relPath = chIdentity.relPath.ifEmpty { null },
+                        listType = "flag",
+                        markedAt = item.addedAt.coerceAtLeast(1L),
+                        deletedAt = null,
+                        updatedAt = item.addedAt.coerceAtLeast(1L),
+                    ),
+                )
+            }
+        } else {
+            PersonalListStore.tombstoneItemKeyFromRel(listKey, workIdentity.relPath, null)
+                ?.let(activeItemKeys::add)
+            personalListItems.add(
+                PersonalListItemSyncRecord(
+                    listSyncUid = list.slug?.let { "preset:$it" },
+                    listSlug = list.slug,
+                    listName = list.name,
+                    workSyncUid = workIdentity.syncUid.ifEmpty { null },
+                    workRelPath = workIdentity.relPath.ifEmpty { null },
+                    chapterSyncUid = null,
+                    chapterRelPath = null,
+                    note = item.note,
+                    addedAt = item.addedAt.coerceAtLeast(1L),
+                    updatedAt = item.addedAt.coerceAtLeast(1L),
+                    deletedAt = null,
+                ),
+            )
+        }
+    }
+    for ((itemKey, deletedAt) in tombstones.deletedItems) {
+        if (itemKey in activeItemKeys || deletedAt <= 0L) continue
+        val sepIdx = itemKey.indexOf('|')
+        if (sepIdx <= 0) continue
+        val listKey = itemKey.substring(0, sepIdx)
+        val targetPart = itemKey.substring(sepIdx + 1)
+        val (listSlug, listName) = if (listKey.startsWith("slug:")) {
+            val s = listKey.removePrefix("slug:")
+            s to (personalSnapshot.lists.firstOrNull { it.slug == s }?.name ?: s)
+        } else {
+            null to listKey.removePrefix("name:")
+        }
+        val (workRel, chapterRel) = when {
+            targetPart.startsWith("c:") -> null to targetPart.removePrefix("c:")
+            targetPart.startsWith("w:") -> targetPart.removePrefix("w:") to null
+            else -> continue
+        }
+        personalListItems.add(
+            PersonalListItemSyncRecord(
+                listSyncUid = listSlug?.let { "preset:$it" },
+                listSlug = listSlug,
+                listName = listName,
+                workRelPath = workRel,
+                chapterRelPath = chapterRel,
+                note = "",
+                addedAt = deletedAt,
+                updatedAt = deletedAt,
+                deletedAt = deletedAt,
+            ),
+        )
+    }
+
+    // 永久阅读账本（含本地源与线上源历史记录与隐藏态）
+    val ledgerRecords = permanentRecords.mapNotNull { rec ->
+        if (rec.recordKey.isBlank() || rec.workKey.isBlank()) return@mapNotNull null
+        val normMangaUrl = if (rec.sourceId == LocalSource.ID) {
+            MiennaSyncMapper.normalizeRelPath(rec.mangaUrl)
+        } else {
+            rec.mangaUrl
+        }
+        val normChapterUrl = if (rec.sourceId == LocalSource.ID) {
+            MiennaSyncMapper.normalizeRelPath(rec.chapterUrl)
+        } else {
+            rec.chapterUrl
+        }
+        // 若在手机端被隐藏，将 visibilityUpdatedAt 置为 readAt + 1 以覆盖尚未隐藏时的旧 readAt，
+        // 同时不阻挡未来更新的阅读活动（T_new > readAt + 1）自动重新显示。
+        val visTs = if (rec.hidden) maxOf(rec.readAt + 1L, 1L) else rec.readAt
+        ReadingLedgerSyncRecord(
+            recordKey = rec.recordKey,
+            workKey = rec.workKey,
+            sourceId = rec.sourceId,
+            mangaUrl = normMangaUrl,
+            mangaTitle = rec.mangaTitle,
+            chapterUrl = normChapterUrl,
+            chapterName = rec.chapterName,
+            readAt = rec.readAt.coerceAtLeast(0L),
+            readDuration = rec.readDuration.coerceAtLeast(0L),
+            hasReadActivity = rec.hasReadActivity,
+            completed = rec.completed,
+            stateVersion = rec.stateVersion.coerceAtLeast(0L),
+            stateActor = rec.stateActor,
+            hidden = rec.hidden,
+            visibilityUpdatedAt = visTs,
+            updatedAt = maxOf(rec.readAt, visTs, 1L),
+        )
+    }
+
+    // 50 部 / 1 小时随机冷却池
+    val randomCooldowns = randomSelectionCooldown
+        ?.exportActiveEntries()
+        .orEmpty()
+        .mapNotNull { (mangaId, pickedAt) ->
+            val manga = mangaById[mangaId] ?: return@mapNotNull null
+            val identity = resolveMangaIdentity(manga) ?: return@mapNotNull null
+            RandomCooldownSyncRecord(
+                workSyncUid = identity.syncUid.ifEmpty { null },
+                workRelPath = identity.relPath.ifEmpty { null },
+                pickedAt = pickedAt,
+            )
+        }
+
+    // 书架分类与归属
+    val allCategories = categoryRepository.getAll().filterNot { it.isSystemCategory }
+    val collections = allCategories.map { cat ->
+        CollectionSyncRecord(
+            syncUid = null,
+            name = cat.name,
+            sortOrder = cat.order,
+            deletedAt = null,
+            updatedAt = now,
+        )
+    }
+    val collectionItems = ArrayList<CollectionItemSyncRecord>()
+    for (manga in allMangas) {
+        val identity = resolveMangaIdentity(manga) ?: continue
+        val cats = categoryRepository.getCategoriesByMangaId(manga.id).filterNot { it.isSystemCategory }
+        for (cat in cats) {
+            collectionItems.add(
+                CollectionItemSyncRecord(
+                    collectionSyncUid = null,
+                    collectionName = cat.name,
+                    workSyncUid = identity.syncUid.ifEmpty { null },
+                    workRelPath = identity.relPath.ifEmpty { null },
+                    deletedAt = null,
+                    updatedAt = now,
+                ),
+            )
+        }
+    }
+
+    return OutgoingSyncBundle(
+        works = works,
+        chapters = chapters,
+        marks = marks,
+        collections = collections,
+        collectionItems = collectionItems,
+        durations = durations,
+        personalLists = personalLists,
+        personalListItems = personalListItems,
+        ledgerRecords = ledgerRecords,
+        randomCooldowns = randomCooldowns,
+        coverBytesByHash = coverBytesByHash,
+    )
+}
+
+internal fun MiennaSyncService.encodeLightweightCoverWebp(rawBytes: ByteArray): ByteArray? {
+    if (rawBytes.isEmpty()) return null
+    val isWebp = rawBytes.size >= 12 &&
+        rawBytes[0] == 'R'.code.toByte() &&
+        rawBytes[1] == 'I'.code.toByte() &&
+        rawBytes[2] == 'F'.code.toByte() &&
+        rawBytes[3] == 'F'.code.toByte() &&
+        rawBytes[8] == 'W'.code.toByte() &&
+        rawBytes[9] == 'E'.code.toByte() &&
+        rawBytes[10] == 'B'.code.toByte() &&
+        rawBytes[11] == 'P'.code.toByte()
+    if (isWebp && rawBytes.size <= MAX_SYNC_COVER_BYTES) {
+        return rawBytes
+    }
+    val transcoded = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        if (srcW <= 0 || srcH <= 0) return@runCatching null
+        var sample = 1
+        while (srcW / (sample * 2) >= SYNC_COVER_MAX_WIDTH && srcH / (sample * 2) >= SYNC_COVER_MAX_HEIGHT) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+            ?: return@runCatching null
+        val scaled = if (decoded.width > SYNC_COVER_MAX_WIDTH || decoded.height > SYNC_COVER_MAX_HEIGHT) {
+            val scale = minOf(
+                SYNC_COVER_MAX_WIDTH.toFloat() / decoded.width.toFloat(),
+                SYNC_COVER_MAX_HEIGHT.toFloat() / decoded.height.toFloat(),
+            )
+            val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        val out = ByteArrayOutputStream()
+
+        @Suppress("DEPRECATION")
+        val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            Bitmap.CompressFormat.WEBP
+        }
+        val ok = scaled.compress(fmt, SYNC_COVER_WEBP_QUALITY, out)
+        scaled.recycle()
+        if (ok && out.size() in 1..MAX_SYNC_COVER_BYTES) out.toByteArray() else null
+    }.getOrNull()
+    if (transcoded != null) return transcoded
+    return rawBytes.takeIf { it.size <= MAX_SYNC_COVER_BYTES }
+}
+
+internal fun MiennaSyncService.buildOutgoingWorkDelta(
+    manga: Manga,
+    since: Long,
+    coverBytesByHash: MutableMap<String, ByteArray>,
+): WorkSyncDelta? {
+    val identity = resolveMangaIdentity(manga) ?: return null
+    val favModifiedMs = MiennaSyncMapper.normalizeToMillis(manga.favoriteModifiedAt ?: 0L)
+    val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(manga.lastModifiedAt)
+    val memoCoverAt = MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+    val customCacheFile = coverCache?.getCustomCoverFile(manga.id)?.takeIf { it.isFile && it.length() > 0L }
+    val isCustomCover = MiennaSyncMapper.isExplicitCustomCover(manga.memo, customCacheFile != null)
+
+    var customCoverHash: String? = null
+    var coverSourceChapterRel: String? = null
+    var coverSourcePageIndex: Long? = null
+    var customCoverUpdatedAt: Long? = null
+
+    if (isCustomCover) {
+        coverSourceChapterRel =
+            MiennaSyncMapper.readMemoString(manga.memo, MiennaSyncMapper.MEMO_KEY_COVER_CHAPTER_REL)
+        coverSourcePageIndex =
+            MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX)
+        val coverTs = maxOf(
+            memoCoverAt,
+            if (customCacheFile != null) manga.coverLastModified else 0L,
+        ).coerceAtLeast(1L)
+        customCoverUpdatedAt = coverTs
+
+        val rawCoverBytes = runCatching {
+            when {
+                customCacheFile != null -> customCacheFile.readBytes()
+                manga.source == LocalSource.ID -> localCoverManager?.find(manga.url)
+                    ?.openInputStream()
+                    ?.use { it.readBytes() }
+                else -> null
+            }
+        }.getOrNull()
+        val webpBytes = rawCoverBytes?.let(::encodeLightweightCoverWebp)
+        if (webpBytes != null && webpBytes.isNotEmpty()) {
+            val hash = MiennaSyncMapper.sha256Hex(webpBytes)
+            customCoverHash = hash
+            coverBytesByHash.putIfAbsent(hash, webpBytes)
+        } else {
+            customCoverHash =
+                MiennaSyncMapper.readMemoString(manga.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_HASH)
+        }
+    }
+
+    val memoChapterPrefsAt = MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_CHAPTER_PREFS_AT) ?: 0L
+    val hasExplicitChapterPrefs = manga.chapterFlags != 0L || memoChapterPrefsAt > 0L
+    val (chapterSortMode, chapterSortDir, chapterDisplayMode) = if (hasExplicitChapterPrefs) {
+        MiennaSyncMapper.chapterFlagsToMiennaPrefs(manga.chapterFlags)
+    } else {
+        Triple(null, null, null)
+    }
+    val chapterPrefsUpdatedAt = if (hasExplicitChapterPrefs) {
+        maxOf(memoChapterPrefsAt, lastModifiedMs).coerceAtLeast(1L)
+    } else {
+        null
+    }
+
+    val updatedAt = maxOf(
+        favModifiedMs,
+        lastModifiedMs,
+        manga.dateAdded,
+        customCoverUpdatedAt ?: 0L,
+        chapterPrefsUpdatedAt ?: 0L,
+    )
+    if (since > 0L && updatedAt <= since) return null
+
+    return WorkSyncDelta(
+        syncUid = identity.syncUid.ifEmpty { null },
+        relPath = identity.relPath.ifEmpty { null },
+        translatedTitle = null,
+        favorite = manga.favorite,
+        notes = manga.notes.takeIf { it.isNotBlank() },
+        customCoverHash = customCoverHash,
+        coverSourceChapterRel = coverSourceChapterRel,
+        coverSourcePageIndex = coverSourcePageIndex,
+        customCoverUpdatedAt = customCoverUpdatedAt,
+        dateAdded = manga.dateAdded.takeIf { it > 0L },
+        chapterSortMode = chapterSortMode,
+        chapterSortDir = chapterSortDir,
+        chapterDisplayMode = chapterDisplayMode,
+        chapterPrefsUpdatedAt = chapterPrefsUpdatedAt,
+        updatedAt = updatedAt.coerceAtLeast(1L),
+    )
+}
+
+internal fun MiennaSyncService.buildOutgoingChapterDelta(
+    chapter: Chapter,
+    identity: MiennaIdentity,
+    lastReadAt: Long,
+    historyHidden: Boolean,
+    customCoverHash: String?,
+    since: Long,
+): ChapterSyncDelta? {
+    val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(chapter.lastModifiedAt)
+    val memoCoverAt = MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+    val memoCustomOrderAt =
+        MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_ORDER_AT) ?: 0L
+    val coverSourcePageIndex =
+        MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX)
+    val visibilityTs = if (historyHidden) maxOf(lastReadAt + 1L, 1L) else lastReadAt
+    val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs, memoCoverAt, memoCustomOrderAt)
+    val hasCustomCover = customCoverHash != null || coverSourcePageIndex != null
+    val hasCustomOrder = chapter.customOrder > 0L || memoCustomOrderAt > 0L
+    val hasLocalState = chapter.read ||
+        chapter.lastPageRead > 0L ||
+        lastReadAt > 0L ||
+        historyHidden ||
+        chapter.bookmark ||
+        !chapter.translatedNameOrNull.isNullOrEmpty() ||
+        hasCustomCover ||
+        hasCustomOrder
+    if (!hasLocalState) return null
+    if (since > 0L && updatedAt <= since) return null
+
+    val readPageZeroBased = MiennaSyncMapper.mihonToMiennaReadPage(
+        read = chapter.read,
+        lastPageRead = chapter.lastPageRead,
+        totalPages = chapter.totalPages,
+    )
+    val effectiveCoverTs = if (hasCustomCover) {
+        maxOf(memoCoverAt, updatedAt).coerceAtLeast(1L)
+    } else {
+        null
+    }
+    val effectiveCustomOrderTs = if (hasCustomOrder) {
+        maxOf(memoCustomOrderAt, lastModifiedMs).coerceAtLeast(1L)
+    } else {
+        null
+    }
+
+    return ChapterSyncDelta(
+        syncUid = identity.syncUid.ifEmpty { null },
+        relPath = identity.relPath.ifEmpty { null },
+        translatedTitle = chapter.translatedNameOrNull,
+        readPage = readPageZeroBased,
+        isRead = chapter.read,
+        bookmark = chapter.bookmark,
+        bookmarkUpdatedAt = updatedAt.coerceAtLeast(1L),
+        lastReadAt = lastReadAt.takeIf { it > 0L },
+        markedReadAt = chapter.markedReadAt.takeIf { it > 0L },
+        lastOpenedAt = lastReadAt.takeIf { it > 0L },
+        historyHiddenAt = if (historyHidden) visibilityTs else null,
+        historyVisibilityUpdatedAt = visibilityTs.takeIf { it > 0L },
+        customCoverHash = customCoverHash,
+        coverSourcePageIndex = coverSourcePageIndex,
+        customCoverUpdatedAt = effectiveCoverTs,
+        customOrder = if (hasCustomOrder) chapter.customOrder else null,
+        customOrderUpdatedAt = effectiveCustomOrderTs,
+        updatedAt = updatedAt.coerceAtLeast(1L),
+    )
+}

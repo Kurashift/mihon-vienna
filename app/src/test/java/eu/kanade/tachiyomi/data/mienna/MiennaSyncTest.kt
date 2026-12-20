@@ -509,7 +509,14 @@ class MiennaSyncTest {
             sortDir = "desc",
             displayMode = "translated_only",
         )
-        assertEquals(filterBits, updated and (tachiyomi.domain.manga.model.Manga.CHAPTER_UNREAD_MASK or tachiyomi.domain.manga.model.Manga.CHAPTER_BOOKMARKED_MASK))
+        assertEquals(
+            filterBits,
+            updated and
+                (
+                    tachiyomi.domain.manga.model.Manga.CHAPTER_UNREAD_MASK or
+                        tachiyomi.domain.manga.model.Manga.CHAPTER_BOOKMARKED_MASK
+                    ),
+        )
         val (m2, d2, dm2) = MiennaSyncMapper.chapterFlagsToMiennaPrefs(updated)
         assertEquals("import_date", m2)
         assertEquals("desc", d2)
