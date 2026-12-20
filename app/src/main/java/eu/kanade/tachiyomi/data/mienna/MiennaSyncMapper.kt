@@ -81,6 +81,10 @@ object MiennaSyncMapper {
 
     const val MEMO_KEY_SYNC_UID = "mienna_sync_uid"
     const val MEMO_KEY_REL_PATH = "mienna_rel_path"
+    const val MEMO_KEY_CUSTOM_COVER_AT = "mienna_custom_cover_at"
+    const val MEMO_KEY_CUSTOM_COVER_HASH = "mienna_custom_cover_hash"
+    const val MEMO_KEY_COVER_CHAPTER_REL = "mienna_cover_chapter_rel"
+    const val MEMO_KEY_COVER_PAGE_INDEX = "mienna_cover_page_index"
 
     private val WORK_URL_REGEX = Regex("""^/api/v1/works/(\d+)$""")
     private val CHAPTER_URL_REGEX = Regex("""^/api/v1/chapters/(\d+)$""")
@@ -379,6 +383,77 @@ object MiennaSyncMapper {
 
     fun readMemoString(memo: JsonObject, key: String): String? {
         return memo[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun readMemoLong(memo: JsonObject, key: String): Long? {
+        return readMemoString(memo, key)?.toLongOrNull()
+    }
+
+    /**
+     * 严格判定作品是否拥有「用户显式设定的自定义主封面」：
+     * 仅在 `memo` 中带 `mienna_custom_cover_at > 0`（由 `editCover` 或同步写入）或
+     * `CoverCache` 中存在独立自定义封面文件时返回 `true`，
+     * 彻底屏蔽 `LocalSource.kt` 扫描全库自动生成的 `cover.jpg`，杜绝全库传图膨胀。
+     */
+    fun isExplicitCustomCover(memo: JsonObject, hasCoverCacheCustomFile: Boolean): Boolean {
+        val customAt = readMemoLong(memo, MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+        return customAt > 0L || hasCoverCacheCustomFile
+    }
+
+    /**
+     * 判定是否应将远端自定义封面回写到本机（使用钳位后的 LWW 时间戳 + 哈希去重）。
+     */
+    fun shouldApplyRemoteCover(
+        localCoverAtMs: Long,
+        localCoverHash: String?,
+        remoteCoverAtMs: Long,
+        remoteCoverHash: String?,
+        remoteHasPagePointer: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val cleanRemoteHash = remoteCoverHash?.trim().orEmpty()
+        val hasRemote = cleanRemoteHash.length >= 16 || remoteHasPagePointer
+        if (!hasRemote) return false
+        val clampedRemoteTs = clampRemoteTs(remoteCoverAtMs, nowMs)
+        if (clampedRemoteTs <= 0L) return false
+        if (cleanRemoteHash.length >= 16 && cleanRemoteHash == localCoverHash?.trim()) {
+            return false
+        }
+        return localCoverAtMs <= 0L || clampedRemoteTs > localCoverAtMs
+    }
+
+    /**
+     * 写入自定义封面元数据（更新时间戳、内容哈希与可选的零字节页指针）到 `memo`。
+     */
+    fun withCustomCoverMeta(
+        memo: JsonObject,
+        updatedAtMs: Long,
+        coverHash: String? = null,
+        sourceChapterRel: String? = null,
+        sourcePageIndex: Long? = null,
+    ): JsonObject {
+        val updated = LinkedHashMap(memo)
+        if (updatedAtMs > 0L) {
+            updated[MEMO_KEY_CUSTOM_COVER_AT] = JsonPrimitive(updatedAtMs)
+        }
+        val cleanHash = coverHash?.trim().orEmpty()
+        if (cleanHash.length >= 16) {
+            updated[MEMO_KEY_CUSTOM_COVER_HASH] = JsonPrimitive(cleanHash)
+        } else {
+            updated.remove(MEMO_KEY_CUSTOM_COVER_HASH)
+        }
+        val cleanRel = sourceChapterRel?.let(::normalizeRelPath)?.takeIf { it.isNotEmpty() }
+        if (cleanRel != null && sourcePageIndex != null && sourcePageIndex >= 0L) {
+            updated[MEMO_KEY_COVER_CHAPTER_REL] = JsonPrimitive(cleanRel)
+            updated[MEMO_KEY_COVER_PAGE_INDEX] = JsonPrimitive(sourcePageIndex)
+        } else if (sourceChapterRel == null && sourcePageIndex != null && sourcePageIndex >= 0L) {
+            updated.remove(MEMO_KEY_COVER_CHAPTER_REL)
+            updated[MEMO_KEY_COVER_PAGE_INDEX] = JsonPrimitive(sourcePageIndex)
+        } else {
+            updated.remove(MEMO_KEY_COVER_CHAPTER_REL)
+            updated.remove(MEMO_KEY_COVER_PAGE_INDEX)
+        }
+        return JsonObject(updated)
     }
 
     fun withMiennaIdentity(memo: JsonObject, syncUid: String, relPath: String): JsonObject? {

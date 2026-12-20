@@ -308,6 +308,10 @@ class AppModule(
                 categoryRepository = get(),
                 localChapterCoverManager = get(),
                 randomSelectionCooldown = get(),
+                localCoverManager = get(),
+                coverCache = get(),
+                coverUpdateStore = get(),
+                sourceManager = get(),
             )
         }
         addSingletonFactory {

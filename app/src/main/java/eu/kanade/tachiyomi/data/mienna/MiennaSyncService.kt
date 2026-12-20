@@ -1,7 +1,13 @@
 package eu.kanade.tachiyomi.data.mienna
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
+import eu.kanade.domain.manga.model.toSManga
+import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
+import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
+import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
@@ -35,9 +41,14 @@ import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.repository.MangaRepository
+import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.image.LocalChapterCoverManager
+import tachiyomi.source.local.image.LocalCoverManager
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.Collections
 import java.util.Date
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -109,6 +120,10 @@ class MiennaSyncService(
     private val categoryRepository: CategoryRepository,
     private val localChapterCoverManager: LocalChapterCoverManager,
     private val randomSelectionCooldown: RandomSelectionCooldown? = null,
+    private val localCoverManager: LocalCoverManager? = null,
+    private val coverCache: CoverCache? = null,
+    private val coverUpdateStore: MangaCoverUpdateStore? = null,
+    private val sourceManager: SourceManager? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
@@ -117,6 +132,7 @@ class MiennaSyncService(
     private val isApplyingRemote = AtomicBoolean(false)
     private val dirtyLock = Any()
     private var debounceSyncJob: Job? = null
+    private val uploadedCoverHashes: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val _activeSyncChannel = MutableStateFlow<MiennaSyncChannel?>(null)
     val activeSyncChannel: StateFlow<MiennaSyncChannel?> = _activeSyncChannel.asStateFlow()
 
@@ -295,9 +311,11 @@ class MiennaSyncService(
                         since = since,
                     )
 
-                    // 先上传手机新增的自定义封面（内容寻址去重）
+                    // 先上传手机新增的自定义封面（内容寻址去重 + 进程内跳过已传哈希）
                     for ((hash, bytes) in outgoing.coverBytesByHash) {
-                        runCatching { client.uploadSyncCover(baseUrl, token, hash, bytes) }
+                        if (hash in uploadedCoverHashes) continue
+                        val ok = runCatching { client.uploadSyncCover(baseUrl, token, hash, bytes) }.getOrDefault(false)
+                        if (ok) uploadedCoverHashes.add(hash)
                     }
 
                     val mergeResult = client.mergeBidirectional(
@@ -527,7 +545,10 @@ class MiennaSyncService(
                                 hiddenAt = w.hiddenAt,
                                 hiddenUpdatedAt = w.hiddenUpdatedAt ?: 0L,
                                 customCoverHash = w.customCoverHash,
+                                coverSourceChapterRel = w.coverSourceChapterRel,
+                                coverSourcePageIndex = w.coverSourcePageIndex,
                                 customCoverUpdatedAt = w.customCoverUpdatedAt ?: 0L,
+                                dateAdded = w.dateAdded ?: 0L,
                                 updatedAt = w.updatedAt,
                             )
                         }
@@ -551,6 +572,7 @@ class MiennaSyncService(
                                 historyHiddenAt = c.historyHiddenAt,
                                 historyVisibilityUpdatedAt = c.historyVisibilityUpdatedAt ?: 0L,
                                 customCoverHash = c.customCoverHash,
+                                coverSourcePageIndex = c.coverSourcePageIndex,
                                 customCoverUpdatedAt = c.customCoverUpdatedAt ?: 0L,
                                 updatedAt = c.updatedAt,
                             )
@@ -634,23 +656,32 @@ class MiennaSyncService(
                             permanentRecords = refreshedPermanent,
                             since = 0L,
                         )
+                        // 若服务器槽位已被重建，清空本进程封面已上传缓存以便补传
+                        if (!selfSlotMatches) {
+                            uploadedCoverHashes.clear()
+                        }
                         for ((hash, bytes) in outgoing.coverBytesByHash) {
-                            if (!client.cloudCoverExists(
+                            if (hash in uploadedCoverHashes) continue
+                            val exists = client.cloudCoverExists(
+                                "$base/v1/rooms/$roomId/covers/$hash.webp",
+                                authToken,
+                                certPin,
+                            )
+                            if (exists) {
+                                uploadedCoverHashes.add(hash)
+                                continue
+                            }
+                            val ok = runCatching {
+                                client.uploadCloudBytes(
                                     "$base/v1/rooms/$roomId/covers/$hash.webp",
                                     authToken,
-                                    certPin,
+                                    bytes,
+                                    isWebp = true,
+                                    certPinSha256 = certPin,
                                 )
-                            ) {
-                                runCatching {
-                                    client.uploadCloudBytes(
-                                        "$base/v1/rooms/$roomId/covers/$hash.webp",
-                                        authToken,
-                                        bytes,
-                                        isWebp = true,
-                                        certPinSha256 = certPin,
-                                    )
-                                }
-                            }
+                                true
+                            }.getOrDefault(false)
+                            if (ok) uploadedCoverHashes.add(hash)
                         }
                         val envelope = SyncRelayEnvelope(
                             schemaVersion = 2,
@@ -825,7 +856,10 @@ class MiennaSyncService(
                     hiddenAt = w.hiddenAt,
                     hiddenUpdatedAt = w.hiddenUpdatedAt ?: 0L,
                     customCoverHash = w.customCoverHash,
+                    coverSourceChapterRel = w.coverSourceChapterRel,
+                    coverSourcePageIndex = w.coverSourcePageIndex,
                     customCoverUpdatedAt = w.customCoverUpdatedAt ?: 0L,
+                    dateAdded = w.dateAdded ?: 0L,
                     updatedAt = w.updatedAt,
                 )
             }
@@ -849,6 +883,7 @@ class MiennaSyncService(
                     historyHiddenAt = c.historyHiddenAt,
                     historyVisibilityUpdatedAt = c.historyVisibilityUpdatedAt ?: 0L,
                     customCoverHash = c.customCoverHash,
+                    coverSourcePageIndex = c.coverSourcePageIndex,
                     customCoverUpdatedAt = c.customCoverUpdatedAt ?: 0L,
                     updatedAt = c.updatedAt,
                 )
@@ -965,7 +1000,7 @@ class MiennaSyncService(
         val coverBytesByHash = HashMap<String, ByteArray>()
 
         val works = allMangas.mapNotNull { manga ->
-            buildOutgoingWorkDelta(manga, since)
+            buildOutgoingWorkDelta(manga, since, coverBytesByHash)
         }
 
         val chapters = ArrayList<ChapterSyncDelta>()
@@ -1308,12 +1343,13 @@ class MiennaSyncService(
             freshPermanentRecords,
         )
 
-        val (worksUpdated, workIdentityIndex, matchedMangaByKey) = applyServerWorks(
+        val (worksUpdated, workCoversUpdated, workIdentityIndex, matchedMangaByKey) = applyServerWorks(
             localMangas = allMangas,
             serverWorks = serverWorks,
+            coverDownloader = coverDownloader,
             unmatched = unmatched,
         )
-        val (chaptersUpdated, translationsUpdated, coversUpdated, matchedChapterByKey) = applyServerChapters(
+        val (chaptersUpdated, translationsUpdated, chapterCoversUpdated, matchedChapterByKey) = applyServerChapters(
             localChapters = freshChapters,
             mangaById = mangaById,
             workIdentityIndex = workIdentityIndex,
@@ -1323,6 +1359,7 @@ class MiennaSyncService(
             coverDownloader = coverDownloader,
             unmatched = unmatched,
         )
+        val coversUpdated = workCoversUpdated + chapterCoversUpdated
         val marksUpdated = applyServerMarks(
             serverMarks = serverMarks,
             mangaById = mangaById,
@@ -1469,11 +1506,110 @@ class MiennaSyncService(
         return null
     }
 
-    private fun buildOutgoingWorkDelta(manga: Manga, since: Long): WorkSyncDelta? {
+    private fun encodeLightweightCoverWebp(rawBytes: ByteArray): ByteArray? {
+        if (rawBytes.isEmpty()) return null
+        val isWebp = rawBytes.size >= 12 &&
+            rawBytes[0] == 'R'.code.toByte() &&
+            rawBytes[1] == 'I'.code.toByte() &&
+            rawBytes[2] == 'F'.code.toByte() &&
+            rawBytes[3] == 'F'.code.toByte() &&
+            rawBytes[8] == 'W'.code.toByte() &&
+            rawBytes[9] == 'E'.code.toByte() &&
+            rawBytes[10] == 'B'.code.toByte() &&
+            rawBytes[11] == 'P'.code.toByte()
+        if (isWebp && rawBytes.size <= MAX_SYNC_COVER_BYTES) {
+            return rawBytes
+        }
+        val transcoded = runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return@runCatching null
+            var sample = 1
+            while (srcW / (sample * 2) >= SYNC_COVER_MAX_WIDTH && srcH / (sample * 2) >= SYNC_COVER_MAX_HEIGHT) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                ?: return@runCatching null
+            val scaled = if (decoded.width > SYNC_COVER_MAX_WIDTH || decoded.height > SYNC_COVER_MAX_HEIGHT) {
+                val scale = minOf(
+                    SYNC_COVER_MAX_WIDTH.toFloat() / decoded.width.toFloat(),
+                    SYNC_COVER_MAX_HEIGHT.toFloat() / decoded.height.toFloat(),
+                )
+                val dstW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val dstH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+            val out = ByteArrayOutputStream()
+            @Suppress("DEPRECATION")
+            val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                Bitmap.CompressFormat.WEBP
+            }
+            val ok = scaled.compress(fmt, SYNC_COVER_WEBP_QUALITY, out)
+            scaled.recycle()
+            if (ok && out.size() in 1..MAX_SYNC_COVER_BYTES) out.toByteArray() else null
+        }.getOrNull()
+        if (transcoded != null) return transcoded
+        return rawBytes.takeIf { it.size <= MAX_SYNC_COVER_BYTES }
+    }
+
+    private fun buildOutgoingWorkDelta(
+        manga: Manga,
+        since: Long,
+        coverBytesByHash: MutableMap<String, ByteArray>,
+    ): WorkSyncDelta? {
         val identity = resolveMangaIdentity(manga) ?: return null
         val favModifiedMs = MiennaSyncMapper.normalizeToMillis(manga.favoriteModifiedAt ?: 0L)
         val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(manga.lastModifiedAt)
-        val updatedAt = maxOf(favModifiedMs, lastModifiedMs, manga.dateAdded)
+        val memoCoverAt = MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+        val customCacheFile = coverCache?.getCustomCoverFile(manga.id)?.takeIf { it.isFile && it.length() > 0L }
+        val isCustomCover = MiennaSyncMapper.isExplicitCustomCover(manga.memo, customCacheFile != null)
+
+        var customCoverHash: String? = null
+        var coverSourceChapterRel: String? = null
+        var coverSourcePageIndex: Long? = null
+        var customCoverUpdatedAt: Long? = null
+
+        if (isCustomCover) {
+            coverSourceChapterRel =
+                MiennaSyncMapper.readMemoString(manga.memo, MiennaSyncMapper.MEMO_KEY_COVER_CHAPTER_REL)
+            coverSourcePageIndex =
+                MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX)
+            val coverTs = maxOf(
+                memoCoverAt,
+                if (customCacheFile != null) manga.coverLastModified else 0L,
+            ).coerceAtLeast(1L)
+            customCoverUpdatedAt = coverTs
+
+            val rawCoverBytes = runCatching {
+                when {
+                    customCacheFile != null -> customCacheFile.readBytes()
+                    manga.source == LocalSource.ID -> localCoverManager?.find(manga.url)
+                        ?.openInputStream()
+                        ?.use { it.readBytes() }
+                    else -> null
+                }
+            }.getOrNull()
+            val webpBytes = rawCoverBytes?.let(::encodeLightweightCoverWebp)
+            if (webpBytes != null && webpBytes.isNotEmpty()) {
+                val hash = MiennaSyncMapper.sha256Hex(webpBytes)
+                customCoverHash = hash
+                coverBytesByHash.putIfAbsent(hash, webpBytes)
+            } else {
+                customCoverHash =
+                    MiennaSyncMapper.readMemoString(manga.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_HASH)
+            }
+        }
+
+        val updatedAt = maxOf(favModifiedMs, lastModifiedMs, manga.dateAdded, customCoverUpdatedAt ?: 0L)
         if (since > 0L && updatedAt <= since) return null
 
         return WorkSyncDelta(
@@ -1482,6 +1618,11 @@ class MiennaSyncService(
             translatedTitle = null,
             favorite = manga.favorite,
             notes = manga.notes.takeIf { it.isNotBlank() },
+            customCoverHash = customCoverHash,
+            coverSourceChapterRel = coverSourceChapterRel,
+            coverSourcePageIndex = coverSourcePageIndex,
+            customCoverUpdatedAt = customCoverUpdatedAt,
+            dateAdded = manga.dateAdded.takeIf { it > 0L },
             updatedAt = updatedAt.coerceAtLeast(1L),
         )
     }
@@ -1495,15 +1636,19 @@ class MiennaSyncService(
         since: Long,
     ): ChapterSyncDelta? {
         val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(chapter.lastModifiedAt)
+        val memoCoverAt = MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+        val coverSourcePageIndex =
+            MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX)
         val visibilityTs = if (historyHidden) maxOf(lastReadAt + 1L, 1L) else lastReadAt
-        val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs)
+        val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs, memoCoverAt)
+        val hasCustomCover = customCoverHash != null || coverSourcePageIndex != null
         val hasLocalState = chapter.read ||
             chapter.lastPageRead > 0L ||
             lastReadAt > 0L ||
             historyHidden ||
             chapter.bookmark ||
             !chapter.translatedNameOrNull.isNullOrEmpty() ||
-            customCoverHash != null
+            hasCustomCover
         if (!hasLocalState) return null
         if (since > 0L && updatedAt <= since) return null
 
@@ -1512,6 +1657,11 @@ class MiennaSyncService(
             lastPageRead = chapter.lastPageRead,
             totalPages = chapter.totalPages,
         )
+        val effectiveCoverTs = if (hasCustomCover) {
+            maxOf(memoCoverAt, updatedAt).coerceAtLeast(1L)
+        } else {
+            null
+        }
 
         return ChapterSyncDelta(
             syncUid = identity.syncUid.ifEmpty { null },
@@ -1527,16 +1677,25 @@ class MiennaSyncService(
             historyHiddenAt = if (historyHidden) visibilityTs else null,
             historyVisibilityUpdatedAt = visibilityTs.takeIf { it > 0L },
             customCoverHash = customCoverHash,
-            customCoverUpdatedAt = if (customCoverHash != null) updatedAt.coerceAtLeast(1L) else null,
+            coverSourcePageIndex = coverSourcePageIndex,
+            customCoverUpdatedAt = effectiveCoverTs,
             updatedAt = updatedAt.coerceAtLeast(1L),
         )
     }
 
+    private data class WorkApplyResult(
+        val updatedCount: Int,
+        val coversUpdated: Int,
+        val syncUidByMangaId: Map<Long, String>,
+        val lookupByKey: Map<String, List<Manga>>,
+    )
+
     private suspend fun applyServerWorks(
         localMangas: List<Manga>,
         serverWorks: List<ServerWorkSnapshot>,
+        coverDownloader: (String) -> ByteArray?,
         unmatched: MutableList<UnmatchedSyncItem>,
-    ): Triple<Int, Map<Long, String>, Map<String, List<Manga>>> {
+    ): WorkApplyResult {
         val byKey = HashMap<String, MutableList<Manga>>()
         for (manga in localMangas) {
             val identity = resolveMangaIdentity(manga)
@@ -1550,11 +1709,13 @@ class MiennaSyncService(
             }
         }
         if (serverWorks.isEmpty() || localMangas.isEmpty()) {
-            return Triple(0, emptyMap(), byKey)
+            return WorkApplyResult(0, 0, emptyMap(), byKey)
         }
 
+        val now = System.currentTimeMillis()
         val updates = ArrayList<MangaUpdate>()
         val matchedMangaSyncUid = HashMap<Long, String>()
+        var coversUpdated = 0
 
         for (sw in serverWorks) {
             if (sw.deletedAt != null) continue
@@ -1610,20 +1771,113 @@ class MiennaSyncService(
                 } else {
                     null
                 }
-                val nextMemo = if (sw.syncUid.isNotEmpty()) {
-                    MiennaSyncMapper.withMiennaIdentity(manga.memo, sw.syncUid, normRel)
+
+                var workingMemo = manga.memo
+                var memoChanged = false
+                if (sw.syncUid.isNotEmpty()) {
+                    MiennaSyncMapper.withMiennaIdentity(workingMemo, sw.syncUid, normRel)?.let {
+                        workingMemo = it
+                        memoChanged = true
+                    }
+                }
+
+                // 同步更早的有效导入时间，帮助手机与电脑「导入日期」顺序收敛一致
+                val clampedRemoteDateAdded = MiennaSyncMapper.clampRemoteTs(sw.dateAdded, now)
+                val nextDateAdded = if (
+                    clampedRemoteDateAdded > 0L &&
+                    (manga.dateAdded <= 0L || clampedRemoteDateAdded < manga.dateAdded)
+                ) {
+                    clampedRemoteDateAdded
                 } else {
                     null
                 }
 
-                if (nextFav != null || nextNotes != null || nextTitle != null || nextMemo != null) {
+                // 同步作品主自定义封面（仅当远端显式存在更新的自定义封面哈希或页指针时）
+                var nextThumbnailUrl: String? = null
+                var nextCoverLastModified: Long? = null
+                val remoteHash = sw.customCoverHash?.trim().orEmpty()
+                val remoteHasPointer =
+                    !sw.coverSourceChapterRel.isNullOrBlank() && (sw.coverSourcePageIndex ?: -1L) >= 0L
+                val localCoverAt = MiennaSyncMapper.readMemoLong(
+                    workingMemo,
+                    MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT,
+                ) ?: 0L
+                val localCoverHash = MiennaSyncMapper.readMemoString(
+                    workingMemo,
+                    MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_HASH,
+                )
+                if (
+                    manga.source == LocalSource.ID &&
+                    localCoverManager != null &&
+                    MiennaSyncMapper.shouldApplyRemoteCover(
+                        localCoverAtMs = localCoverAt,
+                        localCoverHash = localCoverHash,
+                        remoteCoverAtMs = sw.customCoverUpdatedAt,
+                        remoteCoverHash = remoteHash,
+                        remoteHasPagePointer = remoteHasPointer,
+                        nowMs = now,
+                    )
+                ) {
+                    val clampedCoverTs = MiennaSyncMapper.clampRemoteTs(sw.customCoverUpdatedAt, now)
+                    val downloaded = if (remoteHash.length >= 16) {
+                        runCatching { coverDownloader(remoteHash) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (downloaded != null && downloaded.isNotEmpty()) {
+                        val coverUri = runCatching {
+                            localCoverManager?.update(manga.toSManga(), ByteArrayInputStream(downloaded))?.uri?.toString()
+                        }.getOrNull()
+                        if (coverUri != null) {
+                            runCatching { coverCache?.deleteCustomCover(manga.id) }
+                            runCatching {
+                                (sourceManager?.get(LocalSource.ID) as? LocalSource)
+                                    ?.refreshMangaCover(manga.url, coverUri)
+                            }
+                            coverUpdateStore?.publish(manga.id, MangaCoverUpdate(coverUri, clampedCoverTs))
+                            nextThumbnailUrl = coverUri
+                            nextCoverLastModified = clampedCoverTs
+                            workingMemo = MiennaSyncMapper.withCustomCoverMeta(
+                                memo = workingMemo,
+                                updatedAtMs = clampedCoverTs,
+                                coverHash = remoteHash,
+                                sourceChapterRel = sw.coverSourceChapterRel,
+                                sourcePageIndex = sw.coverSourcePageIndex,
+                            )
+                            memoChanged = true
+                            coversUpdated++
+                        }
+                    } else if (remoteHasPointer) {
+                        workingMemo = MiennaSyncMapper.withCustomCoverMeta(
+                            memo = workingMemo,
+                            updatedAtMs = clampedCoverTs,
+                            coverHash = remoteHash.takeIf { it.length >= 16 },
+                            sourceChapterRel = sw.coverSourceChapterRel,
+                            sourcePageIndex = sw.coverSourcePageIndex,
+                        )
+                        memoChanged = true
+                    }
+                }
+
+                if (
+                    nextFav != null ||
+                    nextNotes != null ||
+                    nextTitle != null ||
+                    nextDateAdded != null ||
+                    nextThumbnailUrl != null ||
+                    nextCoverLastModified != null ||
+                    memoChanged
+                ) {
                     updates.add(
                         MangaUpdate(
                             id = manga.id,
                             favorite = nextFav,
                             notes = nextNotes,
                             title = nextTitle,
-                            memo = nextMemo,
+                            dateAdded = nextDateAdded,
+                            thumbnailUrl = nextThumbnailUrl,
+                            coverLastModified = nextCoverLastModified,
+                            memo = if (memoChanged) workingMemo else null,
                         ),
                     )
                 }
@@ -1633,7 +1887,7 @@ class MiennaSyncService(
         if (updates.isNotEmpty()) {
             mangaRepository.updateAll(updates)
         }
-        return Triple(updates.size, matchedMangaSyncUid, byKey)
+        return WorkApplyResult(updates.size, coversUpdated, matchedMangaSyncUid, byKey)
     }
 
     private data class ChapterApplyResult(
@@ -1730,28 +1984,77 @@ class MiennaSyncService(
                     ),
                     server = sc,
                 )
-                val nextMemo = if (sc.syncUid.isNotEmpty()) {
-                    MiennaSyncMapper.withMiennaIdentity(chapter.memo, sc.syncUid, normRel)
-                } else {
-                    null
+                var workingChapterMemo = chapter.memo
+                var chapterMemoChanged = false
+                if (sc.syncUid.isNotEmpty()) {
+                    MiennaSyncMapper.withMiennaIdentity(workingChapterMemo, sc.syncUid, normRel)?.let {
+                        workingChapterMemo = it
+                        chapterMemoChanged = true
+                    }
                 }
 
-                // 按需拉取自定义篇目封面（仅本地库支持自定义篇目封面）
+                // 按需拉取自定义篇目封面（仅本地库支持自定义篇目封面），并在落盘后递增 version 立即刷新界面
+                var bumpedVersion: Long? = null
                 val remoteHash = sc.customCoverHash?.trim().orEmpty()
-                if (parent?.source == LocalSource.ID && remoteHash.length >= 16) {
+                val remoteHasPagePtr = (sc.coverSourcePageIndex ?: -1L) >= 0L
+                val localChapterCoverAt = MiennaSyncMapper.readMemoLong(
+                    workingChapterMemo,
+                    MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT,
+                ) ?: 0L
+                if (parent?.source == LocalSource.ID && (remoteHash.length >= 16 || remoteHasPagePtr)) {
                     val existingBytes = localChapterCoverManager.exportCustom(chapter.id)
                     val localHash = existingBytes?.let(MiennaSyncMapper::sha256Hex)
-                    if (localHash != remoteHash && (localHash == null || sc.customCoverUpdatedAt > localUpdatedMs)) {
-                        val downloaded = runCatching { coverDownloader(remoteHash) }.getOrNull()
+                        ?: MiennaSyncMapper.readMemoString(
+                            workingChapterMemo,
+                            MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_HASH,
+                        )
+                    val effectiveLocalCoverAt = if (existingBytes != null) {
+                        maxOf(localChapterCoverAt, localUpdatedMs)
+                    } else {
+                        localChapterCoverAt
+                    }
+                    if (
+                        MiennaSyncMapper.shouldApplyRemoteCover(
+                            localCoverAtMs = effectiveLocalCoverAt,
+                            localCoverHash = localHash,
+                            remoteCoverAtMs = sc.customCoverUpdatedAt,
+                            remoteCoverHash = remoteHash,
+                            remoteHasPagePointer = remoteHasPagePtr,
+                        )
+                    ) {
+                        val clampedCoverTs = MiennaSyncMapper.clampRemoteTs(sc.customCoverUpdatedAt)
+                        val downloaded = if (remoteHash.length >= 16) {
+                            runCatching { coverDownloader(remoteHash) }.getOrNull()
+                        } else {
+                            null
+                        }
                         if (downloaded != null && downloaded.isNotEmpty()) {
                             if (localChapterCoverManager.restoreCustom(chapter.id, downloaded)) {
                                 coversUpdated++
+                                bumpedVersion = chapter.version + 1L
+                                workingChapterMemo = MiennaSyncMapper.withCustomCoverMeta(
+                                    memo = workingChapterMemo,
+                                    updatedAtMs = clampedCoverTs,
+                                    coverHash = remoteHash,
+                                    sourceChapterRel = null,
+                                    sourcePageIndex = sc.coverSourcePageIndex,
+                                )
+                                chapterMemoChanged = true
                             }
+                        } else if (remoteHasPagePtr) {
+                            workingChapterMemo = MiennaSyncMapper.withCustomCoverMeta(
+                                memo = workingChapterMemo,
+                                updatedAtMs = clampedCoverTs,
+                                coverHash = remoteHash.takeIf { it.length >= 16 },
+                                sourceChapterRel = null,
+                                sourcePageIndex = sc.coverSourcePageIndex,
+                            )
+                            chapterMemoChanged = true
                         }
                     }
                 }
 
-                if (decision != null || nextMemo != null) {
+                if (decision != null || chapterMemoChanged || bumpedVersion != null) {
                     if (decision?.translatedName != null) {
                         translationsUpdated++
                     }
@@ -1764,7 +2067,8 @@ class MiennaSyncService(
                             totalPages = decision?.totalPages,
                             translatedName = decision?.translatedName,
                             markedReadAt = decision?.markedReadAt,
-                            memo = nextMemo,
+                            version = bumpedVersion,
+                            memo = if (chapterMemoChanged) workingChapterMemo else null,
                         ),
                     )
                     decision?.historyLastReadAt?.let { ts ->
@@ -2263,5 +2567,12 @@ class MiennaSyncService(
         if (pairs.isNotEmpty()) {
             cooldown.mergeExternalEntries(pairs)
         }
+    }
+
+    companion object {
+        private const val SYNC_COVER_MAX_WIDTH = 420
+        private const val SYNC_COVER_MAX_HEIGHT = 630
+        private const val SYNC_COVER_WEBP_QUALITY = 78
+        private const val MAX_SYNC_COVER_BYTES = 512 * 1024
     }
 }
