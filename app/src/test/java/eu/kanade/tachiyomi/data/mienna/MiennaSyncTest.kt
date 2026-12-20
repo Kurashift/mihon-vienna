@@ -358,4 +358,71 @@ class MiennaSyncTest {
             ),
         )
     }
+
+    @Test
+    fun `explicit unread ledger blocks stale remote isRead from reverting chapter to read`() {
+        val server = ServerChapterSnapshot(
+            syncUid = "ch-1",
+            workSyncUid = "w-1",
+            relPath = "Mankai Kaika/Book820.cbz",
+            originalTitle = "Book820",
+            translatedTitle = null,
+            pageCount = 820,
+            readPage = 819,
+            isRead = true,
+            lastReadAt = 1_797_792_569_000L,
+            markedReadAt = 1_791_205_859_000L,
+            updatedAt = 1_797_792_666_000L,
+            deletedAt = null,
+        )
+        val decisionUnread = MiennaSyncMapper.resolveChapterMerge(
+            local = LocalChapterSnapshot(
+                read = false,
+                lastPageRead = 0,
+                totalPages = 820,
+                translatedName = null,
+                lastReadAtMs = 0,
+                updatedAtMs = 1_797_770_000_000L,
+                explicitUnread = true,
+            ),
+            server = server,
+        )
+        assertNull(decisionUnread)
+
+        val decisionForceClear = MiennaSyncMapper.resolveChapterMerge(
+            local = LocalChapterSnapshot(
+                read = true,
+                lastPageRead = 820,
+                totalPages = 820,
+                translatedName = null,
+                lastReadAtMs = 0,
+                updatedAtMs = 1_797_770_000_000L,
+                explicitUnread = true,
+            ),
+            server = server,
+        )
+        assertEquals(false, decisionForceClear?.read)
+        assertEquals(0L, decisionForceClear?.lastPageRead)
+        assertEquals(0L, decisionForceClear?.markedReadAt)
+    }
+
+    @Test
+    fun `computeRemoteDurationTotal deduplicates mihon cumulative buckets without inflation`() {
+        val total = MiennaSyncMapper.computeRemoteDurationTotal(
+            listOf(
+                "mihon-tachibk" to 154_587L,
+                "mihon-ledger" to 154_587L,
+                "mihon-vienna-abc" to 154_587L,
+            ),
+        )
+        assertEquals(154_587L, total)
+
+        val pcOnly = MiennaSyncMapper.computeRemoteDurationTotal(
+            listOf(
+                "mienna-pc-1" to 30_000L,
+                "mienna-pc-2" to 20_000L,
+            ),
+        )
+        assertEquals(50_000L, pcOnly)
+    }
 }

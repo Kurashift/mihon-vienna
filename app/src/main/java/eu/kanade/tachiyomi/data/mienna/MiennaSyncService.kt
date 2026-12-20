@@ -1294,17 +1294,32 @@ class MiennaSyncService(
     ): PullApplyStats {
         val unmatched = ArrayList<UnmatchedSyncItem>()
 
+        // 先合并永久阅读账本（含更高版本的显式未读 / 完成态与跨端累计时长），再合并章节表，
+        // 避免对端旧章节的 is_read=true 在触发器中把本机显式未读顶回已读并递增版本号。
+        importServerLedgerRecords(serverLedgerRecords)
+        val freshPermanentRecords = runCatching {
+            historyRepository.exportPermanentRecords()
+        }.getOrDefault(emptyList())
+        val explicitUnreadRelPaths = extractExplicitUnreadLocalRelPaths(freshPermanentRecords)
+        val freshChapters = allMangas.keysChunkedLoadChapters()
+        val freshHistoryByChapterId = loadHistoryByChapterId(
+            allMangas,
+            freshChapters,
+            freshPermanentRecords,
+        )
+
         val (worksUpdated, workIdentityIndex, matchedMangaByKey) = applyServerWorks(
             localMangas = allMangas,
             serverWorks = serverWorks,
             unmatched = unmatched,
         )
         val (chaptersUpdated, translationsUpdated, coversUpdated, matchedChapterByKey) = applyServerChapters(
-            localChapters = allChapters,
+            localChapters = freshChapters,
             mangaById = mangaById,
             workIdentityIndex = workIdentityIndex,
-            historyByChapterId = historyByChapterId,
+            historyByChapterId = freshHistoryByChapterId,
             serverChapters = serverChapters,
+            explicitUnreadRelPaths = explicitUnreadRelPaths,
             coverDownloader = coverDownloader,
             unmatched = unmatched,
         )
@@ -1312,7 +1327,7 @@ class MiennaSyncService(
             serverMarks = serverMarks,
             mangaById = mangaById,
             chapterLookup = matchedChapterByKey,
-            allChapters = allChapters,
+            allChapters = freshChapters,
             hasStructuredPersonalListItems = serverPersonalListItems.isNotEmpty(),
         )
         val personalListsUpdated = applyServerPersonalLists(
@@ -1331,12 +1346,12 @@ class MiennaSyncService(
         applyServerDurations(
             serverDurations = serverDurations,
             chapterLookup = matchedChapterByKey,
-            historyByChapterId = historyByChapterId,
+            historyByChapterId = freshHistoryByChapterId,
         )
-        applyServerLedgerRecords(
+        applyServerLedgerHiddenMarks(
             serverLedgerRecords = serverLedgerRecords,
             chapterLookup = matchedChapterByKey,
-            historyByChapterId = historyByChapterId,
+            historyByChapterId = freshHistoryByChapterId,
         )
         applyServerRandomCooldowns(
             serverRandomCooldowns = serverRandomCooldowns,
@@ -1634,6 +1649,7 @@ class MiennaSyncService(
         workIdentityIndex: Map<Long, String>,
         historyByChapterId: Map<Long, ChapterHistorySummary>,
         serverChapters: List<ServerChapterSnapshot>,
+        explicitUnreadRelPaths: Set<String>,
         coverDownloader: (String) -> ByteArray?,
         unmatched: MutableList<UnmatchedSyncItem>,
     ): ChapterApplyResult {
@@ -1692,6 +1708,14 @@ class MiennaSyncService(
                     MiennaSyncMapper.normalizeToMillis(chapter.lastModifiedAt),
                     localLastReadAt,
                 )
+                val parent = mangaById[chapter.mangaId]
+                val localRelNorm = if (parent?.source == LocalSource.ID) {
+                    MiennaSyncMapper.normalizeRelPath(chapter.url)
+                } else {
+                    ""
+                }
+                val isExplicitUnread = (normRel.isNotEmpty() && normRel in explicitUnreadRelPaths) ||
+                    (localRelNorm.isNotEmpty() && localRelNorm in explicitUnreadRelPaths)
                 val decision = MiennaSyncMapper.resolveChapterMerge(
                     local = LocalChapterSnapshot(
                         read = chapter.read,
@@ -1702,6 +1726,7 @@ class MiennaSyncService(
                         updatedAtMs = localUpdatedMs,
                         bookmark = chapter.bookmark,
                         historyHidden = hist?.hidden ?: false,
+                        explicitUnread = isExplicitUnread,
                     ),
                     server = sc,
                 )
@@ -1712,7 +1737,6 @@ class MiennaSyncService(
                 }
 
                 // 按需拉取自定义篇目封面（仅本地库支持自定义篇目封面）
-                val parent = mangaById[chapter.mangaId]
                 val remoteHash = sc.customCoverHash?.trim().orEmpty()
                 if (parent?.source == LocalSource.ID && remoteHash.length >= 16) {
                     val existingBytes = localChapterCoverManager.exportCustom(chapter.id)
@@ -1906,19 +1930,18 @@ class MiennaSyncService(
         historyByChapterId: Map<Long, ChapterHistorySummary>,
     ) {
         if (serverDurations.isEmpty()) return
-        val sumByChapterKey = HashMap<String, Pair<Long, Long>>()
+        val bucketsByChapterKey = HashMap<String, MutableList<Pair<String, Long>>>()
         for (bucket in serverDurations) {
             val key = bucket.chapterSyncUid?.takeIf { it.isNotBlank() }?.let { "uid:$it" }
                 ?: bucket.relPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf {
                     it.isNotEmpty()
                 }?.let { "rel:$it" }
                 ?: continue
-            val prev = sumByChapterKey[key] ?: (0L to 0L)
-            sumByChapterKey[key] =
-                (prev.first + bucket.durationMs.coerceAtLeast(0L)) to maxOf(prev.second, bucket.updatedAt)
+            bucketsByChapterKey.getOrPut(key) { ArrayList() }
+                .add(bucket.clientId to bucket.durationMs.coerceAtLeast(0L))
         }
-        for ((key, pair) in sumByChapterKey) {
-            val (remoteTotalMs, _) = pair
+        for ((key, buckets) in bucketsByChapterKey) {
+            val remoteTotalMs = MiennaSyncMapper.computeRemoteDurationTotal(buckets)
             val chapters = chapterLookup[key] ?: continue
             for (ch in chapters) {
                 val summary = historyByChapterId[ch.id] ?: continue
@@ -2141,10 +2164,8 @@ class MiennaSyncService(
         return updated
     }
 
-    private suspend fun applyServerLedgerRecords(
+    private suspend fun importServerLedgerRecords(
         serverLedgerRecords: List<ReadingLedgerSyncRecord>,
-        chapterLookup: Map<String, List<Chapter>>,
-        historyByChapterId: Map<Long, ChapterHistorySummary>,
     ) {
         if (serverLedgerRecords.isEmpty()) return
         val converted = serverLedgerRecords.mapNotNull { rec ->
@@ -2173,7 +2194,35 @@ class MiennaSyncService(
                 logcat(LogPriority.WARN, err) { "回写永久阅读账本失败" }
             }
         }
+    }
 
+    private fun extractExplicitUnreadLocalRelPaths(
+        records: List<PermanentReadingRecord>,
+    ): Set<String> {
+        if (records.isEmpty()) return emptySet()
+        val result = HashSet<String>()
+        for (rec in records) {
+            if (rec.stateVersion <= 0L || rec.completed) continue
+            if (rec.sourceId == LocalSource.ID) {
+                val norm = MiennaSyncMapper.normalizeRelPath(rec.chapterUrl)
+                if (norm.isNotEmpty()) result.add(norm)
+            }
+            for (loc in rec.locationAliases) {
+                if (loc.sourceId == LocalSource.ID) {
+                    val norm = MiennaSyncMapper.normalizeRelPath(loc.chapterUrl)
+                    if (norm.isNotEmpty()) result.add(norm)
+                }
+            }
+        }
+        return result
+    }
+
+    private suspend fun applyServerLedgerHiddenMarks(
+        serverLedgerRecords: List<ReadingLedgerSyncRecord>,
+        chapterLookup: Map<String, List<Chapter>>,
+        historyByChapterId: Map<Long, ChapterHistorySummary>,
+    ) {
+        if (serverLedgerRecords.isEmpty()) return
         // 若对端对某本地章节执行了较新的历史隐藏，确保手机端本地历史列表也同步隐藏
         val toHideIds = LinkedHashSet<Long>()
         for (rec in serverLedgerRecords) {

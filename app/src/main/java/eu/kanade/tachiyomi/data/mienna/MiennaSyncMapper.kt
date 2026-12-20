@@ -50,6 +50,7 @@ data class LocalChapterSnapshot(
     val updatedAtMs: Long,
     val bookmark: Boolean = false,
     val historyHidden: Boolean = false,
+    val explicitUnread: Boolean = false,
 )
 
 data class ChapterMergeDecision(
@@ -200,7 +201,27 @@ object MiennaSyncMapper {
         var nextMarkedReadAt: Long? = null
         var nextHistoryLastReadAt: Long? = null
 
-        if (server.isRead && !local.read) {
+        if (local.explicitUnread) {
+            // 永久阅读账本中存在更高版本的显式未读指令（state_version > 0 && !completed），
+            // 绝不允许对端旧的 is_read = true 覆写回已读。
+            if (local.read) {
+                nextRead = false
+                if (local.lastPageRead != 0L) nextLastPageRead = 0L
+                nextMarkedReadAt = 0L
+            } else if (!server.isRead) {
+                val takeServerProgress = when {
+                    serverActivityAt > local.lastReadAtMs -> serverLastPage1Based > 0L
+                    serverActivityAt == local.lastReadAtMs -> serverLastPage1Based > local.lastPageRead
+                    else -> false
+                }
+                if (takeServerProgress && serverLastPage1Based != local.lastPageRead) {
+                    nextLastPageRead = serverLastPage1Based
+                }
+                if (!remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+                    nextHistoryLastReadAt = serverActivityAt
+                }
+            }
+        } else if (server.isRead && !local.read) {
             nextRead = true
             if (serverLastPage1Based != local.lastPageRead) {
                 nextLastPageRead = serverLastPage1Based
@@ -282,6 +303,29 @@ object MiennaSyncMapper {
             return null
         }
         return localLastReadAt
+    }
+
+    /**
+     * 汇总单章的远端阅读时长桶，防止 `mihon-tachibk` / `mihon-ledger` / `mihon-vienna-*`
+     * 等全量累积桶被重复叠加引发 2x/4x/6x 正反馈膨胀：
+     * - 所有 `mihon-*` 桶均为手机侧累计总时长快照，取 MAX 而非 SUM；
+     * - 非 `mihon-*`（电脑端）桶按设备累加；
+     * - 最终取两者 MAX（跨设备递增时长由永久阅读账本 `reading_ledger.read_duration` 幂等承载）。
+     */
+    fun computeRemoteDurationTotal(buckets: List<Pair<String, Long>>): Long {
+        var maxMihon = 0L
+        var sumNonMihon = 0L
+        for ((rawClientId, rawMs) in buckets) {
+            val ms = rawMs.coerceAtLeast(0L)
+            if (ms <= 0L) continue
+            val cid = rawClientId.trim().lowercase()
+            if (cid.startsWith("mihon-")) {
+                if (ms > maxMihon) maxMihon = ms
+            } else {
+                sumNonMihon += ms
+            }
+        }
+        return maxOf(maxMihon, sumNonMihon)
     }
 
     fun sha256Hex(bytes: ByteArray): String {
