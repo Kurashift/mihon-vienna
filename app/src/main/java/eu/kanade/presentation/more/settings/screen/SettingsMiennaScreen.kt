@@ -109,8 +109,8 @@ import uy.kohesive.injekt.api.get
 import java.util.concurrent.atomic.AtomicBoolean
 
 private enum class SyncTab {
-    CLOUD,
     LAN,
+    CLOUD,
 }
 
 object SettingsMiennaScreen : SearchableSettings {
@@ -183,7 +183,7 @@ object SettingsMiennaScreen : SearchableSettings {
 
         var activeTab by remember {
             mutableStateOf(
-                if (!cloudEnabled && isLanPaired) SyncTab.LAN else SyncTab.CLOUD,
+                if (cloudEnabled && !isLanPaired && !shareState.running) SyncTab.CLOUD else SyncTab.LAN,
             )
         }
         var isTestingLan by remember { mutableStateOf(false) }
@@ -577,19 +577,19 @@ private fun SyncModeSegmentedSwitch(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SegmentTabButton(
-                label = stringResource(MR.strings.mienna_tab_cloud),
-                icon = Icons.Outlined.Cloud,
-                selected = selected == SyncTab.CLOUD,
-                hasDot = cloudActive,
-                onClick = { onSelect(SyncTab.CLOUD) },
-                modifier = Modifier.weight(1f),
-            )
-            SegmentTabButton(
                 label = stringResource(MR.strings.mienna_tab_lan),
                 icon = Icons.Outlined.Wifi,
                 selected = selected == SyncTab.LAN,
                 hasDot = lanActive,
                 onClick = { onSelect(SyncTab.LAN) },
+                modifier = Modifier.weight(1f),
+            )
+            SegmentTabButton(
+                label = stringResource(MR.strings.mienna_tab_cloud),
+                icon = Icons.Outlined.Cloud,
+                selected = selected == SyncTab.CLOUD,
+                hasDot = cloudActive,
+                onClick = { onSelect(SyncTab.CLOUD) },
                 modifier = Modifier.weight(1f),
             )
         }
