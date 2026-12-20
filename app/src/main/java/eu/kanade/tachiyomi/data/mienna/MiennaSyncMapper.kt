@@ -50,6 +50,7 @@ data class LocalChapterSnapshot(
     val updatedAtMs: Long,
     val bookmark: Boolean = false,
     val historyHidden: Boolean = false,
+    val explicitUnread: Boolean = false,
 )
 
 data class ChapterMergeDecision(
@@ -200,7 +201,27 @@ object MiennaSyncMapper {
         var nextMarkedReadAt: Long? = null
         var nextHistoryLastReadAt: Long? = null
 
-        if (server.isRead && !local.read) {
+        if (local.explicitUnread) {
+            // 永久阅读账本中存在更高版本的显式未读指令（state_version > 0 && !completed），
+            // 绝不允许对端旧的 is_read = true 覆写回已读。
+            if (local.read) {
+                nextRead = false
+                if (local.lastPageRead != 0L) nextLastPageRead = 0L
+                nextMarkedReadAt = 0L
+            } else if (!server.isRead) {
+                val takeServerProgress = when {
+                    serverActivityAt > local.lastReadAtMs -> serverLastPage1Based > 0L
+                    serverActivityAt == local.lastReadAtMs -> serverLastPage1Based > local.lastPageRead
+                    else -> false
+                }
+                if (takeServerProgress && serverLastPage1Based != local.lastPageRead) {
+                    nextLastPageRead = serverLastPage1Based
+                }
+                if (!remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+                    nextHistoryLastReadAt = serverActivityAt
+                }
+            }
+        } else if (server.isRead && !local.read) {
             nextRead = true
             if (serverLastPage1Based != local.lastPageRead) {
                 nextLastPageRead = serverLastPage1Based
@@ -266,6 +287,45 @@ object MiennaSyncMapper {
     /** 钳位异常超前时间戳，防止单台系统时钟错误的设备锁死 LWW。 */
     fun clampRemoteTs(ts: Long, nowMs: Long = System.currentTimeMillis()): Long {
         return if (ts > nowMs + MAX_FUTURE_SKEW_MS) nowMs else ts
+    }
+
+    /**
+     * 计算补齐远端阅读时长差值时应写入的 `last_read` 时间戳：
+     * - 无正向差值、条目已隐藏、或本机无可见历史时间时返回 `null`（绝不复活隐藏历史或用当前时间伪造新历史）；
+     * - 仅当本机已有可见历史时保留其原始 `localLastReadAt`，避免把旧作品顶到历史列表最前。
+     */
+    fun resolveDurationSyncReadAt(
+        localLastReadAt: Long,
+        localHidden: Boolean,
+        remoteDurationDeltaMs: Long,
+    ): Long? {
+        if (remoteDurationDeltaMs <= 0L || localHidden || localLastReadAt <= 0L) {
+            return null
+        }
+        return localLastReadAt
+    }
+
+    /**
+     * 汇总单章的远端阅读时长桶，防止 `mihon-tachibk` / `mihon-ledger` / `mihon-vienna-*`
+     * 等全量累积桶被重复叠加引发 2x/4x/6x 正反馈膨胀：
+     * - 所有 `mihon-*` 桶均为手机侧累计总时长快照，取 MAX 而非 SUM；
+     * - 非 `mihon-*`（电脑端）桶按设备累加；
+     * - 最终取两者 MAX（跨设备递增时长由永久阅读账本 `reading_ledger.read_duration` 幂等承载）。
+     */
+    fun computeRemoteDurationTotal(buckets: List<Pair<String, Long>>): Long {
+        var maxMihon = 0L
+        var sumNonMihon = 0L
+        for ((rawClientId, rawMs) in buckets) {
+            val ms = rawMs.coerceAtLeast(0L)
+            if (ms <= 0L) continue
+            val cid = rawClientId.trim().lowercase()
+            if (cid.startsWith("mihon-")) {
+                if (ms > maxMihon) maxMihon = ms
+            } else {
+                sumNonMihon += ms
+            }
+        }
+        return maxOf(maxMihon, sumNonMihon)
     }
 
     fun sha256Hex(bytes: ByteArray): String {
