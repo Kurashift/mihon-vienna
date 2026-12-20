@@ -104,8 +104,26 @@ class MiennaPreferences(
     /** 上次同步结果摘要，供设置页展示。 */
     val lastSyncSummary = preferenceStore.getString("mienna_pc_last_sync_summary", "")
 
+    /** 最近一次同步的未匹配路径明细（多行文本，空表示全部精准匹配）。 */
+    val lastUnmatchedReport = preferenceStore.getString("mienna_pc_last_unmatched_report", "")
+
+    /** 离线错峰中转 WebDAV 配置（与 Mienna PC 共用 `devices/` 与 `covers/` 目录布局）。 */
+    val webdavUrl = preferenceStore.getString("mienna_relay_webdav_url", "")
+
+    val webdavUsername = preferenceStore.getString("mienna_relay_webdav_username", "")
+
+    val webdavPassword = preferenceStore.getString("mienna_relay_webdav_password", "")
+
+    val lastRelaySyncAt = preferenceStore.getLong("mienna_relay_last_sync_at", 0L)
+
+    val lastRelaySyncSummary = preferenceStore.getString("mienna_relay_last_sync_summary", "")
+
     fun isConfigured(): Boolean {
         return baseUrl.get().isNotBlank() && bearerToken.get().isNotBlank()
+    }
+
+    fun isWebdavConfigured(): Boolean {
+        return webdavUrl.get().isNotBlank()
     }
 
     fun normalizedBaseUrl(): String {

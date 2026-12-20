@@ -4,7 +4,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 data class MiennaIdentity(
     val syncUid: String,
@@ -43,6 +48,7 @@ data class LocalChapterSnapshot(
     val translatedName: String?,
     val lastReadAtMs: Long,
     val updatedAtMs: Long,
+    val bookmark: Boolean = false,
 )
 
 data class ChapterMergeDecision(
@@ -52,6 +58,7 @@ data class ChapterMergeDecision(
     val translatedName: String?,
     val markedReadAt: Long?,
     val historyLastReadAt: Long?,
+    val bookmark: Boolean? = null,
 ) {
     val hasChanges: Boolean
         get() = read != null ||
@@ -59,7 +66,8 @@ data class ChapterMergeDecision(
             totalPages != null ||
             translatedName != null ||
             markedReadAt != null ||
-            historyLastReadAt != null
+            historyLastReadAt != null ||
+            bookmark != null
 }
 
 /**
@@ -208,6 +216,15 @@ object MiennaSyncMapper {
             null
         }
 
+        val nextBookmark = if (
+            server.bookmark != local.bookmark &&
+            (server.bookmarkUpdatedAt > local.updatedAtMs || (server.bookmark && !local.bookmark))
+        ) {
+            server.bookmark
+        } else {
+            null
+        }
+
         val decision = ChapterMergeDecision(
             read = nextRead,
             lastPageRead = nextLastPageRead,
@@ -215,8 +232,58 @@ object MiennaSyncMapper {
             translatedName = nextTranslatedName,
             markedReadAt = nextMarkedReadAt,
             historyLastReadAt = nextHistoryLastReadAt,
+            bookmark = nextBookmark,
         )
         return decision.takeIf { it.hasChanges }
+    }
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val sb = StringBuilder(64)
+        for (b in digest) {
+            sb.append(String.format("%02x", b))
+        }
+        return sb.toString()
+    }
+
+    fun gzipCompress(plain: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { it.write(plain) }
+        return out.toByteArray()
+    }
+
+    fun gzipDecompress(raw: ByteArray): ByteArray {
+        return if (raw.size >= 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()) {
+            GZIPInputStream(ByteArrayInputStream(raw)).use { it.readBytes() }
+        } else {
+            raw
+        }
+    }
+
+    fun sanitizeFilename(raw: String): String {
+        return raw.map { ch ->
+            if (ch.isLetterOrDigit() || ch == '-' || ch == '_') ch else '_'
+        }.joinToString("")
+    }
+
+    fun extractWebdavJsonGzFilenames(xml: String): List<String> {
+        val result = LinkedHashSet<String>()
+        val lower = xml.lowercase()
+        var cursor = 0
+        while (true) {
+            val relStart = lower.indexOf("href>", cursor)
+            if (relStart < 0) break
+            val contentStart = relStart + 5
+            val contentEnd = lower.indexOf("</", contentStart)
+            if (contentEnd < 0) break
+            val href = xml.substring(contentStart, contentEnd).trim().trimEnd('/')
+            val fname = href.substringAfterLast('/')
+            if (fname.endsWith(".json.gz") && !fname.contains("..")) {
+                result.add(fname)
+            }
+            cursor = contentEnd + 2
+        }
+        return result.toList()
     }
 
     fun readMemoString(memo: JsonObject, key: String): String? {

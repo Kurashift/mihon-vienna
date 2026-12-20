@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.data.mienna
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -10,7 +11,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
 /**
- * Mienna PC 局域网配对、进度回写与增量双向同步 HTTP 客户端。
+ * Mienna PC 局域网配对、进度回写、Sync Protocol v2 双向同步与 WebDAV 离线错峰中转客户端。
  */
 class MiennaSyncClient(
     private val client: OkHttpClient,
@@ -20,6 +21,8 @@ class MiennaSyncClient(
     },
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val webpMedia = "image/webp".toMediaType()
+    private val gzipMedia = "application/gzip".toMediaType()
 
     private fun normalizedBase(baseUrl: String): String =
         MiennaPairUriParser.normalizeBaseUrl(baseUrl)
@@ -89,7 +92,7 @@ class MiennaSyncClient(
         }
     }
 
-    /** 单往返执行双向增量合并：上推手机端变更并取回电脑端最新状态。 */
+    /** 单往返执行 Sync Protocol v2 双向增量合并。 */
     fun mergeBidirectional(
         baseUrl: String,
         bearerToken: String,
@@ -108,6 +111,117 @@ class MiennaSyncClient(
             }
             return json.decodeFromString(raw)
         }
+    }
+
+    /** 按 SHA-256 哈希从电脑端下载自定义封面。 */
+    fun downloadSyncCover(baseUrl: String, bearerToken: String, hash: String): ByteArray? {
+        val req = Request.Builder()
+            .url("${normalizedBase(baseUrl)}/api/v1/sync/covers/$hash")
+            .header("Authorization", "Bearer ${bearerToken.trim()}")
+            .get()
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.body.bytes() else null
+        }
+    }
+
+    /** 按 SHA-256 哈希向电脑端上传自定义封面。 */
+    fun uploadSyncCover(baseUrl: String, bearerToken: String, hash: String, bytes: ByteArray): Boolean {
+        val req = Request.Builder()
+            .url("${normalizedBase(baseUrl)}/api/v1/sync/covers/$hash")
+            .header("Authorization", "Bearer ${bearerToken.trim()}")
+            .put(bytes.toRequestBody(webpMedia))
+            .build()
+        return client.newCall(req).execute().use { it.isSuccessful }
+    }
+
+    // ============================================================
+    // WebDAV 离线错峰中转传输原语（与 Mienna PC 共用 devices/ 与 covers/ 布局）
+    // ============================================================
+
+    private fun Request.Builder.withOptionalBasicAuth(username: String, password: String): Request.Builder {
+        if (username.isNotEmpty()) {
+            header("Authorization", Credentials.basic(username, password))
+        }
+        return this
+    }
+
+    fun ensureWebdavDirs(baseUrl: String, username: String, password: String) {
+        val base = baseUrl.trim().trimEnd('/')
+        for (sub in listOf("devices", "covers")) {
+            val req = Request.Builder()
+                .url("$base/$sub/")
+                .withOptionalBasicAuth(username, password)
+                .method("MKCOL", ByteArray(0).toRequestBody(null))
+                .build()
+            runCatching { client.newCall(req).execute().close() }
+        }
+    }
+
+    fun listWebdavPeerFiles(baseUrl: String, username: String, password: String): List<String> {
+        val base = baseUrl.trim().trimEnd('/')
+        val req = Request.Builder()
+            .url("$base/devices/")
+            .withOptionalBasicAuth(username, password)
+            .header("Depth", "1")
+            .method("PROPFIND", ByteArray(0).toRequestBody(null))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val xml = resp.body.string()
+            if (!resp.isSuccessful && resp.code != 207) {
+                throw IOException("WebDAV 列举目录失败: HTTP ${resp.code}")
+            }
+            return MiennaSyncMapper.extractWebdavJsonGzFilenames(xml)
+        }
+    }
+
+    fun downloadWebdavBytes(url: String, username: String, password: String): ByteArray? {
+        val req = Request.Builder()
+            .url(url)
+            .withOptionalBasicAuth(username, password)
+            .get()
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.body.bytes() else null
+        }
+    }
+
+    fun webdavExists(url: String, username: String, password: String): Boolean {
+        val req = Request.Builder()
+            .url(url)
+            .withOptionalBasicAuth(username, password)
+            .head()
+            .build()
+        return runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+    }
+
+    fun uploadWebdavBytes(
+        url: String,
+        username: String,
+        password: String,
+        bytes: ByteArray,
+        isWebp: Boolean = false,
+    ) {
+        val req = Request.Builder()
+            .url(url)
+            .withOptionalBasicAuth(username, password)
+            .put(bytes.toRequestBody(if (isWebp) webpMedia else gzipMedia))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("WebDAV 上传失败: HTTP ${resp.code}")
+            }
+        }
+    }
+
+    fun encodeEnvelopeGzip(envelope: SyncRelayEnvelope): ByteArray {
+        val jsonBytes = json.encodeToString(envelope).encodeToByteArray()
+        return MiennaSyncMapper.gzipCompress(jsonBytes)
+    }
+
+    fun decodeEnvelopeGzip(raw: ByteArray): SyncRelayEnvelope {
+        val plain = MiennaSyncMapper.gzipDecompress(raw)
+        return json.decodeFromString(plain.decodeToString())
     }
 }
 
@@ -139,8 +253,13 @@ data class WorkSyncDelta(
     @SerialName("translated_title") val translatedTitle: String? = null,
     val favorite: Boolean? = null,
     val rating: Double? = null,
+    val notes: String? = null,
     @SerialName("reading_mode") val readingMode: String? = null,
     @SerialName("spread_offset") val spreadOffset: Long? = null,
+    @SerialName("hidden_at") val hiddenAt: Long? = null,
+    @SerialName("hidden_updated_at") val hiddenUpdatedAt: Long? = null,
+    @SerialName("custom_cover_hash") val customCoverHash: String? = null,
+    @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long? = null,
     @SerialName("updated_at") val updatedAt: Long,
 )
 
@@ -152,17 +271,87 @@ data class ChapterSyncDelta(
     @SerialName("translated_title") val translatedTitle: String? = null,
     @SerialName("read_page") val readPage: Long? = null,
     @SerialName("is_read") val isRead: Boolean? = null,
+    val bookmark: Boolean? = null,
+    @SerialName("bookmark_updated_at") val bookmarkUpdatedAt: Long? = null,
     @SerialName("last_read_at") val lastReadAt: Long? = null,
+    @SerialName("marked_read_at") val markedReadAt: Long? = null,
+    @SerialName("last_opened_at") val lastOpenedAt: Long? = null,
+    @SerialName("custom_cover_hash") val customCoverHash: String? = null,
+    @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long? = null,
     @SerialName("updated_at") val updatedAt: Long,
+)
+
+@Serializable
+data class MarkSyncRecord(
+    @SerialName("chapter_sync_uid") val chapterSyncUid: String? = null,
+    @SerialName("rel_path") val relPath: String? = null,
+    @SerialName("list_type") val listType: String,
+    @SerialName("marked_at") val markedAt: Long,
+    @SerialName("deleted_at") val deletedAt: Long? = null,
+    @SerialName("updated_at") val updatedAt: Long,
+)
+
+@Serializable
+data class CollectionSyncRecord(
+    @SerialName("sync_uid") val syncUid: String? = null,
+    val name: String,
+    @SerialName("sort_order") val sortOrder: Long,
+    @SerialName("deleted_at") val deletedAt: Long? = null,
+    @SerialName("updated_at") val updatedAt: Long,
+)
+
+@Serializable
+data class CollectionItemSyncRecord(
+    @SerialName("collection_sync_uid") val collectionSyncUid: String? = null,
+    @SerialName("collection_name") val collectionName: String? = null,
+    @SerialName("work_sync_uid") val workSyncUid: String? = null,
+    @SerialName("work_rel_path") val workRelPath: String? = null,
+    @SerialName("deleted_at") val deletedAt: Long? = null,
+    @SerialName("updated_at") val updatedAt: Long,
+)
+
+@Serializable
+data class DurationBucketSyncRecord(
+    @SerialName("chapter_sync_uid") val chapterSyncUid: String? = null,
+    @SerialName("rel_path") val relPath: String? = null,
+    @SerialName("client_id") val clientId: String,
+    @SerialName("duration_ms") val durationMs: Long,
+    @SerialName("updated_at") val updatedAt: Long,
+)
+
+@Serializable
+data class UnmatchedSyncItem(
+    val kind: String,
+    @SerialName("rel_path") val relPath: String? = null,
+    @SerialName("sync_uid") val syncUid: String? = null,
+    val reason: String,
 )
 
 @Serializable
 data class SyncMergePayload(
     @SerialName("client_id") val clientId: String,
     @SerialName("device_name") val deviceName: String,
-    val since: Long = 0L,
+    val since: Long = 0,
     val works: List<WorkSyncDelta> = emptyList(),
     val chapters: List<ChapterSyncDelta> = emptyList(),
+    val marks: List<MarkSyncRecord> = emptyList(),
+    val collections: List<CollectionSyncRecord> = emptyList(),
+    @SerialName("collection_items") val collectionItems: List<CollectionItemSyncRecord> = emptyList(),
+    val durations: List<DurationBucketSyncRecord> = emptyList(),
+)
+
+@Serializable
+data class SyncRelayEnvelope(
+    @SerialName("schema_version") val schemaVersion: Int = 2,
+    @SerialName("client_id") val clientId: String,
+    @SerialName("device_name") val deviceName: String,
+    @SerialName("generated_at") val generatedAt: Long,
+    val works: List<WorkSyncDelta> = emptyList(),
+    val chapters: List<ChapterSyncDelta> = emptyList(),
+    val marks: List<MarkSyncRecord> = emptyList(),
+    val collections: List<CollectionSyncRecord> = emptyList(),
+    @SerialName("collection_items") val collectionItems: List<CollectionItemSyncRecord> = emptyList(),
+    val durations: List<DurationBucketSyncRecord> = emptyList(),
 )
 
 @Serializable
@@ -173,8 +362,13 @@ data class ServerWorkSnapshot(
     @SerialName("translated_title") val translatedTitle: String? = null,
     val favorite: Boolean,
     val rating: Double? = null,
-    @SerialName("reading_mode") val readingMode: String,
-    @SerialName("spread_offset") val spreadOffset: Long,
+    val notes: String = "",
+    @SerialName("reading_mode") val readingMode: String = "smart_spread",
+    @SerialName("spread_offset") val spreadOffset: Long = 1,
+    @SerialName("hidden_at") val hiddenAt: Long? = null,
+    @SerialName("hidden_updated_at") val hiddenUpdatedAt: Long = 0,
+    @SerialName("custom_cover_hash") val customCoverHash: String? = null,
+    @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long = 0,
     @SerialName("updated_at") val updatedAt: Long,
     @SerialName("deleted_at") val deletedAt: Long? = null,
 )
@@ -190,7 +384,13 @@ data class ServerChapterSnapshot(
     @SerialName("page_count") val pageCount: Long,
     @SerialName("read_page") val readPage: Long,
     @SerialName("is_read") val isRead: Boolean,
+    val bookmark: Boolean = false,
+    @SerialName("bookmark_updated_at") val bookmarkUpdatedAt: Long = 0,
     @SerialName("last_read_at") val lastReadAt: Long? = null,
+    @SerialName("marked_read_at") val markedReadAt: Long? = null,
+    @SerialName("last_opened_at") val lastOpenedAt: Long? = null,
+    @SerialName("custom_cover_hash") val customCoverHash: String? = null,
+    @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long = 0,
     @SerialName("updated_at") val updatedAt: Long,
     @SerialName("deleted_at") val deletedAt: Long? = null,
 )
@@ -200,6 +400,10 @@ data class SyncChangesResult(
     @SerialName("server_time") val serverTime: Long,
     val works: List<ServerWorkSnapshot>,
     val chapters: List<ServerChapterSnapshot>,
+    val marks: List<MarkSyncRecord> = emptyList(),
+    val collections: List<CollectionSyncRecord> = emptyList(),
+    @SerialName("collection_items") val collectionItems: List<CollectionItemSyncRecord> = emptyList(),
+    val durations: List<DurationBucketSyncRecord> = emptyList(),
 )
 
 @Serializable
@@ -207,8 +411,16 @@ data class SyncMergeResult(
     @SerialName("server_time") val serverTime: Long,
     @SerialName("applied_works") val appliedWorks: Int,
     @SerialName("applied_chapters") val appliedChapters: Int,
+    @SerialName("applied_marks") val appliedMarks: Int = 0,
+    @SerialName("applied_collections") val appliedCollections: Int = 0,
+    @SerialName("applied_durations") val appliedDurations: Int = 0,
     @SerialName("unmatched_works") val unmatchedWorks: Int,
     @SerialName("unmatched_chapters") val unmatchedChapters: Int,
+    @SerialName("unmatched_details") val unmatchedDetails: List<UnmatchedSyncItem> = emptyList(),
     @SerialName("server_works") val serverWorks: List<ServerWorkSnapshot>,
     @SerialName("server_chapters") val serverChapters: List<ServerChapterSnapshot>,
+    @SerialName("server_marks") val serverMarks: List<MarkSyncRecord> = emptyList(),
+    @SerialName("server_collections") val serverCollections: List<CollectionSyncRecord> = emptyList(),
+    @SerialName("server_collection_items") val serverCollectionItems: List<CollectionItemSyncRecord> = emptyList(),
+    @SerialName("server_durations") val serverDurations: List<DurationBucketSyncRecord> = emptyList(),
 )

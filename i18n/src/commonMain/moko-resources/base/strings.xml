@@ -1698,4 +1698,12 @@
     <string name="mienna_full_resync">Full re-sync</string>
     <string name="mienna_disconnect">Unpair</string>
     <string name="mienna_unpaired">Unpaired</string>
+    <string name="mienna_group_relay">Offline relay (WebDAV)</string>
+    <string name="mienna_webdav_url">WebDAV folder URL</string>
+    <string name="mienna_webdav_username">Username</string>
+    <string name="mienna_webdav_password">Password</string>
+    <string name="mienna_webdav_sync_now">Sync via WebDAV now</string>
+    <string name="mienna_unmatched_paths">Unmatched paths</string>
+    <string name="mienna_unmatched_none">All paths matched</string>
+    <string name="mienna_unmatched_count">%1$d unmatched</string>
 </resources>

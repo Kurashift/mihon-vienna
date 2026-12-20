@@ -147,4 +147,23 @@ class MiennaSyncTest {
         assertEquals("Author/Book.cbz", MiennaSyncMapper.readMemoString(memo, MiennaSyncMapper.MEMO_KEY_REL_PATH))
         assertNull(MiennaSyncMapper.withMiennaIdentity(memo, "uid-1", "Author/Book.cbz"))
     }
+
+    @Test
+    fun `webdav xml parser gzip roundtrip and sha256 work deterministically`() {
+        val sampleXml = """
+            <d:multistatus xmlns:d="DAV:">
+              <d:response><d:href>/dav/MiennaSync/devices/</d:href></d:response>
+              <d:response><d:href>/dav/MiennaSync/devices/mienna-pc-1.json.gz</d:href></d:response>
+              <d:response><d:href>/dav/MiennaSync/devices/mihon-phone-2.json.gz</d:href></d:response>
+              <d:response><d:href>/dav/MiennaSync/devices/readme.txt</d:href></d:response>
+            </d:multistatus>
+        """.trimIndent()
+        val files = MiennaSyncMapper.extractWebdavJsonGzFilenames(sampleXml)
+        assertEquals(listOf("mienna-pc-1.json.gz", "mihon-phone-2.json.gz"), files)
+
+        val plain = "hello-mienna-sync-v2".encodeToByteArray()
+        val gz = MiennaSyncMapper.gzipCompress(plain)
+        assertEquals("hello-mienna-sync-v2", MiennaSyncMapper.gzipDecompress(gz).decodeToString())
+        assertEquals(64, MiennaSyncMapper.sha256Hex(plain).length)
+    }
 }

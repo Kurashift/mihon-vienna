@@ -302,6 +302,10 @@ class AppModule(
                 mangaRepository = get(),
                 chapterRepository = get(),
                 historyRepository = get(),
+                goodDoujinStore = get(),
+                mangaMarkStore = get(),
+                categoryRepository = get(),
+                localChapterCoverManager = get(),
             )
         }
     }

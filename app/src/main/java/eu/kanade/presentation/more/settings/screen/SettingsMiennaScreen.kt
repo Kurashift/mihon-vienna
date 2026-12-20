@@ -1,7 +1,11 @@
 package eu.kanade.presentation.more.settings.screen
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.more.settings.Preference
@@ -60,13 +65,23 @@ object SettingsMiennaScreen : SearchableSettings {
         val deviceName by preferences.deviceName.collectAsState()
         val lastSyncAt by preferences.lastSyncAt.collectAsState()
         val lastSyncSummary by preferences.lastSyncSummary.collectAsState()
+        val lastUnmatchedReport by preferences.lastUnmatchedReport.collectAsState()
+
+        val webdavUrl by preferences.webdavUrl.collectAsState()
+        val webdavUsername by preferences.webdavUsername.collectAsState()
+        val webdavPassword by preferences.webdavPassword.collectAsState()
+        val lastRelaySyncAt by preferences.lastRelaySyncAt.collectAsState()
+        val lastRelaySyncSummary by preferences.lastRelaySyncSummary.collectAsState()
 
         val isConfigured = baseUrl.isNotBlank() && bearerToken.isNotBlank()
+        val isWebdavConfigured = webdavUrl.isNotBlank()
 
         var isTesting by remember { mutableStateOf(false) }
         var connectionStatus by remember { mutableStateOf<String?>(null) }
         var isSyncing by remember { mutableStateOf(false) }
+        var isRelaySyncing by remember { mutableStateOf(false) }
         var showPairDialog by remember { mutableStateOf(false) }
+        var showUnmatchedDialog by remember { mutableStateOf(false) }
 
         fun runVerify() {
             if (isTesting || !preferences.isConfigured()) return
@@ -97,8 +112,10 @@ object SettingsMiennaScreen : SearchableSettings {
                 isSyncing = true
                 runCatching { syncService.syncBidirectional(fullResync = fullResync) }
                     .onSuccess { report ->
-                        val pushed = report.pushedWorksApplied + report.pushedChaptersApplied
-                        val pulled = report.pulledWorksUpdated + report.pulledChaptersUpdated
+                        val pushed =
+                            report.pushedWorksApplied + report.pushedChaptersApplied + report.pushedMarksApplied
+                        val pulled =
+                            report.pulledWorksUpdated + report.pulledChaptersUpdated + report.pulledMarksUpdated
                         context.toast(context.stringResource(MR.strings.mienna_sync_done, pushed, pulled))
                     }
                     .onFailure { err ->
@@ -110,6 +127,29 @@ object SettingsMiennaScreen : SearchableSettings {
                         )
                     }
                 isSyncing = false
+            }
+        }
+
+        fun runRelaySync() {
+            if (isRelaySyncing || !preferences.isWebdavConfigured()) return
+            scope.launch {
+                isRelaySyncing = true
+                runCatching { syncService.syncViaWebdavRelay() }
+                    .onSuccess { report ->
+                        val pushed = report.pushedChaptersApplied
+                        val pulled =
+                            report.pulledWorksUpdated + report.pulledChaptersUpdated + report.pulledMarksUpdated
+                        context.toast(context.stringResource(MR.strings.mienna_sync_done, pushed, pulled))
+                    }
+                    .onFailure { err ->
+                        context.toast(
+                            context.stringResource(
+                                MR.strings.mienna_sync_failed,
+                                err.message ?: err.javaClass.simpleName,
+                            ),
+                        )
+                    }
+                isRelaySyncing = false
             }
         }
 
@@ -135,6 +175,27 @@ object SettingsMiennaScreen : SearchableSettings {
             )
         }
 
+        if (showUnmatchedDialog) {
+            AlertDialog(
+                onDismissRequest = { showUnmatchedDialog = false },
+                title = { Text(text = stringResource(MR.strings.mienna_unmatched_paths)) },
+                text = {
+                    Text(
+                        text = lastUnmatchedReport.ifBlank { stringResource(MR.strings.mienna_unmatched_none) },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { showUnmatchedDialog = false }) {
+                        Text(text = stringResource(MR.strings.action_ok))
+                    }
+                },
+            )
+        }
+
         val connectionSubtitle = when {
             !isConfigured -> stringResource(MR.strings.mienna_not_paired)
             deviceName.isNotBlank() -> "$deviceName · $baseUrl"
@@ -150,11 +211,28 @@ object SettingsMiennaScreen : SearchableSettings {
             else -> stringResource(MR.strings.mienna_never_synced)
         }
 
+        val relaySubtitle = when {
+            isRelaySyncing -> stringResource(MR.strings.mienna_syncing)
+            lastRelaySyncAt > 0L -> listOfNotNull(
+                relativeTimeSpanString(lastRelaySyncAt),
+                lastRelaySyncSummary.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+            else -> stringResource(MR.strings.mienna_never_synced)
+        }
+
         val tokenSubtitle = if (bearerToken.isBlank()) {
             stringResource(MR.strings.mienna_not_paired)
         } else {
             stringResource(MR.strings.mienna_token_configured, bearerToken.take(6))
         }
+
+        val webdavPassSubtitle = if (webdavPassword.isBlank()) {
+            stringResource(MR.strings.mienna_not_paired)
+        } else {
+            "••••••"
+        }
+
+        val unmatchedCount = lastUnmatchedReport.lines().count { it.isNotBlank() }
 
         return listOf(
             Preference.PreferenceGroup(
@@ -247,6 +325,16 @@ object SettingsMiennaScreen : SearchableSettings {
                         onClick = { runSync(fullResync = true) },
                     ),
                     Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.mienna_unmatched_paths),
+                        subtitle = if (unmatchedCount == 0) {
+                            stringResource(MR.strings.mienna_unmatched_none)
+                        } else {
+                            stringResource(MR.strings.mienna_unmatched_count, unmatchedCount)
+                        },
+                        enabled = unmatchedCount > 0,
+                        onClick = { showUnmatchedDialog = true },
+                    ),
+                    Preference.PreferenceItem.TextPreference(
                         title = stringResource(MR.strings.mienna_disconnect),
                         enabled = isConfigured && !isSyncing && !isTesting,
                         onClick = {
@@ -254,6 +342,32 @@ object SettingsMiennaScreen : SearchableSettings {
                             connectionStatus = null
                             context.toast(MR.strings.mienna_unpaired)
                         },
+                    ),
+                ),
+            ),
+            Preference.PreferenceGroup(
+                title = stringResource(MR.strings.mienna_group_relay),
+                preferenceItems = persistentListOf(
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = preferences.webdavUrl,
+                        title = stringResource(MR.strings.mienna_webdav_url),
+                        subtitle = webdavUrl.ifBlank { stringResource(MR.strings.mienna_not_paired) },
+                    ),
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = preferences.webdavUsername,
+                        title = stringResource(MR.strings.mienna_webdav_username),
+                        subtitle = webdavUsername.ifBlank { stringResource(MR.strings.mienna_not_paired) },
+                    ),
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = preferences.webdavPassword,
+                        title = stringResource(MR.strings.mienna_webdav_password),
+                        subtitle = webdavPassSubtitle,
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.mienna_webdav_sync_now),
+                        subtitle = relaySubtitle,
+                        enabled = isWebdavConfigured && !isRelaySyncing,
+                        onClick = { runRelaySync() },
                     ),
                 ),
             ),
