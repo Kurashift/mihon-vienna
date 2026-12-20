@@ -10,6 +10,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
  * Mienna PC 局域网配对、进度回写、Sync Protocol v2 双向同步与 WebDAV 离线错峰中转客户端。
@@ -226,17 +231,46 @@ class MiennaSyncClient(
     }
 
     // ============================================================
-    // 免注册轻量云中继（mienna-relay）传输原语
+    // 免注册轻量云中继（mienna-relay）传输原语（支持裸 IP 自签 TLS #pin= 指纹固定）
     // ============================================================
 
-    fun listCloudPeerFiles(baseUrl: String, roomId: String, authToken: String): List<String> {
+    private fun clientForCloud(certPinSha256: ByteArray?): OkHttpClient {
+        if (certPinSha256 == null) return client
+        val trustManager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull()
+                    ?: throw CertificateException("Empty server certificate chain")
+                val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+                if (!MessageDigest.isEqual(digest, certPinSha256)) {
+                    throw CertificateException("云同步服务器证书指纹不匹配，请核对 #pin= 内容")
+                }
+            }
+        }
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(trustManager), null)
+        }
+        return client.newBuilder()
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .hostnameVerifier { _, _ -> true }
+            .build()
+    }
+
+    fun listCloudPeerFiles(
+        baseUrl: String,
+        roomId: String,
+        authToken: String,
+        certPinSha256: ByteArray? = null,
+    ): List<String> {
         val base = normalizedBase(baseUrl)
+        val http = clientForCloud(certPinSha256)
         val req = Request.Builder()
             .url("$base/v1/rooms/$roomId/devices")
             .header("Authorization", "Bearer $authToken")
             .get()
             .build()
-        client.newCall(req).execute().use { resp ->
+        http.newCall(req).execute().use { resp ->
             if (resp.code == 401) {
                 throw IOException("同步口令验证未通过，请确认两端填写了完全一致的口令")
             }
@@ -248,24 +282,34 @@ class MiennaSyncClient(
         }
     }
 
-    fun downloadCloudBytes(url: String, authToken: String): ByteArray? {
+    fun downloadCloudBytes(
+        url: String,
+        authToken: String,
+        certPinSha256: ByteArray? = null,
+    ): ByteArray? {
+        val http = clientForCloud(certPinSha256)
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $authToken")
             .get()
             .build()
-        return client.newCall(req).execute().use { resp ->
+        return http.newCall(req).execute().use { resp ->
             if (resp.isSuccessful) resp.body.bytes() else null
         }
     }
 
-    fun cloudCoverExists(url: String, authToken: String): Boolean {
+    fun cloudCoverExists(
+        url: String,
+        authToken: String,
+        certPinSha256: ByteArray? = null,
+    ): Boolean {
+        val http = clientForCloud(certPinSha256)
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $authToken")
             .head()
             .build()
-        return runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        return runCatching { http.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
     }
 
     fun uploadCloudBytes(
@@ -273,13 +317,15 @@ class MiennaSyncClient(
         authToken: String,
         bytes: ByteArray,
         isWebp: Boolean = false,
+        certPinSha256: ByteArray? = null,
     ) {
+        val http = clientForCloud(certPinSha256)
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $authToken")
             .put(bytes.toRequestBody(if (isWebp) webpMedia else gzipMedia))
             .build()
-        client.newCall(req).execute().use { resp ->
+        http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("云同步上传失败: HTTP ${resp.code}")
             }
@@ -287,6 +333,65 @@ class MiennaSyncClient(
     }
 
     companion object {
+        /**
+         * 解析云同步服务器地址与可选 `#pin=<64位SHA-256十六进制>` 证书指纹，
+         * 与 Mienna PC Rust 端 `parse_cloud_url_and_pin` 完全一致。
+         */
+        fun parseCloudUrlAndPin(rawUrl: String): CloudEndpoint {
+            val trimmed = rawUrl.trim()
+            val hashIdx = trimmed.indexOf('#')
+            val urlPart = (if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed).trim()
+            val fragPart = if (hashIdx >= 0) trimmed.substring(hashIdx + 1).trim() else ""
+
+            val base = MiennaPairUriParser.normalizeBaseUrl(urlPart)
+            if (base.isEmpty() ||
+                (!base.startsWith("http://", ignoreCase = true) && !base.startsWith("https://", ignoreCase = true))
+            ) {
+                throw IOException("请填写有效的云同步服务器地址（以 https:// 或 http:// 开头）")
+            }
+
+            if (fragPart.isEmpty()) {
+                return CloudEndpoint(baseUrl = base, certPinSha256 = null)
+            }
+
+            val pinValue = fragPart.split('&')
+                .mapNotNull { pair ->
+                    val eq = pair.indexOf('=')
+                    if (eq > 0 && pair.substring(0, eq).equals("pin", ignoreCase = true)) {
+                        pair.substring(eq + 1)
+                    } else {
+                        null
+                    }
+                }
+                .firstOrNull()
+                ?: fragPart
+
+            val pinBytes = decodeHex32(pinValue)
+                ?: throw IOException("证书指纹格式无效（应为 64 位 SHA-256 十六进制）")
+
+            if (!base.startsWith("https://", ignoreCase = true)) {
+                throw IOException("使用 #pin 证书指纹固定时，服务器地址必须为 https://")
+            }
+
+            return CloudEndpoint(baseUrl = base, certPinSha256 = pinBytes)
+        }
+
+        private fun decodeHex32(raw: String): ByteArray? {
+            val cleaned = raw.trim()
+                .removePrefix("sha256:")
+                .removePrefix("SHA256:")
+                .filter { it != ':' && it != '-' && !it.isWhitespace() }
+            if (cleaned.length != 64) return null
+            val out = ByteArray(32)
+            for (i in 0 until 32) {
+                val hi = Character.digit(cleaned[i * 2], 16)
+                val lo = Character.digit(cleaned[i * 2 + 1], 16)
+                if (hi < 0 || lo < 0) return null
+                out[i] = ((hi shl 4) or lo).toByte()
+            }
+            return out
+        }
+
         /**
          * 本地从同步口令确定性派生房间号（24 位小写 hex）与认证令牌（64 位小写 hex），
          * 与 Mienna PC Rust 端 `derive_cloud_room_and_token` 逐字节一致。
@@ -308,6 +413,11 @@ class MiennaSyncClient(
         }
     }
 }
+
+data class CloudEndpoint(
+    val baseUrl: String,
+    val certPinSha256: ByteArray?,
+)
 
 @Serializable
 data class CloudDeviceItem(

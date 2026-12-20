@@ -263,12 +263,9 @@ class MiennaSyncService(
     suspend fun syncViaCloudRelay(): MiennaSyncReport =
         syncMutex.withLock {
             withContext(Dispatchers.IO) {
-                val base = MiennaPairUriParser.normalizeBaseUrl(preferences.cloudRelayUrl.get())
-                if (base.isEmpty() ||
-                    (!base.startsWith("http://", ignoreCase = true) && !base.startsWith("https://", ignoreCase = true))
-                ) {
-                    throw IOException("请填写有效的云同步服务器地址（以 https:// 或 http:// 开头）")
-                }
+                val endpoint = MiennaSyncClient.parseCloudUrlAndPin(preferences.cloudRelayUrl.get())
+                val base = endpoint.baseUrl
+                val certPin = endpoint.certPinSha256
                 val pass = preferences.cloudRelayPassphrase.get().trim()
                 if (pass.length < 4) {
                     throw IOException("同步口令至少需要 4 个字符")
@@ -276,15 +273,15 @@ class MiennaSyncService(
                 val (roomId, authToken) = MiennaSyncClient.deriveCloudRoomAndToken(pass)
 
                 val report = runRelayTransportSync(
-                    listPeerFiles = { client.listCloudPeerFiles(base, roomId, authToken) },
+                    listPeerFiles = { client.listCloudPeerFiles(base, roomId, authToken, certPin) },
                     downloadPeerFile = { fname ->
-                        client.downloadCloudBytes("$base/v1/rooms/$roomId/devices/$fname", authToken)
+                        client.downloadCloudBytes("$base/v1/rooms/$roomId/devices/$fname", authToken, certPin)
                     },
                     downloadCover = { hash ->
-                        client.downloadCloudBytes("$base/v1/rooms/$roomId/covers/$hash.webp", authToken)
+                        client.downloadCloudBytes("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
                     },
                     coverExists = { hash ->
-                        client.cloudCoverExists("$base/v1/rooms/$roomId/covers/$hash.webp", authToken)
+                        client.cloudCoverExists("$base/v1/rooms/$roomId/covers/$hash.webp", authToken, certPin)
                     },
                     uploadCover = { hash, bytes ->
                         client.uploadCloudBytes(
@@ -292,6 +289,7 @@ class MiennaSyncService(
                             authToken,
                             bytes,
                             isWebp = true,
+                            certPinSha256 = certPin,
                         )
                     },
                     uploadSelfFile = { fname, bytes ->
@@ -300,6 +298,7 @@ class MiennaSyncService(
                             authToken,
                             bytes,
                             isWebp = false,
+                            certPinSha256 = certPin,
                         )
                     },
                 )

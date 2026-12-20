@@ -202,5 +202,19 @@ class MiennaSyncTest {
         assertEquals(64, tok1.length)
         assertTrue(room1.all { it in '0'..'9' || it in 'a'..'f' })
         assertTrue(tok1.all { it in '0'..'9' || it in 'a'..'f' })
+
+        val hex64 = "a1b2c3d4".repeat(8)
+        val pinned = MiennaSyncClient.parseCloudUrlAndPin("https://69.12.91.97:5015/#pin=$hex64")
+        assertEquals("https://69.12.91.97:5015", pinned.baseUrl)
+        assertEquals(32, pinned.certPinSha256?.size)
+
+        val plain = MiennaSyncClient.parseCloudUrlAndPin("https://relay.example.com/")
+        assertEquals("https://relay.example.com", plain.baseUrl)
+        assertNull(plain.certPinSha256)
+
+        val shareWithPin = MiennaPairUriParser.parseCloudShareUri(
+            "mienna-cloud://sync?url=https%3A%2F%2F69.12.91.97%3A5015%23pin%3D$hex64&pass=my-pass",
+        )
+        assertEquals("https://69.12.91.97:5015#pin=$hex64", shareWithPin?.baseUrl)
     }
 }
