@@ -26,6 +26,7 @@ import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.source.local.isLocal
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -79,14 +80,12 @@ abstract class SearchViewModel(
     }
 
     open fun getEnabledSources(): List<Source> {
-        return sourceManager.getAll()
-            .filter { it.lang in enabledLanguages && "${it.id}" !in disabledSources }
-            .sortedWith(
-                compareBy(
-                    { "${it.id}" !in pinnedSources },
-                    { "${it.name.lowercase()} (${it.lang})" },
-                ),
-            )
+        return filterEnabledGlobalSearchSources(
+            sources = sourceManager.getAll(),
+            enabledLanguages = enabledLanguages,
+            disabledSources = disabledSources,
+            pinnedSources = pinnedSources,
+        )
     }
 
     private fun getSelectedSources(): List<Source> {
@@ -158,10 +157,11 @@ abstract class SearchViewModel(
                             source.getSearchManga(1, query, source.getFilterList())
                         }
 
-                        val titles = page.mangas
+                        val remoteManga = page.mangas
                             .map { it.toDomainManga(source.id) }
                             .distinctBy { it.url }
-                            .let { networkToLocalManga(it) }
+                        val titles = networkToLocalManga(remoteManga)
+                            .zip(remoteManga, ::mergeTransientSearchMemo)
 
                         if (isActive) {
                             updateItem(source, SearchItemResult.Success(titles))
@@ -218,6 +218,30 @@ abstract class SearchViewModel(
     sealed interface Dialog {
         data class Migrate(val target: Manga, val current: Manga) : Dialog
     }
+}
+
+internal fun filterEnabledGlobalSearchSources(
+    sources: List<Source>,
+    enabledLanguages: Set<String>,
+    disabledSources: Set<String>,
+    pinnedSources: Set<String>,
+): List<Source> {
+    return sources
+        // 与 GetEnabledSources 一致：本地图源 lang = "other"，默认不在 enabledLanguages 里，
+        // 若按语言过滤会把它从全局搜索中彻底排除。
+        .filter { (it.isLocal() || it.lang in enabledLanguages) && "${it.id}" !in disabledSources }
+        .sortedWith(
+            compareBy(
+                { "${it.id}" !in pinnedSources },
+                { "${it.name.lowercase()} (${it.lang})" },
+            ),
+        )
+}
+
+internal fun mergeTransientSearchMemo(local: Manga, remote: Manga): Manga {
+    // 匹配篇目等属于单次搜索的临时元数据；已在书架中的作品在入库时保留数据库记录，
+    // 这里把当次搜索命中的 memo 透传给展示项，与 SourcePagingSource 保持一致。
+    return if (local.memo == remote.memo) local else local.copy(memo = remote.memo)
 }
 
 internal fun MutableStateFlow<SearchViewModel.State>.updateSearchItem(
