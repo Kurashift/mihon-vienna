@@ -51,6 +51,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
@@ -327,6 +328,11 @@ class ReaderViewModel @JvmOverloads constructor(
             }
             .launchIn(viewModelScope)
 
+        readerPreferences.loopLocalChapters.changes()
+            .drop(1)
+            .onEach { refreshAdjacentChapters() }
+            .launchIn(viewModelScope)
+
         if (hasValidArgs) {
             viewModelScope.launch { init() }
         }
@@ -468,10 +474,15 @@ class ReaderViewModel @JvmOverloads constructor(
         }
 
         val chapterPos = chapterList.indexOf(chapter)
+        val (prevChapter, nextChapter) = resolveAdjacentChapters(
+            chapters = chapterList,
+            currentIndex = chapterPos,
+            loopForward = shouldLoopLocalChapters(),
+        )
         val newChapters = ViewerChapters(
             chapter,
-            chapterList.getOrNull(chapterPos - 1),
-            chapterList.getOrNull(chapterPos + 1),
+            prevChapter,
+            nextChapter,
         )
 
         withUIContext {
@@ -790,24 +801,40 @@ class ReaderViewModel @JvmOverloads constructor(
         chapterPageIndex = pageIndex
     }
 
+    private fun shouldLoopLocalChapters(): Boolean {
+        return manga?.isLocal() == true && readerPreferences.loopLocalChapters.get()
+    }
+
+    private fun refreshAdjacentChapters() {
+        if (manga?.isLocal() != true) return
+        val current = state.value.viewerChapters ?: return
+        val chapterPos = chapterList.indexOf(current.currChapter)
+        if (chapterPos == -1) return
+        val (prevChapter, nextChapter) = resolveAdjacentChapters(
+            chapters = chapterList,
+            currentIndex = chapterPos,
+            loopForward = shouldLoopLocalChapters(),
+        )
+        if (prevChapter == current.prevChapter && nextChapter == current.nextChapter) return
+        val updated = ViewerChapters(current.currChapter, prevChapter, nextChapter)
+        mutableState.update {
+            updated.ref()
+            it.viewerChapters?.unref()
+            it.copy(viewerChapters = updated)
+        }
+        eventChannel.trySend(Event.ReloadViewerChapters)
+    }
+
     private fun getChapterEntryDirection(
         selectedChapterId: Long,
         previousChapterId: Long?,
     ): ChapterEntryDirection {
-        if (previousChapterId == null || selectedChapterId == previousChapterId) {
-            return ChapterEntryDirection.Direct
-        }
-        val previousChapterIndex = chapterList.indexOfFirst { it.chapter.id == previousChapterId }
-        val selectedChapterIndex = chapterList.indexOfFirst { it.chapter.id == selectedChapterId }
-        if (previousChapterIndex == -1 || selectedChapterIndex == -1) {
-            return ChapterEntryDirection.Direct
-        }
-
-        return if (selectedChapterIndex < previousChapterIndex) {
-            ChapterEntryDirection.Backward
-        } else {
-            ChapterEntryDirection.Forward
-        }
+        return resolveChapterEntryDirection(
+            selectedChapterId = selectedChapterId,
+            previousChapterId = previousChapterId,
+            chapterIds = chapterList.mapNotNull { it.chapter.id },
+            loopForward = shouldLoopLocalChapters(),
+        )
     }
 
     private suspend fun persistLatestChapterProgress(
@@ -1755,6 +1782,47 @@ internal fun randomPoolCandidateGroups(candidates: List<Chapter>): List<List<Cha
         .values
         .shuffled()
         .map { it.shuffled() }
+}
+
+internal fun resolveAdjacentChapters(
+    chapters: List<ReaderChapter>,
+    currentIndex: Int,
+    loopForward: Boolean,
+): Pair<ReaderChapter?, ReaderChapter?> {
+    if (currentIndex !in chapters.indices) return null to null
+    val prev = chapters.getOrNull(currentIndex - 1)
+    val next = chapters.getOrNull(currentIndex + 1)
+        ?: chapters.firstOrNull()?.takeIf { loopForward && chapters.size > 1 }
+    return prev to next
+}
+
+internal fun resolveChapterEntryDirection(
+    selectedChapterId: Long,
+    previousChapterId: Long?,
+    chapterIds: List<Long>,
+    loopForward: Boolean,
+): ChapterEntryDirection {
+    if (previousChapterId == null || selectedChapterId == previousChapterId) {
+        return ChapterEntryDirection.Direct
+    }
+    val previousChapterIndex = chapterIds.indexOf(previousChapterId)
+    val selectedChapterIndex = chapterIds.indexOf(selectedChapterId)
+    if (previousChapterIndex == -1 || selectedChapterIndex == -1) {
+        return ChapterEntryDirection.Direct
+    }
+    if (
+        loopForward &&
+        chapterIds.size > 1 &&
+        previousChapterIndex == chapterIds.lastIndex &&
+        selectedChapterIndex == 0
+    ) {
+        return ChapterEntryDirection.Forward
+    }
+    return if (selectedChapterIndex < previousChapterIndex) {
+        ChapterEntryDirection.Backward
+    } else {
+        ChapterEntryDirection.Forward
+    }
 }
 
 internal fun goodDoujinRandomPoolCandidates(
