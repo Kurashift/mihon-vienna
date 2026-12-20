@@ -255,6 +255,11 @@
         </service>
 
         <service
+            android:name=".data.mienna.MiennaLanShareService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
             android:enabled="false"
             android:exported="false">

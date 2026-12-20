@@ -2,9 +2,11 @@ package eu.kanade.tachiyomi.data.mienna
 
 import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.net.InetAddress
 
 class MiennaSyncTest {
 
@@ -165,5 +167,18 @@ class MiennaSyncTest {
         val gz = MiennaSyncMapper.gzipCompress(plain)
         assertEquals("hello-mienna-sync-v2", MiennaSyncMapper.gzipDecompress(gz).decodeToString())
         assertEquals(64, MiennaSyncMapper.sha256Hex(plain).length)
+    }
+
+    @Test
+    fun `lan server private ip allowlist and constant time token guard work`() {
+        assertTrue(MiennaLanServer.isPrivateOrLoopback(InetAddress.getByName("127.0.0.1")))
+        assertTrue(MiennaLanServer.isPrivateOrLoopback(InetAddress.getByName("192.168.1.109")))
+        assertTrue(MiennaLanServer.isPrivateOrLoopback(InetAddress.getByName("10.0.0.5")))
+        assertTrue(MiennaLanServer.isPrivateOrLoopback(InetAddress.getByName("100.64.10.2")))
+        assertFalse(MiennaLanServer.isPrivateOrLoopback(InetAddress.getByName("8.8.8.8")))
+
+        assertTrue(MiennaLanServer.constantTimeEquals("abc123", "abc123"))
+        assertFalse(MiennaLanServer.constantTimeEquals("abc123", "abc124"))
+        assertFalse(MiennaLanServer.constantTimeEquals("", ""))
     }
 }

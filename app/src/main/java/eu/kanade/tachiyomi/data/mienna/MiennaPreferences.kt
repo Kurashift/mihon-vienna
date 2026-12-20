@@ -1,9 +1,13 @@
 package eu.kanade.tachiyomi.data.mienna
 
 import tachiyomi.core.common.preference.PreferenceStore
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URI
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 import java.util.UUID
 
 data class MiennaPairConfig(
@@ -118,6 +122,33 @@ class MiennaPreferences(
 
     val lastRelaySyncSummary = preferenceStore.getString("mienna_relay_last_sync_summary", "")
 
+    /** 手机主库局域网共享服务端端口（默认 14281，避开 PC 默认 14280）。 */
+    val sharePort = preferenceStore.getInt("mienna_share_port", DEFAULT_SHARE_PORT)
+
+    /** 手机主库局域网共享服务端 Bearer Token。 */
+    val shareToken = preferenceStore.getString("mienna_share_token", "")
+
+    fun getOrCreateShareToken(): String {
+        val existing = shareToken.get().trim()
+        if (existing.length >= 16) return existing
+        return rotateShareToken()
+    }
+
+    fun rotateShareToken(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { String.format("%02x", it) }
+        shareToken.set(hex)
+        return hex
+    }
+
+    fun buildPhonePairUri(host: String, deviceName: String): String {
+        val port = sharePort.get().coerceIn(1024, 65535)
+        val token = getOrCreateShareToken()
+        val encodedName = URLEncoder.encode(deviceName, StandardCharsets.UTF_8.name())
+        return "mienna-phone://pair?host=$host&port=$port&token=$token&name=$encodedName"
+    }
+
     fun isConfigured(): Boolean {
         return baseUrl.get().isNotBlank() && bearerToken.get().isNotBlank()
     }
@@ -163,5 +194,26 @@ class MiennaPreferences(
 
     companion object {
         const val DEFAULT_MOBILE_MAX_WIDTH = 1280
+        const val DEFAULT_SHARE_PORT = 14281
+
+        /** 探测手机当前优先局域网 IPv4（优先 192.168 / 10 / 172.16-31 / 100.64-127）。 */
+        fun detectLocalLanIp(): String {
+            var fallback: String? = null
+            runCatching {
+                val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+                for (iface in interfaces.toList()) {
+                    if (!iface.isUp || iface.isLoopback) continue
+                    for (addr in iface.inetAddresses.toList()) {
+                        if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                        val ip = addr.hostAddress ?: continue
+                        if (ip.startsWith("192.168.") || ip.startsWith("10.")) {
+                            return ip
+                        }
+                        if (fallback == null) fallback = ip
+                    }
+                }
+            }
+            return fallback ?: "127.0.0.1"
+        }
     }
 }

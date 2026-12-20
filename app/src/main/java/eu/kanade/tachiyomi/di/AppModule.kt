@@ -41,6 +41,7 @@ import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferService
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
+import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncClient
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.data.saver.ImageSaver
@@ -306,6 +307,22 @@ class AppModule(
                 mangaMarkStore = get(),
                 categoryRepository = get(),
                 localChapterCoverManager = get(),
+            )
+        }
+        addSingletonFactory {
+            MiennaLanServer(
+                context = app,
+                preferences = get(),
+                sourceManager = get(),
+                mangaRepository = get(),
+                chapterRepository = get(),
+                historyRepository = get(),
+                categoryRepository = get(),
+                goodDoujinStore = get(),
+                mangaMarkStore = get(),
+                localCoverManager = get(),
+                localChapterCoverManager = get(),
+                localFileSystem = get(),
             )
         }
     }

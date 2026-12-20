@@ -1706,4 +1706,13 @@
     <string name="mienna_unmatched_paths">Unmatched paths</string>
     <string name="mienna_unmatched_none">All paths matched</string>
     <string name="mienna_unmatched_count">%1$d unmatched</string>
+    <string name="mienna_group_share_phone">Share phone library to PC</string>
+    <string name="mienna_share_notification_title">Mienna LAN sharing active</string>
+    <string name="mienna_share_toggle">Enable LAN sharing</string>
+    <string name="mienna_share_running">Running · %1$s</string>
+    <string name="mienna_share_stopped">Stopped</string>
+    <string name="mienna_share_copy_pair">Copy phone pairing link</string>
+    <string name="mienna_share_copied">Copied pairing link</string>
+    <string name="mienna_share_rotate_token">Rotate sharing token</string>
+    <string name="mienna_share_token_rotated">Token rotated</string>
 </resources>

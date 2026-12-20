@@ -1,5 +1,9 @@
 package eu.kanade.presentation.more.settings.screen
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -12,6 +16,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +29,8 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.util.relativeTimeSpanString
+import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
+import eu.kanade.tachiyomi.data.mienna.MiennaLanShareService
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
@@ -56,10 +63,13 @@ object SettingsMiennaScreen : SearchableSettings {
     override fun getPreferences(): List<Preference> {
         val preferences = remember { Injekt.get<MiennaPreferences>() }
         val syncService = remember { Injekt.get<MiennaSyncService>() }
+        val lanServer = remember { Injekt.get<MiennaLanServer>() }
         val context = LocalContext.current
         val navigator = LocalNavigator.currentOrThrow
         val scope = rememberCoroutineScope()
 
+        val shareState by lanServer.state.collectAsState()
+        val shareToken by preferences.shareToken.collectAsState()
         val baseUrl by preferences.baseUrl.collectAsState()
         val bearerToken by preferences.bearerToken.collectAsState()
         val deviceName by preferences.deviceName.collectAsState()
@@ -233,8 +243,58 @@ object SettingsMiennaScreen : SearchableSettings {
         }
 
         val unmatchedCount = lastUnmatchedReport.lines().count { it.isNotBlank() }
+        val shareStatusSubtitle = when {
+            shareState.running -> stringResource(MR.strings.mienna_share_running, shareState.baseUrl)
+            shareState.error != null -> shareState.error
+            else -> stringResource(MR.strings.mienna_share_stopped)
+        }
+        val effectiveShareToken = shareToken.ifBlank { preferences.getOrCreateShareToken() }
 
         return listOf(
+            Preference.PreferenceGroup(
+                title = stringResource(MR.strings.mienna_group_share_phone),
+                preferenceItems = persistentListOf(
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.mienna_share_toggle),
+                        subtitle = shareStatusSubtitle,
+                        onClick = {
+                            if (shareState.running) {
+                                MiennaLanShareService.stop(context)
+                            } else {
+                                MiennaLanShareService.start(context)
+                            }
+                        },
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.mienna_share_copy_pair),
+                        subtitle = if (shareState.running) {
+                            "${shareState.baseUrl} · ${effectiveShareToken.take(6)}…"
+                        } else {
+                            "mienna-phone://pair?… (${effectiveShareToken.take(6)}…)"
+                        },
+                        onClick = {
+                            val host = if (shareState.running) {
+                                shareState.hostIp
+                            } else {
+                                MiennaPreferences.detectLocalLanIp()
+                            }
+                            val name = Build.MODEL?.trim().takeUnless { it.isNullOrEmpty() } ?: "Mihon Vienna"
+                            val uri = preferences.buildPhonePairUri(host, name)
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("mienna-phone-pair", uri))
+                            context.toast(MR.strings.mienna_share_copied)
+                        },
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.mienna_share_rotate_token),
+                        subtitle = stringResource(MR.strings.mienna_token_configured, effectiveShareToken.take(6)),
+                        onClick = {
+                            preferences.rotateShareToken()
+                            context.toast(MR.strings.mienna_share_token_rotated)
+                        },
+                    ),
+                ),
+            ),
             Preference.PreferenceGroup(
                 title = stringResource(MR.strings.mienna_group_connection),
                 preferenceItems = persistentListOf(

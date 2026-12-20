@@ -94,6 +94,10 @@ object Notifications {
     const val CHANNEL_APP_UPDATE = "app_update_channel"
     const val ID_APP_UPDATE = -701
 
+    /** Notification channel and id used by Mienna LAN phone-library sharing service. */
+    const val CHANNEL_MIENNA_LAN_SHARE = "mienna_lan_share_channel"
+    const val ID_MIENNA_LAN_SHARE = -1001
+
     private val deprecatedChannels = listOf(
         "downloader_channel",
         "downloader_complete_channel",
@@ -208,6 +212,10 @@ object Notifications {
                 buildNotificationChannel(CHANNEL_AUDIO_DOWNLOADER_ERROR, IMPORTANCE_LOW) {
                     setName(context.stringResource(MR.strings.channel_errors))
                     setGroup(GROUP_AUDIO_DOWNLOADER)
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_MIENNA_LAN_SHARE, IMPORTANCE_LOW) {
+                    setName(context.stringResource(MR.strings.mienna_share_notification_title))
                     setShowBadge(false)
                 },
             ),
