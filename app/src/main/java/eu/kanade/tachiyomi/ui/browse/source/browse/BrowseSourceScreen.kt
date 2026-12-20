@@ -100,6 +100,7 @@ import eu.kanade.presentation.browse.BrowseSourceContent
 import eu.kanade.presentation.browse.MissingSourceScreen
 import eu.kanade.presentation.browse.components.BROWSE_FAB_ANCHOR_ID
 import eu.kanade.presentation.browse.components.BrowseSourceToolbar
+import eu.kanade.presentation.browse.components.LocalSyncMenuState
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
 import eu.kanade.presentation.components.ClearHistoryDialog
 import eu.kanade.presentation.components.CoachAnnotation
@@ -123,6 +124,9 @@ import eu.kanade.presentation.util.AssistContentScreen
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferJob
 import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
+import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.audio.AudioBrowseScreen
 import eu.kanade.tachiyomi.ui.browse.OnlineSourceCenterScreen
@@ -137,6 +141,7 @@ import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.manga.ChapterScope
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.manga.opensGoodDoujinJump
+import eu.kanade.tachiyomi.ui.setting.SettingsScreen
 import eu.kanade.tachiyomi.ui.webview.WebViewScreen
 import eu.kanade.tachiyomi.util.system.isBenchmarkBuildType
 import eu.kanade.tachiyomi.util.system.showSnackbarReplacing
@@ -162,6 +167,7 @@ import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.LoadingScreen
+import tachiyomi.presentation.core.util.collectAsState
 import tachiyomi.source.local.LocalSource
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -402,6 +408,21 @@ data class BrowseSourceScreen(
         }
 
         val basePreferences = remember { Injekt.get<BasePreferences>() }
+        val miennaPreferences = remember { Injekt.get<MiennaPreferences>() }
+        val miennaSyncService = remember { Injekt.get<MiennaSyncService>() }
+        val miennaLanServer = remember { Injekt.get<MiennaLanServer>() }
+        val miennaCloudEnabled by miennaPreferences.cloudRelayEnabled.collectAsState()
+        val miennaLanUrl by miennaPreferences.baseUrl.collectAsState()
+        val miennaLanToken by miennaPreferences.bearerToken.collectAsState()
+        val miennaActiveChannel by miennaSyncService.activeSyncChannel.collectAsStateWithLifecycle()
+        val miennaShareState by miennaLanServer.state.collectAsStateWithLifecycle()
+        val localSyncMenuState = when {
+            miennaActiveChannel != null -> LocalSyncMenuState.SYNCING
+            miennaCloudEnabled ||
+                miennaShareState.running ||
+                (miennaLanUrl.isNotBlank() && miennaLanToken.isNotBlank()) -> LocalSyncMenuState.ACTIVE
+            else -> LocalSyncMenuState.OFF
+        }
         // The first-use coach marks for the bottom-start FAB: only the local library carries the
         // random gestures the bubble teaches, and they run once per install ever.
         val fabCoachState = if (viewModel.source is LocalSource &&
@@ -440,6 +461,10 @@ data class BrowseSourceScreen(
                         onImportLocalChapters = onImportLocalChapters,
                         onChapterTitleTranslations = { showChapterTitleTranslations = true }
                             .takeIf { viewModel.source is LocalSource },
+                        localSyncMenuState = localSyncMenuState,
+                        onOpenMultiDeviceSync = {
+                            navigator.push(SettingsScreen(SettingsScreen.Destination.Mienna))
+                        }.takeIf { viewModel.source is LocalSource },
                         onClearHistoryClick = { viewModel.setDialog(BrowseSourceViewModel.Dialog.ClearHistory) },
                         onSearch = viewModel::search,
                         selectedCount = selection.size,

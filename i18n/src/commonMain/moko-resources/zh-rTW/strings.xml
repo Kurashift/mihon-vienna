@@ -1523,8 +1523,11 @@
     <string name="mienna_not_paired">未設定</string>
     <string name="mienna_paste_pair_uri">貼上配對碼</string>
     <string name="mienna_paste_pair_uri_hint">mienna://pair?…</string>
-    <string name="mienna_paste_cloud_code">匯入雲同步碼</string>
+    <string name="mienna_paste_cloud_code">貼上同步碼</string>
     <string name="mienna_paste_cloud_code_hint">mienna-cloud://sync?…</string>
+    <string name="mienna_scan_qr">掃碼匯入</string>
+    <string name="mienna_camera_permission_denied">需要相機權限才能掃碼</string>
+    <string name="label_import_export">匯入與匯出</string>
     <string name="mienna_pair_uri_invalid">格式無效</string>
     <string name="mienna_base_url">Mienna 位址</string>
     <string name="mienna_bearer_token">配對金鑰</string>
@@ -1540,6 +1543,7 @@
     <string name="mienna_quality_960">960px</string>
     <string name="mienna_sync_now">立即同步</string>
     <string name="mienna_syncing">同步中…</string>
+    <string name="mienna_syncing_short">正在同步</string>
     <string name="mienna_never_synced">尚未同步</string>
     <string name="mienna_sync_done">已同步 · 上傳 %1$d · 更新 %2$d</string>
     <string name="mienna_sync_failed">同步失敗：%1$s</string>

@@ -346,6 +346,9 @@ dependencies {
     // String similarity
     implementation(libs.stringSimilarity)
 
+    // QR code decoding (pure Java, offline, no GMS dependency)
+    implementation(libs.zxing.core)
+
     // Tests
     testImplementation(libs.bundles.test)
     testRuntimeOnly(libs.junit.platform.launcher)

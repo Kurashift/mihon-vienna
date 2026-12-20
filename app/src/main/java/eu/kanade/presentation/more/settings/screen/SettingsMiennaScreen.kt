@@ -1,9 +1,13 @@
 package eu.kanade.presentation.more.settings.screen
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -35,7 +39,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.LinkOff
-import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
@@ -77,6 +81,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.components.AppBar
@@ -183,8 +188,31 @@ object SettingsMiennaScreen : SearchableSettings {
         var isTestingLan by remember { mutableStateOf(false) }
         var showLanPairDialog by remember { mutableStateOf(false) }
         var showCloudCodeDialog by remember { mutableStateOf(false) }
+        var showQrScanner by remember { mutableStateOf(false) }
         var showAdvancedDialog by remember { mutableStateOf(false) }
         var showUnmatchedDialog by remember { mutableStateOf(false) }
+
+        val cameraPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            if (granted) {
+                showQrScanner = true
+            } else {
+                context.toast(MR.strings.mienna_camera_permission_denied)
+            }
+        }
+
+        fun openQrScanner() {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                showQrScanner = true
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
 
         fun runVerifyLan() {
             if (isTestingLan || !preferences.isConfigured()) return
@@ -352,6 +380,7 @@ object SettingsMiennaScreen : SearchableSettings {
                                 preferences.cloudRelayEnabled.set(false)
                                 context.toast(MR.strings.mienna_cloud_disabled)
                             },
+                            onScanQr = ::openQrScanner,
                             onImportCode = { showCloudCodeDialog = true },
                         )
 
@@ -363,6 +392,7 @@ object SettingsMiennaScreen : SearchableSettings {
                             lastSyncAt = lastSyncAt,
                             shareRunning = shareState.running,
                             shareUrl = shareState.baseUrl,
+                            onScanQr = ::openQrScanner,
                             onPastePairCode = { showLanPairDialog = true },
                             onOpenLibrary = {
                                 (navigator.parent ?: navigator).push(BrowseSourceScreen(MiennaLanSource.ID, null))
@@ -395,6 +425,33 @@ object SettingsMiennaScreen : SearchableSettings {
                     }
                 }
             }
+        }
+
+        if (showQrScanner) {
+            MiennaQrScannerDialog(
+                onDismiss = { showQrScanner = false },
+                onResult = { raw ->
+                    showQrScanner = false
+                    val cloudParsed = MiennaPairUriParser.parseCloudShareUri(raw)
+                    if (cloudParsed != null) {
+                        preferences.applyCloudConfig(cloudParsed)
+                        cloudUrlDraft = cloudParsed.baseUrl
+                        cloudPassDraft = cloudParsed.passphrase
+                        activeTab = SyncTab.CLOUD
+                        context.toast(MR.strings.mienna_cloud_applied)
+                        runCloudSync()
+                        return@MiennaQrScannerDialog
+                    }
+                    val lanParsed = MiennaPairUriParser.parse(raw)
+                    if (lanParsed != null) {
+                        preferences.applyPairConfig(lanParsed)
+                        activeTab = SyncTab.LAN
+                        runVerifyLan()
+                        return@MiennaQrScannerDialog
+                    }
+                    context.toast(MR.strings.mienna_pair_uri_invalid)
+                },
+            )
         }
 
         if (showCloudCodeDialog) {
@@ -669,6 +726,7 @@ private fun CloudSyncTabContent(
     canSync: Boolean,
     onSyncNow: () -> Unit,
     onDisable: () -> Unit,
+    onScanQr: () -> Unit,
     onImportCode: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -775,17 +833,28 @@ private fun CloudSyncTabContent(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(
-                    onClick = onImportCode,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.QrCode2,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(text = stringResource(MR.strings.mienna_paste_cloud_code))
+                    FilledTonalButton(
+                        onClick = onScanQr,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCodeScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(text = stringResource(MR.strings.mienna_scan_qr))
+                    }
+                    OutlinedButton(
+                        onClick = onImportCode,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(text = stringResource(MR.strings.mienna_paste_cloud_code))
+                    }
                 }
             }
         }
@@ -801,6 +870,7 @@ private fun LanSyncTabContent(
     lastSyncAt: Long,
     shareRunning: Boolean,
     shareUrl: String,
+    onScanQr: () -> Unit,
     onPastePairCode: () -> Unit,
     onOpenLibrary: () -> Unit,
     onSyncLan: () -> Unit,
@@ -892,11 +962,28 @@ private fun LanSyncTabContent(
                         }
                     }
                 } else {
-                    FilledTonalButton(
-                        onClick = onPastePairCode,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(text = stringResource(MR.strings.mienna_paste_pair_uri))
+                        Button(
+                            onClick = onScanQr,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(text = stringResource(MR.strings.mienna_scan_qr))
+                        }
+                        OutlinedButton(
+                            onClick = onPastePairCode,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(text = stringResource(MR.strings.mienna_paste_pair_uri))
+                        }
                     }
                 }
             }

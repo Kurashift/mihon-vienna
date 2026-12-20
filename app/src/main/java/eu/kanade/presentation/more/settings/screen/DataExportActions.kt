@@ -40,7 +40,7 @@ internal object DataExportActions {
         )
 
         return Preference.PreferenceItem.TextPreference(
-            title = stringResource(MR.strings.local_library_chapter_title_translations),
+            title = stringResource(MR.strings.chapter_title_translations_short),
             onClick = { showDialog = true },
         )
     }
