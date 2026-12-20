@@ -425,4 +425,101 @@ class MiennaSyncTest {
         )
         assertEquals(50_000L, pcOnly)
     }
+
+    @Test
+    fun `explicit custom cover guard blocks auto-generated covers and preserves page pointers`() {
+        val emptyMemo = JsonObject(emptyMap())
+        // 无 mienna_custom_cover_at 且无 CoverCache 自定义文件 -> 绝不当作用户自定义封面导出
+        assertFalse(MiennaSyncMapper.isExplicitCustomCover(emptyMemo, hasCoverCacheCustomFile = false))
+        assertTrue(MiennaSyncMapper.isExplicitCustomCover(emptyMemo, hasCoverCacheCustomFile = true))
+
+        val withPointer = MiennaSyncMapper.withCustomCoverMeta(
+            memo = emptyMemo,
+            updatedAtMs = 1_750_000_000_000L,
+            coverHash = "a1b2c3d4e5f60708a1b2c3d4e5f60708",
+            sourceChapterRel = "Oouso\\Vol1.cbz",
+            sourcePageIndex = 5L,
+        )
+        assertTrue(MiennaSyncMapper.isExplicitCustomCover(withPointer, hasCoverCacheCustomFile = false))
+        assertEquals(
+            1_750_000_000_000L,
+            MiennaSyncMapper.readMemoLong(withPointer, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT),
+        )
+        assertEquals(
+            "Oouso/Vol1.cbz",
+            MiennaSyncMapper.readMemoString(withPointer, MiennaSyncMapper.MEMO_KEY_COVER_CHAPTER_REL),
+        )
+        assertEquals(
+            5L,
+            MiennaSyncMapper.readMemoLong(withPointer, MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX),
+        )
+
+        // 同哈希不重复下载；更新时间戳才回写
+        val remoteHash = "11223344556677889900aabbccddeeff"
+        assertFalse(
+            MiennaSyncMapper.shouldApplyRemoteCover(
+                localCoverAtMs = 1_750_000_000_000L,
+                localCoverHash = remoteHash,
+                remoteCoverAtMs = 1_750_000_100_000L,
+                remoteCoverHash = remoteHash,
+                remoteHasPagePointer = false,
+                nowMs = 1_750_000_200_000L,
+            ),
+        )
+        assertFalse(
+            MiennaSyncMapper.shouldApplyRemoteCover(
+                localCoverAtMs = 1_750_000_100_000L,
+                localCoverHash = "aaaa1111bbbb2222cccc3333dddd4444",
+                remoteCoverAtMs = 1_750_000_000_000L,
+                remoteCoverHash = remoteHash,
+                remoteHasPagePointer = true,
+                nowMs = 1_750_000_200_000L,
+            ),
+        )
+        assertTrue(
+            MiennaSyncMapper.shouldApplyRemoteCover(
+                localCoverAtMs = 1_750_000_000_000L,
+                localCoverHash = "aaaa1111bbbb2222cccc3333dddd4444",
+                remoteCoverAtMs = 1_750_000_100_000L,
+                remoteCoverHash = remoteHash,
+                remoteHasPagePointer = true,
+                nowMs = 1_750_000_200_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `chapterFlags bitmask converts cleanly to and from Mienna prefs while preserving filter bits`() {
+        val filterBits = tachiyomi.domain.manga.model.Manga.CHAPTER_SHOW_UNREAD or
+            tachiyomi.domain.manga.model.Manga.CHAPTER_SHOW_BOOKMARKED
+        val customFlags = filterBits or
+            tachiyomi.domain.manga.model.Manga.CHAPTER_SORTING_CUSTOM or
+            tachiyomi.domain.manga.model.Manga.CHAPTER_SORT_ASC or
+            tachiyomi.domain.manga.model.Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
+
+        val (sortMode, sortDir, displayMode) = MiennaSyncMapper.chapterFlagsToMiennaPrefs(customFlags)
+        assertEquals("custom", sortMode)
+        assertEquals("asc", sortDir)
+        assertEquals("translated_and_original", displayMode)
+
+        // 写回 import_date + desc + translated_only，必须保留 filterBits 不丢
+        val updated = MiennaSyncMapper.applyMiennaChapterPrefsToFlags(
+            existingFlags = customFlags,
+            sortMode = "import_date",
+            sortDir = "desc",
+            displayMode = "translated_only",
+        )
+        assertEquals(
+            filterBits,
+            updated and
+                (
+                    tachiyomi.domain.manga.model.Manga.CHAPTER_UNREAD_MASK or
+                        tachiyomi.domain.manga.model.Manga.CHAPTER_BOOKMARKED_MASK
+                    ),
+        )
+        val (m2, d2, dm2) = MiennaSyncMapper.chapterFlagsToMiennaPrefs(updated)
+        assertEquals("import_date", m2)
+        assertEquals("desc", d2)
+        assertEquals("translated_only", dm2)
+    }
 }

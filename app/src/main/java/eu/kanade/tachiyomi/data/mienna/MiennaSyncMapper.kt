@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import tachiyomi.domain.manga.model.Manga
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -81,6 +82,12 @@ object MiennaSyncMapper {
 
     const val MEMO_KEY_SYNC_UID = "mienna_sync_uid"
     const val MEMO_KEY_REL_PATH = "mienna_rel_path"
+    const val MEMO_KEY_CUSTOM_COVER_AT = "mienna_custom_cover_at"
+    const val MEMO_KEY_CUSTOM_COVER_HASH = "mienna_custom_cover_hash"
+    const val MEMO_KEY_COVER_CHAPTER_REL = "mienna_cover_chapter_rel"
+    const val MEMO_KEY_COVER_PAGE_INDEX = "mienna_cover_page_index"
+    const val MEMO_KEY_CHAPTER_PREFS_AT = "mienna_chapter_prefs_at"
+    const val MEMO_KEY_CUSTOM_ORDER_AT = "mienna_custom_order_at"
 
     private val WORK_URL_REGEX = Regex("""^/api/v1/works/(\d+)$""")
     private val CHAPTER_URL_REGEX = Regex("""^/api/v1/chapters/(\d+)$""")
@@ -381,6 +388,77 @@ object MiennaSyncMapper {
         return memo[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    fun readMemoLong(memo: JsonObject, key: String): Long? {
+        return readMemoString(memo, key)?.toLongOrNull()
+    }
+
+    /**
+     * 严格判定作品是否拥有「用户显式设定的自定义主封面」：
+     * 仅在 `memo` 中带 `mienna_custom_cover_at > 0`（由 `editCover` 或同步写入）或
+     * `CoverCache` 中存在独立自定义封面文件时返回 `true`，
+     * 彻底屏蔽 `LocalSource.kt` 扫描全库自动生成的 `cover.jpg`，杜绝全库传图膨胀。
+     */
+    fun isExplicitCustomCover(memo: JsonObject, hasCoverCacheCustomFile: Boolean): Boolean {
+        val customAt = readMemoLong(memo, MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+        return customAt > 0L || hasCoverCacheCustomFile
+    }
+
+    /**
+     * 判定是否应将远端自定义封面回写到本机（使用钳位后的 LWW 时间戳 + 哈希去重）。
+     */
+    fun shouldApplyRemoteCover(
+        localCoverAtMs: Long,
+        localCoverHash: String?,
+        remoteCoverAtMs: Long,
+        remoteCoverHash: String?,
+        remoteHasPagePointer: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val cleanRemoteHash = remoteCoverHash?.trim().orEmpty()
+        val hasRemote = cleanRemoteHash.length >= 16 || remoteHasPagePointer
+        if (!hasRemote) return false
+        val clampedRemoteTs = clampRemoteTs(remoteCoverAtMs, nowMs)
+        if (clampedRemoteTs <= 0L) return false
+        if (cleanRemoteHash.length >= 16 && cleanRemoteHash == localCoverHash?.trim()) {
+            return false
+        }
+        return localCoverAtMs <= 0L || clampedRemoteTs > localCoverAtMs
+    }
+
+    /**
+     * 写入自定义封面元数据（更新时间戳、内容哈希与可选的零字节页指针）到 `memo`。
+     */
+    fun withCustomCoverMeta(
+        memo: JsonObject,
+        updatedAtMs: Long,
+        coverHash: String? = null,
+        sourceChapterRel: String? = null,
+        sourcePageIndex: Long? = null,
+    ): JsonObject {
+        val updated = LinkedHashMap(memo)
+        if (updatedAtMs > 0L) {
+            updated[MEMO_KEY_CUSTOM_COVER_AT] = JsonPrimitive(updatedAtMs)
+        }
+        val cleanHash = coverHash?.trim().orEmpty()
+        if (cleanHash.length >= 16) {
+            updated[MEMO_KEY_CUSTOM_COVER_HASH] = JsonPrimitive(cleanHash)
+        } else {
+            updated.remove(MEMO_KEY_CUSTOM_COVER_HASH)
+        }
+        val cleanRel = sourceChapterRel?.let(::normalizeRelPath)?.takeIf { it.isNotEmpty() }
+        if (cleanRel != null && sourcePageIndex != null && sourcePageIndex >= 0L) {
+            updated[MEMO_KEY_COVER_CHAPTER_REL] = JsonPrimitive(cleanRel)
+            updated[MEMO_KEY_COVER_PAGE_INDEX] = JsonPrimitive(sourcePageIndex)
+        } else if (sourceChapterRel == null && sourcePageIndex != null && sourcePageIndex >= 0L) {
+            updated.remove(MEMO_KEY_COVER_CHAPTER_REL)
+            updated[MEMO_KEY_COVER_PAGE_INDEX] = JsonPrimitive(sourcePageIndex)
+        } else {
+            updated.remove(MEMO_KEY_COVER_CHAPTER_REL)
+            updated.remove(MEMO_KEY_COVER_PAGE_INDEX)
+        }
+        return JsonObject(updated)
+    }
+
     fun withMiennaIdentity(memo: JsonObject, syncUid: String, relPath: String): JsonObject? {
         val cleanUid = syncUid.trim()
         val cleanRel = normalizeRelPath(relPath)
@@ -395,6 +473,77 @@ object MiennaSyncMapper {
         if (cleanRel.isNotEmpty()) {
             updated[MEMO_KEY_REL_PATH] = JsonPrimitive(cleanRel)
         }
+        return JsonObject(updated)
+    }
+
+    /**
+     * 将 Mihon `Manga.chapterFlags` 映射为 Mienna PC 的 `(sort_mode, sort_dir, display_mode)` 三元组。
+     */
+    fun chapterFlagsToMiennaPrefs(chapterFlags: Long): Triple<String, String, String> {
+        val sorting = Manga.normalizeChapterSorting(chapterFlags and Manga.CHAPTER_SORTING_MASK)
+        val sortMode = when (sorting) {
+            Manga.CHAPTER_SORTING_CUSTOM -> "custom"
+            Manga.CHAPTER_SORTING_UPLOAD_DATE -> "import_date"
+            else -> "alphabet"
+        }
+        val sortDir = if (sortMode == "custom" ||
+            (chapterFlags and Manga.CHAPTER_SORT_DIR_MASK) == Manga.CHAPTER_SORT_ASC
+        ) {
+            "asc"
+        } else {
+            "desc"
+        }
+        val displayMode = when (chapterFlags and Manga.CHAPTER_DISPLAY_MASK) {
+            Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY -> "translated_only"
+            Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL -> "translated_and_original"
+            Manga.CHAPTER_DISPLAY_NUMBER -> "chapter_number"
+            else -> "original_only"
+        }
+        return Triple(sortMode, sortDir, displayMode)
+    }
+
+    /**
+     * 将 Mienna PC 传回的篇目排序/显示偏好合入 `existingFlags`（严格保留未读/书签/下载等无关筛选位）。
+     */
+    fun applyMiennaChapterPrefsToFlags(
+        existingFlags: Long,
+        sortMode: String?,
+        sortDir: String?,
+        displayMode: String?,
+    ): Long {
+        var flags = existingFlags
+        when (sortMode?.trim()) {
+            "custom" -> {
+                flags = (flags and Manga.CHAPTER_SORTING_MASK.inv()) or Manga.CHAPTER_SORTING_CUSTOM
+                flags = (flags and Manga.CHAPTER_SORT_DIR_MASK.inv()) or Manga.CHAPTER_SORT_ASC
+            }
+            "import_date" -> {
+                flags = (flags and Manga.CHAPTER_SORTING_MASK.inv()) or Manga.CHAPTER_SORTING_UPLOAD_DATE
+            }
+            "alphabet" -> {
+                flags = (flags and Manga.CHAPTER_SORTING_MASK.inv()) or Manga.CHAPTER_SORTING_ALPHABET
+            }
+        }
+        if (sortMode?.trim() != "custom") {
+            when (sortDir?.trim()) {
+                "asc" -> flags = (flags and Manga.CHAPTER_SORT_DIR_MASK.inv()) or Manga.CHAPTER_SORT_ASC
+                "desc" -> flags = (flags and Manga.CHAPTER_SORT_DIR_MASK.inv()) or Manga.CHAPTER_SORT_DESC
+            }
+        }
+        when (displayMode?.trim()) {
+            "original_only" -> flags = (flags and Manga.CHAPTER_DISPLAY_MASK.inv()) or Manga.CHAPTER_DISPLAY_NAME
+            "chapter_number" -> flags = (flags and Manga.CHAPTER_DISPLAY_MASK.inv()) or Manga.CHAPTER_DISPLAY_NUMBER
+            "translated_and_original" ->
+                flags = (flags and Manga.CHAPTER_DISPLAY_MASK.inv()) or Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
+            "translated_only" ->
+                flags = (flags and Manga.CHAPTER_DISPLAY_MASK.inv()) or Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY
+        }
+        return flags
+    }
+
+    fun withMemoLong(memo: JsonObject, key: String, value: Long): JsonObject {
+        val updated = LinkedHashMap(memo)
+        updated[key] = JsonPrimitive(value)
         return JsonObject(updated)
     }
 }

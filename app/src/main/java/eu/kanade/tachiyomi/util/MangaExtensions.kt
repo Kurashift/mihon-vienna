@@ -5,6 +5,8 @@ import eu.kanade.domain.manga.model.toSManga
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncMapper
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.source.service.SourceManager
@@ -32,7 +34,17 @@ suspend fun Manga.editCover(
     coverCache: CoverCache = Injekt.get(),
     coverUpdateStore: MangaCoverUpdateStore = Injekt.get(),
     sourceManager: SourceManager = Injekt.get(),
+    sourceChapterRel: String? = null,
+    sourcePageIndex: Int? = null,
 ) {
+    val revision = Clock.System.now().toEpochMilliseconds()
+    val nextMemo = MiennaSyncMapper.withCustomCoverMeta(
+        memo = memo,
+        updatedAtMs = revision,
+        coverHash = null,
+        sourceChapterRel = sourceChapterRel,
+        sourcePageIndex = sourcePageIndex?.toLong(),
+    )
     if (isLocal()) {
         val coverUri = coverManager.update(toSManga(), stream)?.uri?.toString()
             ?: error("Local manga directory is unavailable")
@@ -41,12 +53,12 @@ suspend fun Manga.editCover(
         // prefers over the local source file. Remove it so list and detail use the same cover.
         coverCache.deleteCustomCover(id)
 
-        val revision = Clock.System.now().toEpochMilliseconds()
         val updated = updateManga.await(
             MangaUpdate(
                 id = id,
                 thumbnailUrl = coverUri,
                 coverLastModified = revision,
+                memo = nextMemo,
             ),
         )
         if (!updated) error("Failed to persist local manga cover")
@@ -54,8 +66,16 @@ suspend fun Manga.editCover(
             (sourceManager.get(LocalSource.ID) as? LocalSource)?.refreshMangaCover(url, coverUri)
         }
         coverUpdateStore.publish(id, MangaCoverUpdate(coverUri, revision))
+        runCatching { Injekt.get<MiennaSyncService>().markLocalDirtyAndScheduleSync() }
     } else if (favorite) {
         coverCache.setCustomCoverToCache(this, stream)
-        updateManga.awaitUpdateCoverLastModified(id)
+        updateManga.await(
+            MangaUpdate(
+                id = id,
+                coverLastModified = revision,
+                memo = nextMemo,
+            ),
+        )
+        runCatching { Injekt.get<MiennaSyncService>().markLocalDirtyAndScheduleSync() }
     }
 }

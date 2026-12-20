@@ -1607,10 +1607,17 @@ class ReaderViewModel @JvmOverloads constructor(
         if (page?.status != Page.State.Ready) return
         val manga = manga ?: return
         val stream = page.stream ?: return
+        val chapterUrl = page.chapter.chapter.url
+        val pageIndex = page.index
 
         viewModelScope.launchNonCancellable {
             val result = try {
-                manga.editCover(Injekt.get(), stream())
+                manga.editCover(
+                    coverManager = Injekt.get(),
+                    stream = stream(),
+                    sourceChapterRel = chapterUrl,
+                    sourcePageIndex = pageIndex,
+                )
                 if (manga.isLocal() || manga.favorite) {
                     SetAsCoverResult.Success
                 } else {
@@ -1634,6 +1641,7 @@ class ReaderViewModel @JvmOverloads constructor(
         val chapter = page.chapter.chapter
         val chapterId = chapter.id ?: return
         val chapterUrl = chapter.url
+        val pageIndex = page.index
         val stream = page.stream ?: return
 
         viewModelScope.launchNonCancellable {
@@ -1642,7 +1650,31 @@ class ReaderViewModel @JvmOverloads constructor(
                 if (!coverManager.setCustom(chapterId, chapterUrl, stream)) {
                     SetChapterCoverStatus.Error
                 } else {
+                    val now = System.currentTimeMillis()
+                    runCatching {
+                        val repo = Injekt.get<tachiyomi.domain.chapter.repository.ChapterRepository>()
+                        val existing = repo.getChapterById(chapterId)
+                        if (existing != null) {
+                            val nextMemo = eu.kanade.tachiyomi.data.mienna.MiennaSyncMapper.withCustomCoverMeta(
+                                memo = existing.memo,
+                                updatedAtMs = now,
+                                coverHash = null,
+                                sourceChapterRel = null,
+                                sourcePageIndex = pageIndex.toLong(),
+                            )
+                            updateChapter.await(
+                                tachiyomi.domain.chapter.model.ChapterUpdate(
+                                    id = chapterId,
+                                    memo = nextMemo,
+                                ),
+                            )
+                        }
+                    }
                     updateChapter.awaitBumpVersion(chapterId)
+                    runCatching {
+                        Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
+                            .markLocalDirtyAndScheduleSync()
+                    }
                     SetChapterCoverStatus.Success
                 }
             } catch (e: Exception) {
