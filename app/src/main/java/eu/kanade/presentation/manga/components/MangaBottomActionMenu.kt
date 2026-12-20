@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
@@ -175,7 +174,7 @@ fun MangaBottomActionMenu(
                     confirmAction = ChapterBottomAction.MARK,
                     onLongClickItem = onLongClickItem,
                     groupTitle = stringResource(MR.strings.action_mark_group),
-                    groupIcon = Icons.AutoMirrored.Outlined.Label,
+                    groupIcon = Icons.Outlined.Flag,
                 )
                 ReadStatusGroup(
                     // The self toggle and the before/after shortcuts all act on the same read
