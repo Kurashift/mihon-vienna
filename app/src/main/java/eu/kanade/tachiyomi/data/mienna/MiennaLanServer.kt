@@ -5,7 +5,8 @@ import android.os.Build
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.ui.reader.loader.PageExtentProbe
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalPageOrder
@@ -116,7 +117,7 @@ class MiennaLanServer(
     private val historyRepository: HistoryRepository,
     private val categoryRepository: CategoryRepository,
     private val goodDoujinStore: GoodDoujinStore,
-    private val mangaMarkStore: MangaMarkStore,
+    private val personalListStore: PersonalListStore,
     private val localCoverManager: LocalCoverManager,
     private val localChapterCoverManager: LocalChapterCoverManager,
     private val localFileSystem: LocalSourceFileSystem,
@@ -360,7 +361,24 @@ class MiennaLanServer(
         val chapters = ids.chunked(500).flatMap { chapterRepository.getChaptersByMangaIds(it) }
         val chaptersByManga = chapters.groupBy { it.mangaId }
         val goodMap = goodDoujinStore.marks.value.associateBy { it.chapterId }
-        val flagMap = mangaMarkStore.marks.value.associateBy { it.chapterId }
+        val defaultMarksListId = personalListStore.lists.value
+            .firstOrNull { it.slug == PersonalListStore.DEFAULT_MARKS_LIST_SLUG }
+            ?.id
+        val flagMap = if (defaultMarksListId != null) {
+            personalListStore.items.value
+                .filter { it.listId == defaultMarksListId && it.chapterId != null }
+                .associate { item ->
+                    item.chapterId!! to MangaMark(
+                        mangaId = item.mangaId,
+                        mangaTitle = item.mangaTitle,
+                        chapterId = item.chapterId,
+                        chapterName = item.chapterName.orEmpty(),
+                        markedAt = item.addedAt,
+                    )
+                }
+        } else {
+            emptyMap()
+        }
         val historyMap = HashMap<Long, Long>()
         for (m in mangas) {
             for (h in historyRepository.getHistoryByMangaId(m.id)) {
@@ -945,9 +963,35 @@ class MiennaLanServer(
         val manga = mangaRepository.getMangaByIdOrNull(ch.mangaId)
             ?: return jsonError(404, "Not Found", "未找到作品")
         val active = parseJsonBody(req.body)["active"]?.jsonPrimitive?.booleanOrNull ?: true
-        val store = if (isGoodDoujin) goodDoujinStore else mangaMarkStore
-        val mark = MangaMark(manga.id, manga.title, ch.id, ch.name, System.currentTimeMillis())
-        if (active) store.add(mark) else store.remove(mark)
+        val now = System.currentTimeMillis()
+        if (isGoodDoujin) {
+            val mark = MangaMark(manga.id, manga.title, ch.id, ch.name, now)
+            if (active) goodDoujinStore.add(mark) else goodDoujinStore.remove(mark)
+        } else {
+            if (active) {
+                val listId = personalListStore.getOrCreateDefaultMarksList()
+                personalListStore.addDrafts(
+                    listOf(
+                        PersonalListItemDraft(
+                            listId = listId,
+                            mangaId = manga.id,
+                            chapterId = ch.id,
+                            addedAt = now,
+                        ),
+                    ),
+                )
+            } else {
+                val defaultListId = personalListStore.lists.value
+                    .firstOrNull { it.slug == PersonalListStore.DEFAULT_MARKS_LIST_SLUG }
+                    ?.id
+                if (defaultListId != null) {
+                    val toRemove = personalListStore.items.value
+                        .filter { it.listId == defaultListId && it.chapterId == ch.id }
+                        .map { it.id }
+                    personalListStore.removeItems(toRemove)
+                }
+            }
+        }
         return jsonOk(buildChapterJson(ch, manga, loadLocalLibraryContext()))
     }
 
@@ -956,14 +1000,43 @@ class MiennaLanServer(
             ?: return jsonError(404, "Not Found", "未找到作品")
         val chapters = chapterRepository.getChapterByMangaId(workId).sortedBy { it.sourceOrder }
         val active = parseJsonBody(req.body)["active"]?.jsonPrimitive?.booleanOrNull ?: true
-        val store = if (isGoodDoujin) goodDoujinStore else mangaMarkStore
-        if (active) {
-            val target = chapters.firstOrNull { !it.read } ?: chapters.firstOrNull()
-            if (target != null) {
-                store.add(MangaMark(manga.id, manga.title, target.id, target.name, System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        if (isGoodDoujin) {
+            if (active) {
+                val target = chapters.firstOrNull { !it.read } ?: chapters.firstOrNull()
+                if (target != null) {
+                    goodDoujinStore.add(MangaMark(manga.id, manga.title, target.id, target.name, now))
+                }
+            } else {
+                goodDoujinStore.clearManga(workId)
             }
         } else {
-            store.clearManga(workId)
+            if (active) {
+                val target = chapters.firstOrNull { !it.read } ?: chapters.firstOrNull()
+                if (target != null) {
+                    val listId = personalListStore.getOrCreateDefaultMarksList()
+                    personalListStore.addDrafts(
+                        listOf(
+                            PersonalListItemDraft(
+                                listId = listId,
+                                mangaId = manga.id,
+                                chapterId = target.id,
+                                addedAt = now,
+                            ),
+                        ),
+                    )
+                }
+            } else {
+                val defaultListId = personalListStore.lists.value
+                    .firstOrNull { it.slug == PersonalListStore.DEFAULT_MARKS_LIST_SLUG }
+                    ?.id
+                if (defaultListId != null) {
+                    val toRemove = personalListStore.items.value
+                        .filter { it.listId == defaultListId && it.mangaId == workId }
+                        .map { it.id }
+                    personalListStore.removeItems(toRemove)
+                }
+            }
         }
         return handleWorkDetail(workId)
     }

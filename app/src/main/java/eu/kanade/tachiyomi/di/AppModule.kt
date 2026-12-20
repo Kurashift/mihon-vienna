@@ -304,7 +304,7 @@ class AppModule(
                 chapterRepository = get(),
                 historyRepository = get(),
                 goodDoujinStore = get(),
-                mangaMarkStore = get(),
+                personalListStore = get(),
                 categoryRepository = get(),
                 localChapterCoverManager = get(),
             )
@@ -319,7 +319,7 @@ class AppModule(
                 historyRepository = get(),
                 categoryRepository = get(),
                 goodDoujinStore = get(),
-                mangaMarkStore = get(),
+                personalListStore = get(),
                 localCoverManager = get(),
                 localChapterCoverManager = get(),
                 localFileSystem = get(),

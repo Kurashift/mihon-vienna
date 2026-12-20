@@ -3,7 +3,8 @@ package eu.kanade.tachiyomi.data.mienna
 import android.os.Build
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,7 +86,7 @@ class MiennaSyncService(
     private val chapterRepository: ChapterRepository,
     private val historyRepository: HistoryRepository,
     private val goodDoujinStore: GoodDoujinStore,
-    private val mangaMarkStore: MangaMarkStore,
+    private val personalListStore: PersonalListStore,
     private val categoryRepository: CategoryRepository,
     private val localChapterCoverManager: LocalChapterCoverManager,
 ) {
@@ -619,20 +620,28 @@ class MiennaSyncService(
                 ),
             )
         }
-        for (mark in mangaMarkStore.marks.value) {
-            val ch = chapterById[mark.chapterId] ?: continue
-            val parent = mangaById[ch.mangaId] ?: continue
-            val identity = resolveChapterIdentity(ch, parent) ?: continue
-            marks.add(
-                MarkSyncRecord(
-                    chapterSyncUid = identity.syncUid.ifEmpty { null },
-                    relPath = identity.relPath.ifEmpty { null },
-                    listType = "flag",
-                    markedAt = mark.markedAt.coerceAtLeast(1L),
-                    deletedAt = null,
-                    updatedAt = mark.markedAt.coerceAtLeast(1L),
-                ),
-            )
+        val personalSnapshot = personalListStore.snapshot()
+        val defaultMarksListId = personalSnapshot.lists
+            .firstOrNull { it.slug == PersonalListStore.DEFAULT_MARKS_LIST_SLUG }
+            ?.id
+        if (defaultMarksListId != null) {
+            for (item in personalSnapshot.items) {
+                if (item.listId != defaultMarksListId) continue
+                val chapterId = item.chapterId ?: continue
+                val ch = chapterById[chapterId] ?: continue
+                val parent = mangaById[ch.mangaId] ?: continue
+                val identity = resolveChapterIdentity(ch, parent) ?: continue
+                marks.add(
+                    MarkSyncRecord(
+                        chapterSyncUid = identity.syncUid.ifEmpty { null },
+                        relPath = identity.relPath.ifEmpty { null },
+                        listType = "flag",
+                        markedAt = item.addedAt.coerceAtLeast(1L),
+                        deletedAt = null,
+                        updatedAt = item.addedAt.coerceAtLeast(1L),
+                    ),
+                )
+            }
         }
 
         // 书架分类与归属
@@ -1128,12 +1137,11 @@ class MiennaSyncService(
     ): Int {
         if (serverMarks.isEmpty() || allChapters.isEmpty()) return 0
         var updated = 0
+        var defaultMarksListId: Long? = personalListStore.lists.value
+            .firstOrNull { it.slug == PersonalListStore.DEFAULT_MARKS_LIST_SLUG }
+            ?.id
         for (mark in serverMarks) {
-            val store = when (mark.listType) {
-                "good_doujin" -> goodDoujinStore
-                "flag" -> mangaMarkStore
-                else -> continue
-            }
+            if (mark.listType != "good_doujin" && mark.listType != "flag") continue
             val candidates = LinkedHashSet<Chapter>()
             mark.chapterSyncUid?.takeIf { it.isNotBlank() }?.let { uid ->
                 chapterLookup["uid:$uid"]?.let(candidates::addAll)
@@ -1143,23 +1151,50 @@ class MiennaSyncService(
             }
             for (ch in candidates) {
                 val parent = mangaById[ch.mangaId] ?: continue
-                if (mark.listType == "good_doujin" && parent.source != LocalSource.ID) continue
-                val existing = store.marks.value.firstOrNull { it.chapterId == ch.id }
-                val entry = MangaMark(
-                    mangaId = parent.id,
-                    mangaTitle = parent.title,
-                    chapterId = ch.id,
-                    chapterName = ch.name,
-                    markedAt = mark.markedAt.coerceAtLeast(1L),
-                )
-                if (mark.deletedAt != null) {
-                    if (existing != null && mark.updatedAt >= existing.markedAt) {
-                        store.remove(entry)
+                if (mark.listType == "good_doujin") {
+                    if (parent.source != LocalSource.ID) continue
+                    val existing = goodDoujinStore.marks.value.firstOrNull { it.chapterId == ch.id }
+                    val entry = MangaMark(
+                        mangaId = parent.id,
+                        mangaTitle = parent.title,
+                        chapterId = ch.id,
+                        chapterName = ch.name,
+                        markedAt = mark.markedAt.coerceAtLeast(1L),
+                    )
+                    if (mark.deletedAt != null) {
+                        if (existing != null && mark.updatedAt >= existing.markedAt) {
+                            goodDoujinStore.remove(entry)
+                            updated++
+                        }
+                    } else if (existing == null) {
+                        goodDoujinStore.add(entry)
                         updated++
                     }
                 } else {
-                    if (existing == null) {
-                        store.add(entry)
+                    val existing = defaultMarksListId?.let { listId ->
+                        personalListStore.items.value.firstOrNull {
+                            it.listId == listId && it.chapterId == ch.id
+                        }
+                    }
+                    if (mark.deletedAt != null) {
+                        if (existing != null && mark.updatedAt >= existing.addedAt) {
+                            personalListStore.removeItems(listOf(existing.id))
+                            updated++
+                        }
+                    } else if (existing == null) {
+                        val listId = defaultMarksListId ?: personalListStore.getOrCreateDefaultMarksList().also {
+                            defaultMarksListId = it
+                        }
+                        personalListStore.addDrafts(
+                            listOf(
+                                PersonalListItemDraft(
+                                    listId = listId,
+                                    mangaId = parent.id,
+                                    chapterId = ch.id,
+                                    addedAt = mark.markedAt.coerceAtLeast(1L),
+                                ),
+                            ),
+                        )
                         updated++
                     }
                 }
