@@ -110,6 +110,8 @@ class ReaderPreferences(
 
     val skipDupe: Preference<Boolean> = preferenceStore.getBoolean("skip_dupe", false)
 
+    val loopLocalChapters: Preference<Boolean> = preferenceStore.getBoolean("loop_local_chapters", true)
+
     val webtoonDisableZoomOut: Preference<Boolean> = preferenceStore.getBoolean("webtoon_disable_zoom_out", false)
 
     // endregion

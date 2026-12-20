@@ -235,6 +235,11 @@ class SettingsReaderScreen(private val initialWebtoon: Boolean? = null) : Search
                     title = stringResource(MR.strings.pref_skip_dupe_chapters),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
+                    preference = readerPreferences.loopLocalChapters,
+                    title = stringResource(MR.strings.pref_loop_local_chapters),
+                    subtitle = stringResource(MR.strings.pref_loop_local_chapters_summary),
+                ),
+                Preference.PreferenceItem.SwitchPreference(
                     preference = readerPreferences.alwaysShowChapterTransition,
                     title = stringResource(MR.strings.pref_always_show_chapter_transition),
                 ),

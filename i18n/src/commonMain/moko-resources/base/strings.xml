@@ -492,6 +492,8 @@
     <string name="pref_skip_read_chapters_summary">Applies in both directions; turn off to re-read</string>
     <string name="pref_skip_filtered_chapters">Skip filtered works</string>
     <string name="pref_skip_dupe_chapters">Skip duplicate works</string>
+    <string name="pref_loop_local_chapters">Loop local collections</string>
+    <string name="pref_loop_local_chapters_summary">Continue to the first work after the last one in local collections</string>
     <string name="pref_reader_navigation">Navigation</string>
     <string name="pref_read_with_volume_keys">Volume keys</string>
     <string name="pref_read_with_volume_keys_inverted">Invert volume keys</string>
