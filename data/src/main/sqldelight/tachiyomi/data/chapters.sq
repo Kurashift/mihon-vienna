@@ -89,12 +89,14 @@ SELECT scanlator
 FROM chapters
 WHERE manga_id = :mangaId;
 
-getTranslatedNamesByMangaIds:
-SELECT manga_id, translated_name
+getSearchNamesByMangaIds:
+SELECT manga_id, url, name, translated_name
 FROM chapters
 WHERE manga_id IN :mangaIds
-AND translated_name IS NOT NULL
-AND TRIM(translated_name) != '';
+AND (
+    TRIM(name) != ''
+    OR (translated_name IS NOT NULL AND TRIM(translated_name) != '')
+);
 
 -- Translated names keyed by the owning manga's url instead of its id, so the local source can
 -- match them while browsing: it only sees directory names and has no manga ids in hand.

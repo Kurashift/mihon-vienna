@@ -8,6 +8,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonObject
 import logcat.LogPriority
 import tachiyomi.core.common.util.lang.toLong
@@ -17,8 +18,9 @@ import tachiyomi.data.MemoColumnAdapter
 import tachiyomi.data.subscribeToList
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterReadState
-import tachiyomi.domain.chapter.model.ChapterTranslatedName
+import tachiyomi.domain.chapter.model.ChapterSearchName
 import tachiyomi.domain.chapter.model.ChapterUpdate
+import tachiyomi.domain.chapter.model.chapterSearchNamesOf
 import tachiyomi.domain.chapter.repository.ChapterRepository
 
 private const val CHAPTER_ID_CHUNK_SIZE = 500
@@ -367,22 +369,20 @@ class ChapterRepositoryImpl(
         return combine(flows) { lists -> lists.flatMap { it } }
     }
 
-    override fun observeTranslatedNames(mangaIds: List<Long>): Flow<List<ChapterTranslatedName>> {
+    override fun observeSearchNames(mangaIds: List<Long>): Flow<List<ChapterSearchName>> {
         if (mangaIds.isEmpty()) return flowOf(emptyList())
         val chunks = mangaIds.chunked(CHAPTER_ID_CHUNK_SIZE)
         if (chunks.size == 1) {
             return database.chaptersQueries
-                .getTranslatedNamesByMangaIds(chunks.first()) { mangaId, translatedName ->
-                    ChapterTranslatedName(mangaId = mangaId, name = translatedName.trim())
-                }
+                .getSearchNamesByMangaIds(chunks.first(), ::chapterSearchNamesOf)
                 .subscribeToList()
+                .map { lists -> lists.flatten() }
         }
         val flows = chunks.map { chunk ->
             database.chaptersQueries
-                .getTranslatedNamesByMangaIds(chunk) { mangaId, translatedName ->
-                    ChapterTranslatedName(mangaId = mangaId, name = translatedName.trim())
-                }
+                .getSearchNamesByMangaIds(chunk, ::chapterSearchNamesOf)
                 .subscribeToList()
+                .map { lists -> lists.flatten() }
         }
         return combine(flows) { lists -> lists.flatMap { it } }
     }

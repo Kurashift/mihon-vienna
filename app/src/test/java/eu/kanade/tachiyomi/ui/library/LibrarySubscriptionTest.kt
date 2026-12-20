@@ -29,8 +29,8 @@ import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.TriState
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.model.Category
-import tachiyomi.domain.chapter.interactor.GetChapterTranslatedNames
-import tachiyomi.domain.chapter.model.ChapterTranslatedName
+import tachiyomi.domain.chapter.interactor.GetChapterSearchNames
+import tachiyomi.domain.chapter.model.ChapterSearchName
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.library.model.LibraryManga
 import tachiyomi.domain.library.model.LibrarySort
@@ -59,14 +59,20 @@ class LibrarySubscriptionTest {
             if (it.id == 42L) it.copy(readCount = 3, bookmarkCount = 1, lastRead = 123) else it
         }
         fixture.awaitState { it.libraryData.favoritesById[42]?.libraryManga?.readCount == 3L }
-        fixture.names.value = listOf(ChapterTranslatedName(42, "translated-chapter"))
+        fixture.names.value = listOf(ChapterSearchName(42, "translated-chapter"))
         fixture.viewModel.search("translated-chapter")
         fixture.awaitState {
             it.appliedSearchQuery == "translated-chapter" &&
                 it.libraryData.favorites.map { row -> row.id } == listOf(42L)
         }
-        fixture.names.value = listOf(ChapterTranslatedName(43, "translated-chapter"))
+        fixture.names.value = listOf(ChapterSearchName(43, "translated-chapter"))
         fixture.awaitState { it.libraryData.favorites.map { row -> row.id } == listOf(43L) }
+        fixture.names.value = listOf(ChapterSearchName(44, "Original Inner Title"))
+        fixture.viewModel.search("original inner")
+        fixture.awaitState {
+            it.appliedSearchQuery == "original inner" &&
+                it.libraryData.favorites.map { row -> row.id } == listOf(44L)
+        }
         assertEquals(1, fixture.subscriptions.get())
     }
 
@@ -82,7 +88,7 @@ class LibrarySubscriptionTest {
             it.libraryData.favoritesById[1] == null && it.libraryData.favoritesById[4000] != null &&
                 it.getItemsForCategoryId(1).any { row -> row.id == 2L }
         }
-        fixture.names.value = listOf(ChapterTranslatedName(1, "new-entry"), ChapterTranslatedName(4000, "new-entry"))
+        fixture.names.value = listOf(ChapterSearchName(1, "new-entry"), ChapterSearchName(4000, "new-entry"))
         fixture.viewModel.search("new-entry")
         fixture.awaitState { it.libraryData.favorites.map { row -> row.id } == listOf(4000L) }
         fixture.viewModel.search(null)
@@ -136,7 +142,7 @@ class LibrarySubscriptionTest {
 
     private class Fixture {
         val rows = MutableStateFlow((1L..500L).map(::manga))
-        val names = MutableStateFlow(emptyList<ChapterTranslatedName>())
+        val names = MutableStateFlow(emptyList<ChapterSearchName>())
         val cacheChanges = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
         val downloads = AtomicInteger(0)
         val subscriptions = AtomicInteger(0)
@@ -175,7 +181,7 @@ class LibrarySubscriptionTest {
             }
         }
         private val chapterRepository = mockk<ChapterRepository> {
-            every { observeTranslatedNames(any()) } answers {
+            every { observeSearchNames(any()) } answers {
                 val ids = firstArg<List<Long>>().toSet()
                 names.map { entries -> entries.filter { it.mangaId in ids } }
             }
@@ -215,7 +221,7 @@ class LibrarySubscriptionTest {
             getNextChapters = mockk(),
             getBookmarkedChaptersByMangaId = mockk(),
             getChaptersByMangaId = mockk(),
-            getChapterTranslatedNames = GetChapterTranslatedNames(chapterRepository),
+            getChapterSearchNames = GetChapterSearchNames(chapterRepository),
             getHistory = mockk(),
             setReadStatus = mockk(),
             updateManga = mockk(),

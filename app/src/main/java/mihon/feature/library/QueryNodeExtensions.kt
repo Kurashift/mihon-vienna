@@ -19,19 +19,19 @@ import tachiyomi.source.local.LocalSource
 import kotlin.math.abs
 import kotlin.time.Instant
 
-fun QueryNode.matches(item: LibraryItem, chapterTranslatedNames: Map<Long, List<String>> = emptyMap()): Boolean {
+fun QueryNode.matches(item: LibraryItem, chapterSearchNames: Map<Long, List<String>> = emptyMap()): Boolean {
     return when (this) {
-        is AndNode -> children.all { it.matches(item, chapterTranslatedNames) }
-        is OrNode -> children.any { it.matches(item, chapterTranslatedNames) }
-        is NotNode -> !child.matches(item, chapterTranslatedNames)
+        is AndNode -> children.all { it.matches(item, chapterSearchNames) }
+        is OrNode -> children.any { it.matches(item, chapterSearchNames) }
+        is NotNode -> !child.matches(item, chapterSearchNames)
         is EmptyQueryNode -> true
-        is GeneralQueryNode -> matches(item, chapterTranslatedNames)
+        is GeneralQueryNode -> matches(item, chapterSearchNames)
         is FieldQueryNode -> matches(item)
         is ComparisonQueryNode -> matches(item)
     }
 }
 
-private fun GeneralQueryNode.matches(item: LibraryItem, chapterTranslatedNames: Map<Long, List<String>>): Boolean {
+private fun GeneralQueryNode.matches(item: LibraryItem, chapterSearchNames: Map<Long, List<String>>): Boolean {
     val manga = item.libraryManga.manga
 
     // Use when so each added field has to be handled explicitly
@@ -53,7 +53,7 @@ private fun GeneralQueryNode.matches(item: LibraryItem, chapterTranslatedNames: 
             // field-only queries; unreachable; added here to make `when` exhaustive
             MangaField.LANGUAGE, MangaField.SOURCE_ID -> error("How did we get here?")
         }
-    } || chapterTranslatedNames[manga.id].orEmpty().any { it.containsSearch(value) }
+    } || chapterSearchNames[manga.id].orEmpty().any { it.containsSearch(value) }
     return if (negated) !match else match
 }
 

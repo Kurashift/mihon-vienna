@@ -37,25 +37,31 @@ class QueryNodeExtensionsTest {
     }
 
     @Test
+    fun `general query matches a chapter original name`() {
+        val chapterNames = mapOf(7L to listOf("Inner Doujin Vol.1"))
+        QueryNode.from("inner doujin").matches(libraryItem("Author Collection"), chapterNames) shouldBe true
+    }
+
+    @Test
     fun `general query matches a chapter translated name`() {
-        val translated = mapOf(7L to listOf("有坂柳ntr"))
-        QueryNode.from("有坂柳").matches(libraryItem("Original Title"), translated) shouldBe true
+        val chapterNames = mapOf(7L to listOf("有坂柳ntr"))
+        QueryNode.from("有坂柳").matches(libraryItem("Original Title"), chapterNames) shouldBe true
     }
 
     @Test
-    fun `general query matches translated name by simplified form`() {
-        val translated = mapOf(7L to listOf("進擊的巨人"))
-        QueryNode.from("进击").matches(libraryItem("Original"), translated) shouldBe true
+    fun `general query matches chapter name by simplified form`() {
+        val chapterNames = mapOf(7L to listOf("進擊的巨人"))
+        QueryNode.from("进击").matches(libraryItem("Original"), chapterNames) shouldBe true
     }
 
     @Test
-    fun `general query does not match unrelated translated names`() {
-        val translated = mapOf(7L to listOf("有坂柳ntr"))
-        QueryNode.from("完全无关").matches(libraryItem("Original"), translated) shouldBe false
+    fun `general query does not match unrelated chapter names`() {
+        val chapterNames = mapOf(7L to listOf("有坂柳ntr", "Inner Doujin"))
+        QueryNode.from("完全无关").matches(libraryItem("Original"), chapterNames) shouldBe false
     }
 
     @Test
-    fun `title match still works without a translated name index`() {
+    fun `title match still works without a chapter name index`() {
         QueryNode.from("Original").matches(libraryItem("Original Title")) shouldBe true
     }
 }
