@@ -321,4 +321,41 @@ class MiennaSyncTest {
         val legacy = CloudDeviceItem(filename = "old.json.gz", size = 512, updatedAt = 88L, sha256 = "")
         assertEquals("legacy:512:88", legacy.fingerprint())
     }
+
+    @Test
+    fun `duration sync preserves original readAt and never resurrects hidden or empty history`() {
+        val originalReadAt = 1_700_000_123_000L
+        // 可见历史补时长：必须严格保留原 lastReadAt，绝不用当前时间覆写
+        assertEquals(
+            originalReadAt,
+            MiennaSyncMapper.resolveDurationSyncReadAt(
+                localLastReadAt = originalReadAt,
+                localHidden = false,
+                remoteDurationDeltaMs = 15_000L,
+            ),
+        )
+        // 已隐藏历史：禁止通过 upsertHistory 取消隐藏复活
+        assertNull(
+            MiennaSyncMapper.resolveDurationSyncReadAt(
+                localLastReadAt = originalReadAt,
+                localHidden = true,
+                remoteDurationDeltaMs = 15_000L,
+            ),
+        )
+        // 无本地历史或无正向差值：禁止伪造新历史条目
+        assertNull(
+            MiennaSyncMapper.resolveDurationSyncReadAt(
+                localLastReadAt = 0L,
+                localHidden = false,
+                remoteDurationDeltaMs = 15_000L,
+            ),
+        )
+        assertNull(
+            MiennaSyncMapper.resolveDurationSyncReadAt(
+                localLastReadAt = originalReadAt,
+                localHidden = false,
+                remoteDurationDeltaMs = 0L,
+            ),
+        )
+    }
 }

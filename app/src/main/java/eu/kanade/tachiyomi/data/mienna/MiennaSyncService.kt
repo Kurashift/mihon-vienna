@@ -1918,21 +1918,23 @@ class MiennaSyncService(
                 (prev.first + bucket.durationMs.coerceAtLeast(0L)) to maxOf(prev.second, bucket.updatedAt)
         }
         for ((key, pair) in sumByChapterKey) {
-            val (remoteTotalMs, ts) = pair
+            val (remoteTotalMs, _) = pair
             val chapters = chapterLookup[key] ?: continue
             for (ch in chapters) {
-                val localDur = historyByChapterId[ch.id]?.readDuration ?: 0L
-                val delta = remoteTotalMs - localDur
-                if (delta > 0L) {
-                    val readAt = maxOf(historyByChapterId[ch.id]?.lastReadAt ?: 0L, ts, System.currentTimeMillis())
-                    historyRepository.upsertHistory(
-                        HistoryUpdate(
-                            chapterId = ch.id,
-                            readAt = Date(readAt),
-                            sessionReadDuration = delta,
-                        ),
-                    )
-                }
+                val summary = historyByChapterId[ch.id] ?: continue
+                val delta = remoteTotalMs - summary.readDuration
+                val preservedReadAt = MiennaSyncMapper.resolveDurationSyncReadAt(
+                    localLastReadAt = summary.lastReadAt,
+                    localHidden = summary.hidden,
+                    remoteDurationDeltaMs = delta,
+                ) ?: continue
+                historyRepository.upsertHistory(
+                    HistoryUpdate(
+                        chapterId = ch.id,
+                        readAt = Date(preservedReadAt),
+                        sessionReadDuration = delta,
+                    ),
+                )
             }
         }
     }

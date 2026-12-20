@@ -268,6 +268,22 @@ object MiennaSyncMapper {
         return if (ts > nowMs + MAX_FUTURE_SKEW_MS) nowMs else ts
     }
 
+    /**
+     * 计算补齐远端阅读时长差值时应写入的 `last_read` 时间戳：
+     * - 无正向差值、条目已隐藏、或本机无可见历史时间时返回 `null`（绝不复活隐藏历史或用当前时间伪造新历史）；
+     * - 仅当本机已有可见历史时保留其原始 `localLastReadAt`，避免把旧作品顶到历史列表最前。
+     */
+    fun resolveDurationSyncReadAt(
+        localLastReadAt: Long,
+        localHidden: Boolean,
+        remoteDurationDeltaMs: Long,
+    ): Long? {
+        if (remoteDurationDeltaMs <= 0L || localHidden || localLastReadAt <= 0L) {
+            return null
+        }
+        return localLastReadAt
+    }
+
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         val sb = StringBuilder(64)
