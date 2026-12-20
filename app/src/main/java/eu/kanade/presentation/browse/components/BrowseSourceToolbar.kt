@@ -158,28 +158,36 @@ fun BrowseSourceToolbar(
                             title = stringResource(MR.strings.label_more),
                             icon = Icons.Outlined.MoreVert,
                             content = { dismiss ->
-                                if (isLocalSource && onOpenMultiDeviceSync != null) {
-                                    val syncLabel = if (localSyncMenuState == LocalSyncMenuState.SYNCING) {
-                                        stringResource(MR.strings.mienna_syncing_short)
-                                    } else {
-                                        stringResource(MR.strings.pref_category_mienna_pc)
+                                if (isLocalSource) {
+                                    onRefreshChapters?.let { refreshAction ->
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(MR.strings.action_refresh_all_chapters)) },
+                                            onClick = {
+                                                dismiss()
+                                                refreshAction()
+                                            },
+                                        )
                                     }
-                                    DropdownMenuItem(
-                                        text = { Text(syncLabel) },
-                                        trailingIcon = {
-                                            SyncMenuStatusIndicator(state = localSyncMenuState)
-                                        },
-                                        onClick = {
-                                            dismiss()
-                                            onOpenMultiDeviceSync()
-                                        },
-                                    )
+                                    if (onOpenMultiDeviceSync != null) {
+                                        val syncLabel = if (localSyncMenuState == LocalSyncMenuState.SYNCING) {
+                                            stringResource(MR.strings.mienna_syncing_short)
+                                        } else {
+                                            stringResource(MR.strings.pref_category_mienna_pc)
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text(syncLabel) },
+                                            trailingIcon = {
+                                                SyncMenuStatusIndicator(state = localSyncMenuState)
+                                            },
+                                            onClick = {
+                                                dismiss()
+                                                onOpenMultiDeviceSync()
+                                            },
+                                        )
+                                    }
                                 }
                                 val actions = buildList {
                                     if (isLocalSource) {
-                                        onRefreshChapters?.let {
-                                            add(stringResource(MR.strings.action_refresh_all_chapters) to it)
-                                        }
                                         onImportLocalChapters?.let {
                                             add(stringResource(MR.strings.action_import_local_chapters_short) to it)
                                         }
