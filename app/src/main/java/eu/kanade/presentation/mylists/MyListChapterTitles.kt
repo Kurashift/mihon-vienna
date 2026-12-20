@@ -70,10 +70,12 @@ fun myListEntryMatchesQuery(
     mangaTitle: String,
     chapterName: String,
     translatedName: String?,
+    note: String? = null,
 ): Boolean {
     return mangaTitle.contains(query, ignoreCase = true) ||
         chapterName.contains(query, ignoreCase = true) ||
-        (translatedName?.contains(query, ignoreCase = true) ?: false)
+        (translatedName?.contains(query, ignoreCase = true) ?: false) ||
+        (note?.contains(query, ignoreCase = true) ?: false)
 }
 
 /**

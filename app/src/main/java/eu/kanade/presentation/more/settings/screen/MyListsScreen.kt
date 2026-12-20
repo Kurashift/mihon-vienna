@@ -1,134 +1,1270 @@
 package eu.kanade.presentation.more.settings.screen
 
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.RemoveDone
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import eu.kanade.domain.base.BasePreferences
+import eu.kanade.domain.chapter.interactor.SetReadStatus
 import eu.kanade.presentation.components.AppBar
-import eu.kanade.presentation.more.settings.screen.advanced.ChapterFlagListScreen
-import eu.kanade.presentation.more.settings.screen.advanced.ChapterFlagListType
-import eu.kanade.presentation.more.settings.widget.TextPreferenceWidget
+import eu.kanade.presentation.components.AppBarActions
+import eu.kanade.presentation.components.AppBarTitle
+import eu.kanade.presentation.components.DeleteLocalChaptersDialog
+import eu.kanade.presentation.components.SearchToolbar
+import eu.kanade.presentation.components.SelectionToolbar
+import eu.kanade.presentation.mylists.MyListShareGroup
+import eu.kanade.presentation.mylists.PersonalListBatchPickerSheet
+import eu.kanade.presentation.mylists.PersonalListEditorDialog
+import eu.kanade.presentation.mylists.PersonalListManagerSheet
+import eu.kanade.presentation.mylists.PersonalListMoveDialog
+import eu.kanade.presentation.mylists.PersonalListNoteDialog
+import eu.kanade.presentation.mylists.WorkbenchControlBar
+import eu.kanade.presentation.mylists.WorkbenchEntriesContent
+import eu.kanade.presentation.mylists.WorkbenchEntryUi
+import eu.kanade.presentation.mylists.WorkbenchGranularityFilter
+import eu.kanade.presentation.mylists.WorkbenchSelectionBottomBar
+import eu.kanade.presentation.mylists.WorkbenchSortMode
+import eu.kanade.presentation.mylists.WorkbenchViewMode
+import eu.kanade.presentation.mylists.accentColor
+import eu.kanade.presentation.mylists.buildMyListShareText
+import eu.kanade.presentation.mylists.formatListTime
+import eu.kanade.presentation.mylists.imageVector
+import eu.kanade.presentation.mylists.myListChapterTitle
+import eu.kanade.presentation.mylists.myListEntryMatchesQuery
+import eu.kanade.presentation.mylists.myListSearchQuery
+import eu.kanade.presentation.mylists.rememberLocalChapterDisplayMode
+import eu.kanade.presentation.mylists.rememberMyListExportLauncher
 import eu.kanade.presentation.util.Screen
+import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
-import eu.kanade.tachiyomi.ui.browse.source.browse.LocalReadReviewScreen
+import eu.kanade.tachiyomi.data.manga.MangaMark
+import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.data.manga.PersonalListItem
+import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
+import eu.kanade.tachiyomi.data.undo.UndoPillService
+import eu.kanade.tachiyomi.ui.manga.ChapterScope
+import eu.kanade.tachiyomi.ui.manga.MangaScreen
+import eu.kanade.tachiyomi.ui.reader.ReaderActivity
+import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.data.Database
-import tachiyomi.data.subscribeToOne
+import tachiyomi.data.subscribeToList
+import tachiyomi.domain.chapter.repository.ChapterRepository
+import tachiyomi.domain.manga.model.MangaCover
+import tachiyomi.domain.manga.model.withLocalChapterDisplayMode
+import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.i18n.MR
-import tachiyomi.presentation.core.components.ScrollbarLazyColumn
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.source.local.LocalSource
+import tachiyomi.source.local.image.LocalChapterCover
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
+private sealed interface MyListTab {
+    val tabKey: String
+
+    data class Custom(val list: PersonalList) : MyListTab {
+        override val tabKey: String = "custom-${list.id}"
+    }
+
+    data object GoodDoujins : MyListTab {
+        override val tabKey: String = "system-good-doujins"
+    }
+
+    data object ReadReview : MyListTab {
+        override val tabKey: String = "system-read-review"
+    }
+}
+
+private data class LocalReadEntry(
+    val chapterId: Long,
+    val mangaId: Long,
+    val mangaTitle: String,
+    val chapterUrl: String,
+    val chapterName: String,
+    val chapterTranslatedName: String?,
+    val dateUpload: Long,
+    val version: Long,
+    val finishedAt: Long,
+)
+
+private data class GoodDoujinChapterMeta(
+    val cover: LocalChapterCover,
+    val translatedName: String?,
+)
+
 /**
- * 个人清单的入口页。三个子清单各自的条目数在这里实时汇总，
+ * 个人清单一体化 Tab 工作台。
+ *
+ * 顶部横向胶囊 Tab 直接切换自定义清单、好本子与已读完，支持左右滑动、
+ * 清晰图文列表/舒适网格切换、粒度筛选、排序、多选移动/导出/撤销以及清单管理。
  */
-class MyListsScreen : Screen() {
+class MyListsScreen(
+    private val initialListId: Long? = null,
+) : Screen() {
 
     @Composable
     override fun Content() {
+        val context = LocalContext.current
         val navigator = LocalNavigator.currentOrThrow
-        val markStore = remember { Injekt.get<MangaMarkStore>() }
+        val scope = rememberCoroutineScope()
+
+        val personalListStore = remember { Injekt.get<PersonalListStore>() }
         val goodDoujinStore = remember { Injekt.get<GoodDoujinStore>() }
         val database = remember { Injekt.get<Database>() }
+        val basePreferences = remember { Injekt.get<BasePreferences>() }
+        val undoPill = remember { Injekt.get<UndoPillService>() }
+        val deletionService = remember { Injekt.get<LocalEntryDeletionService>() }
+        val setReadStatus = remember { Injekt.get<SetReadStatus>() }
+        val chapterRepository = remember { Injekt.get<ChapterRepository>() }
 
-        val marks by markStore.marks.collectAsState()
+        val customLists by personalListStore.lists.collectAsState()
+        val allPersonalItems by personalListStore.items.collectAsState()
         val goodDoujins by goodDoujinStore.marks.collectAsState()
-        // 只取计数，不把整份已读章节列表读进内存：入口页刚打开就要跑，量级可能很大。
-        val localReadCount by remember(database) {
+        val readEntries by remember(database) {
             database.chaptersQueries
-                .countReadChaptersBySource(LocalSource.ID)
-                .subscribeToOne(Dispatchers.IO)
-                .map { it.chapter_count.toInt() to it.manga_count.toInt() }
-        }.collectAsState(initial = null)
+                .getReadChaptersBySource(LocalSource.ID, ::mapReadLocalEntry)
+                .subscribeToList(Dispatchers.IO)
+        }.collectAsState(initial = emptyList())
 
-        val markCount = remember(marks) { marks.size to marks.distinctBy { it.mangaId }.size }
-        val goodDoujinCount = remember(goodDoujins) {
-            goodDoujins.size to goodDoujins.distinctBy { it.mangaId }.size
+        val tabs = remember(customLists) {
+            customLists.map { MyListTab.Custom(it) } + listOf(
+                MyListTab.GoodDoujins,
+                MyListTab.ReadReview,
+            )
         }
+
+        val initialPage = remember(initialListId, tabs) {
+            if (initialListId != null) {
+                tabs.indexOfFirst { it is MyListTab.Custom && it.list.id == initialListId }
+                    .takeIf { it >= 0 } ?: 0
+            } else {
+                0
+            }
+        }
+        val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { tabs.size })
+        val activeTab = tabs.getOrElse(pagerState.currentPage) { MyListTab.GoodDoujins }
+
+        // 界面持久化偏好：默认列表视图，按最近时间排序
+        val viewModePref by basePreferences.personalListViewMode.changes()
+            .collectAsState(initial = basePreferences.personalListViewMode.get())
+        val sortModePref by basePreferences.personalListSortMode.changes()
+            .collectAsState(initial = basePreferences.personalListSortMode.get())
+        val viewMode = remember(viewModePref) { WorkbenchViewMode.fromPref(viewModePref) }
+        val sortMode = remember(sortModePref) { WorkbenchSortMode.fromPref(sortModePref) }
+        val localDisplayMode = rememberLocalChapterDisplayMode()
+
+        var query by remember { mutableStateOf<String?>(null) }
+        var granularityFilter by remember { mutableStateOf(WorkbenchGranularityFilter.ALL) }
+        var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+        var showManagerSheet by remember { mutableStateOf(false) }
+        var showQuickCreateDialog by remember { mutableStateOf(false) }
+        var showMoveDialog by remember { mutableStateOf(false) }
+        var editingNoteItem by remember { mutableStateOf<PersonalListItem?>(null) }
+        var pendingDeletionItems by remember { mutableStateOf<List<PersonalListItem>?>(null) }
+        var pendingAddChaptersToLists by remember { mutableStateOf<List<Pair<Long, Long>>?>(null) }
+
+        // 切页时自动清理选中态，避免跨清单误操作
+        LaunchedEffect(activeTab.tabKey) {
+            selectedIds = emptySet()
+            granularityFilter = WorkbenchGranularityFilter.ALL
+        }
+
+        val countByTabKey = remember(allPersonalItems, goodDoujins, readEntries) {
+            buildMap<String, Int> {
+                allPersonalItems.groupingBy { it.listId }.eachCount().forEach { (listId, count) ->
+                    put("custom-$listId", count)
+                }
+                put(MyListTab.GoodDoujins.tabKey, goodDoujins.size)
+                put(MyListTab.ReadReview.tabKey, readEntries.size)
+            }
+        }
+
+        val goodDoujinMetaByChapterId = rememberGoodDoujinMeta(goodDoujins)
+
+        val currentEntries = remember(
+            activeTab,
+            allPersonalItems,
+            goodDoujins,
+            goodDoujinMetaByChapterId,
+            readEntries,
+            query,
+            granularityFilter,
+            sortMode,
+            localDisplayMode,
+        ) {
+            buildEntriesForTab(
+                tab = activeTab,
+                allPersonalItems = allPersonalItems,
+                goodDoujins = goodDoujins,
+                goodDoujinMetaByChapterId = goodDoujinMetaByChapterId,
+                readEntries = readEntries,
+                query = myListSearchQuery(query),
+                granularityFilter = granularityFilter,
+                sortMode = sortMode,
+                localDisplayMode = localDisplayMode,
+            )
+        }
+
+        val currentCustomItemsRaw = remember(activeTab, allPersonalItems) {
+            if (activeTab is MyListTab.Custom) {
+                allPersonalItems.filter { it.listId == activeTab.list.id }
+            } else {
+                emptyList()
+            }
+        }
+
+        LaunchedEffect(currentEntries) {
+            val validIds = currentEntries.mapTo(hashSetOf()) { it.selectionId }
+            if (selectedIds.any { it !in validIds }) {
+                selectedIds = selectedIds.intersect(validIds)
+            }
+        }
+
+        BackHandler(enabled = selectedIds.isNotEmpty()) {
+            selectedIds = emptySet()
+        }
+
+        val activeTabTitle = when (activeTab) {
+            is MyListTab.Custom -> activeTab.list.name
+            MyListTab.GoodDoujins -> stringResource(MR.strings.good_doujin_list_title)
+            MyListTab.ReadReview -> stringResource(MR.strings.local_read_review_title)
+        }
+
+        val exportEntries = remember(currentEntries, selectedIds) {
+            if (selectedIds.isEmpty()) currentEntries else currentEntries.filter { it.selectionId in selectedIds }
+        }
+        val exportText = buildExportText(activeTabTitle, exportEntries)
+        val exportLauncher = rememberMyListExportLauncher(
+            filename = when (activeTab) {
+                is MyListTab.Custom -> "mihon_list_${activeTab.list.id}.txt"
+                MyListTab.GoodDoujins -> "mihon_good_doujins.txt"
+                MyListTab.ReadReview -> "mihon_read_review.txt"
+            },
+            text = exportText,
+        )
 
         Scaffold(
             topBar = { scrollBehavior ->
-                AppBar(
-                    title = stringResource(MR.strings.my_lists_title),
-                    navigateUp = navigator::pop,
-                    scrollBehavior = scrollBehavior,
+                if (selectedIds.isNotEmpty()) {
+                    SelectionToolbar(
+                        selectedCount = selectedIds.size,
+                        onClickUnselectAll = { selectedIds = emptySet() },
+                        onClickSelectAll = {
+                            selectedIds = currentEntries.mapTo(mutableSetOf()) { it.selectionId }
+                        },
+                        onClickInvertSelection = {
+                            val all = currentEntries.mapTo(mutableSetOf()) { it.selectionId }
+                            selectedIds = all - selectedIds
+                        },
+                    )
+                } else {
+                    SearchToolbar(
+                        searchQuery = query,
+                        onChangeSearchQuery = { query = it },
+                        placeholderText = stringResource(MR.strings.personal_list_search_hint),
+                        titleContent = {
+                            AppBarTitle(title = stringResource(MR.strings.my_lists_title))
+                        },
+                        navigateUp = navigator::pop,
+                        actions = {
+                            val clearEnabled = when (activeTab) {
+                                is MyListTab.Custom -> currentCustomItemsRaw.isNotEmpty()
+                                MyListTab.GoodDoujins -> goodDoujins.isNotEmpty()
+                                MyListTab.ReadReview -> readEntries.isNotEmpty()
+                            }
+                            AppBarActions(
+                                buildList {
+                                    add(
+                                        AppBar.Action(
+                                            title = stringResource(MR.strings.personal_list_manage),
+                                            icon = Icons.Outlined.Tune,
+                                            onClick = { showManagerSheet = true },
+                                        ),
+                                    )
+                                    add(
+                                        AppBar.Action(
+                                            title = stringResource(MR.strings.export),
+                                            icon = Icons.Outlined.FileUpload,
+                                            onClick = exportLauncher,
+                                            enabled = exportText.isNotEmpty(),
+                                        ),
+                                    )
+                                    if (clearEnabled) {
+                                        add(
+                                            AppBar.OverflowAction(
+                                                title = stringResource(
+                                                    if (activeTab is MyListTab.ReadReview) {
+                                                        MR.strings.local_read_review_clear
+                                                    } else {
+                                                        MR.strings.marks_list_clear
+                                                    },
+                                                ),
+                                                onClick = {
+                                                    when (activeTab) {
+                                                        is MyListTab.Custom -> {
+                                                            val list = activeTab.list
+                                                            val snapshot = currentCustomItemsRaw.map { it.toDraft() }
+                                                            scope.launch {
+                                                                personalListStore.clearList(list.id)
+                                                                undoPill.show(
+                                                                    context.stringResource(
+                                                                        MR.strings.personal_list_undo_cleared,
+                                                                        list.name,
+                                                                    ),
+                                                                ) {
+                                                                    personalListStore.addDrafts(snapshot)
+                                                                }
+                                                            }
+                                                        }
+                                                        MyListTab.GoodDoujins -> {
+                                                            val cleared = goodDoujins
+                                                            scope.launch {
+                                                                goodDoujinStore.clear()
+                                                                undoPill.show(
+                                                                    context.stringResource(
+                                                                        MR.strings.undo_good_doujins_cleared,
+                                                                    ),
+                                                                ) {
+                                                                    goodDoujinStore.setAll(cleared, true)
+                                                                }
+                                                            }
+                                                        }
+                                                        MyListTab.ReadReview -> {
+                                                            val targets = readEntries
+                                                            scope.launch {
+                                                                markReadEntriesUnread(
+                                                                    context = context,
+                                                                    entries = targets,
+                                                                    chapterRepository = chapterRepository,
+                                                                    setReadStatus = setReadStatus,
+                                                                    undoPill = undoPill,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                        scrollBehavior = scrollBehavior,
+                    )
+                }
+            },
+            bottomBar = {
+                val selectedCustomItems = remember(activeTab, currentCustomItemsRaw, selectedIds) {
+                    if (activeTab is MyListTab.Custom) {
+                        currentCustomItemsRaw.filter { it.id in selectedIds }
+                    } else {
+                        emptyList()
+                    }
+                }
+                val deletableCustomChapters = remember(selectedCustomItems) {
+                    selectedCustomItems.filter { it.isLocal && it.chapterId != null }
+                }
+                val otherCustomLists = remember(activeTab, customLists) {
+                    if (activeTab is MyListTab.Custom) {
+                        customLists.filter { it.id != activeTab.list.id }
+                    } else {
+                        emptyList()
+                    }
+                }
+
+                WorkbenchSelectionBottomBar(
+                    visible = selectedIds.isNotEmpty(),
+                    exportEnabled = exportText.isNotEmpty(),
+                    onExportClicked = exportLauncher,
+                    onMoveClicked = if (activeTab is MyListTab.Custom && otherCustomLists.isNotEmpty()) {
+                        { showMoveDialog = true }
+                    } else {
+                        null
+                    },
+                    onAddToPersonalListClicked = if (activeTab !is MyListTab.Custom) {
+                        {
+                            val pairs = currentEntries
+                                .filter { it.selectionId in selectedIds && it.chapterId != null }
+                                .map { it.mangaId to it.chapterId!! }
+                            if (pairs.isNotEmpty()) pendingAddChaptersToLists = pairs
+                        }
+                    } else {
+                        null
+                    },
+                    onRemoveClicked = when (activeTab) {
+                        is MyListTab.Custom -> {
+                            {
+                                val removedItems = selectedCustomItems
+                                val drafts = removedItems.map { it.toDraft() }
+                                selectedIds = emptySet()
+                                scope.launch {
+                                    personalListStore.removeItems(removedItems.map { it.id })
+                                    undoPill.show(
+                                        context.stringResource(
+                                            MR.strings.personal_list_undo_removed,
+                                            removedItems.size,
+                                        ),
+                                    ) {
+                                        personalListStore.addDrafts(drafts)
+                                    }
+                                }
+                            }
+                        }
+                        MyListTab.GoodDoujins -> {
+                            {
+                                val removed = goodDoujins.filter { it.chapterId in selectedIds }
+                                selectedIds = emptySet()
+                                scope.launch {
+                                    goodDoujinStore.setAll(removed, false)
+                                    undoPill.show(
+                                        context.stringResource(
+                                            MR.strings.undo_good_doujins_removed,
+                                            removed.size,
+                                        ),
+                                    ) {
+                                        goodDoujinStore.setAll(removed, true)
+                                    }
+                                }
+                            }
+                        }
+                        MyListTab.ReadReview -> null
+                    },
+                    onMarkUnreadClicked = if (activeTab is MyListTab.ReadReview) {
+                        {
+                            val targets = readEntries.filter { it.chapterId in selectedIds }
+                            selectedIds = emptySet()
+                            scope.launch {
+                                markReadEntriesUnread(
+                                    context = context,
+                                    entries = targets,
+                                    chapterRepository = chapterRepository,
+                                    setReadStatus = setReadStatus,
+                                    undoPill = undoPill,
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onEditNoteClicked = if (activeTab is MyListTab.Custom && selectedCustomItems.size == 1) {
+                        {
+                            editingNoteItem = selectedCustomItems.first()
+                            selectedIds = emptySet()
+                        }
+                    } else {
+                        null
+                    },
+                    onDeleteLocalFilesClicked = if (
+                        activeTab is MyListTab.Custom && deletableCustomChapters.isNotEmpty()
+                    ) {
+                        { pendingDeletionItems = deletableCustomChapters }
+                    } else {
+                        null
+                    },
                 )
             },
         ) { contentPadding ->
-            ScrollbarLazyColumn(contentPadding = contentPadding) {
-                item {
-                    MyListEntryRow(
-                        icon = Icons.Outlined.Flag,
-                        title = stringResource(MR.strings.marks_list_title),
-                        summary = stringResource(MR.strings.pref_marks_list_summary),
-                        entryCount = markCount.first,
-                        mangaCount = markCount.second,
-                        onClick = {
-                            navigator.push(ChapterFlagListScreen(ChapterFlagListType.DUPLICATES))
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = contentPadding.calculateTopPadding()),
+            ) {
+                WorkbenchTabStrip(
+                    tabs = tabs,
+                    selectedIndex = pagerState.currentPage,
+                    countByTabKey = countByTabKey,
+                    onSelectTab = { index ->
+                        scope.launch { pagerState.animateScrollToPage(index) }
+                    },
+                    onQuickCreate = { showQuickCreateDialog = true },
+                )
+
+                val allCount = currentCustomItemsRaw.size
+                val worksCount = remember(currentCustomItemsRaw) {
+                    currentCustomItemsRaw.count { it.isMangaLevel }
+                }
+                val chaptersCount = allCount - worksCount
+
+                WorkbenchControlBar(
+                    showGranularityFilter = activeTab is MyListTab.Custom,
+                    granularityFilter = granularityFilter,
+                    allCount = allCount,
+                    worksCount = worksCount,
+                    chaptersCount = chaptersCount,
+                    onGranularityChange = { granularityFilter = it },
+                    sortMode = sortMode,
+                    onSortModeChange = { next ->
+                        basePreferences.personalListSortMode.set(next.prefValue)
+                    },
+                    viewMode = viewMode,
+                    onToggleViewMode = {
+                        val next = if (viewMode == WorkbenchViewMode.LIST) {
+                            WorkbenchViewMode.GRID
+                        } else {
+                            WorkbenchViewMode.LIST
+                        }
+                        basePreferences.personalListViewMode.set(next.prefValue)
+                    },
+                    onRandomGoodDoujin = if (activeTab is MyListTab.GoodDoujins && goodDoujins.isNotEmpty()) {
+                        {
+                            val pick = goodDoujins.random()
+                            openChapterReader(context, scope, pick.mangaId, pick.chapterId)
+                        }
+                    } else {
+                        null
+                    },
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.weight(1f),
+                    key = { index -> tabs.getOrNull(index)?.tabKey ?: index },
+                ) { pageIndex ->
+                    val pageTab = tabs.getOrNull(pageIndex) ?: return@HorizontalPager
+                    val pageEntries = if (pageIndex == pagerState.currentPage) {
+                        currentEntries
+                    } else {
+                        remember(
+                            pageTab,
+                            allPersonalItems,
+                            goodDoujins,
+                            goodDoujinMetaByChapterId,
+                            readEntries,
+                            query,
+                            sortMode,
+                            localDisplayMode,
+                        ) {
+                            buildEntriesForTab(
+                                tab = pageTab,
+                                allPersonalItems = allPersonalItems,
+                                goodDoujins = goodDoujins,
+                                goodDoujinMetaByChapterId = goodDoujinMetaByChapterId,
+                                readEntries = readEntries,
+                                query = myListSearchQuery(query),
+                                granularityFilter = WorkbenchGranularityFilter.ALL,
+                                sortMode = sortMode,
+                                localDisplayMode = localDisplayMode,
+                            )
+                        }
+                    }
+
+                    val emptyRes = when {
+                        myListSearchQuery(query).isNotEmpty() -> MR.strings.no_results_found
+                        pageTab is MyListTab.GoodDoujins -> MR.strings.good_doujin_list_empty
+                        pageTab is MyListTab.ReadReview -> MR.strings.local_read_review_empty
+                        else -> MR.strings.personal_list_empty
+                    }
+
+                    val scopeForTab = when (pageTab) {
+                        is MyListTab.Custom -> ChapterScope.PERSONAL_LIST(pageTab.list.id)
+                        MyListTab.GoodDoujins -> ChapterScope.GOOD_DOUJIN
+                        MyListTab.ReadReview -> ChapterScope.ALL
+                    }
+
+                    WorkbenchEntriesContent(
+                        entries = pageEntries,
+                        viewMode = viewMode,
+                        groupedByManga = sortMode == WorkbenchSortMode.BY_MANGA,
+                        selectedIds = if (pageIndex == pagerState.currentPage) selectedIds else emptySet(),
+                        emptyRes = emptyRes,
+                        contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+                        onEntryClick = { entry ->
+                            if (entry.isWorkLevel || entry.chapterId == null) {
+                                openManga(navigator, scope, context, entry.mangaId, scopeForTab)
+                            } else {
+                                openChapterReader(
+                                    context = context,
+                                    scope = scope,
+                                    mangaId = entry.mangaId,
+                                    chapterId = entry.chapterId,
+                                    startFromBeginning = pageTab is MyListTab.ReadReview,
+                                )
+                            }
+                        },
+                        onOpenManga = { mangaId ->
+                            openManga(navigator, scope, context, mangaId, scopeForTab)
+                        },
+                        onToggleSelection = { id ->
+                            if (selectedIds.isEmpty()) query = null
+                            selectedIds = selectedIds.toMutableSet().apply {
+                                if (!add(id)) remove(id)
+                            }
+                        },
+                        onEditNote = if (pageTab is MyListTab.Custom) {
+                            { entry ->
+                                editingNoteItem = allPersonalItems.firstOrNull { it.id == entry.selectionId }
+                            }
+                        } else {
+                            null
                         },
                     )
                 }
-                item {
-                    MyListEntryRow(
-                        icon = Icons.Outlined.FavoriteBorder,
-                        title = stringResource(MR.strings.good_doujin_list_title),
-                        summary = stringResource(MR.strings.pref_good_doujin_list_summary),
-                        entryCount = goodDoujinCount.first,
-                        mangaCount = goodDoujinCount.second,
-                        onClick = {
-                            navigator.push(ChapterFlagListScreen(ChapterFlagListType.GOOD_DOUJINS))
-                        },
+            }
+        }
+
+        if (showManagerSheet) {
+            PersonalListManagerSheet(
+                store = personalListStore,
+                onDismissRequest = { showManagerSheet = false },
+                onListCreated = { created ->
+                    scope.launch {
+                        val targetIndex = tabs.indexOfFirst { it is MyListTab.Custom && it.list.id == created.id }
+                        if (targetIndex >= 0) pagerState.animateScrollToPage(targetIndex)
+                    }
+                },
+            )
+        }
+
+        if (showQuickCreateDialog) {
+            PersonalListEditorDialog(
+                existingNames = customLists.map { it.name },
+                initialList = null,
+                onDismissRequest = { showQuickCreateDialog = false },
+                onConfirm = { name, colorKey, iconKey ->
+                    showQuickCreateDialog = false
+                    scope.launch {
+                        val created = personalListStore.createList(
+                            name = name,
+                            colorKey = colorKey,
+                            iconKey = iconKey,
+                        )
+                        val newIndex = customLists.size // 紧挨着现有自定义清单末尾插入
+                        if (newIndex in 0 until tabs.size + 1) {
+                            pagerState.animateScrollToPage(newIndex)
+                        }
+                        context.toast(created.name)
+                    }
+                },
+            )
+        }
+
+        if (showMoveDialog && activeTab is MyListTab.Custom) {
+            val targets = customLists.filter { it.id != activeTab.list.id }
+            PersonalListMoveDialog(
+                targetLists = targets,
+                onDismissRequest = { showMoveDialog = false },
+                onSelectList = { target ->
+                    showMoveDialog = false
+                    val moving = currentCustomItemsRaw.filter { it.id in selectedIds }
+                    selectedIds = emptySet()
+                    scope.launch {
+                        personalListStore.moveItems(moving, target.id)
+                        context.toast(context.stringResource(MR.strings.personal_list_move_done, target.name))
+                    }
+                },
+            )
+        }
+
+        editingNoteItem?.let { item ->
+            PersonalListNoteDialog(
+                item = item,
+                onDismissRequest = { editingNoteItem = null },
+                onConfirm = { note ->
+                    editingNoteItem = null
+                    scope.launch { personalListStore.updateItemNote(item.id, note) }
+                },
+            )
+        }
+
+        pendingAddChaptersToLists?.let { pairs ->
+            PersonalListBatchPickerSheet(
+                store = personalListStore,
+                title = stringResource(MR.strings.personal_list_item_count, pairs.size),
+                onDismissRequest = { pendingAddChaptersToLists = null },
+                onConfirm = { listIds, note ->
+                    selectedIds = emptySet()
+                    if (listIds.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        val drafts = listIds.flatMap { listId ->
+                            pairs.map { (mangaId, chapterId) ->
+                                PersonalListItemDraft(
+                                    listId = listId,
+                                    mangaId = mangaId,
+                                    chapterId = chapterId,
+                                    note = note,
+                                    addedAt = now,
+                                )
+                            }
+                        }
+                        scope.launch {
+                            personalListStore.addDrafts(drafts)
+                            context.toast(MR.strings.personal_list_updated)
+                        }
+                    }
+                },
+            )
+        }
+
+        pendingDeletionItems?.let { itemsToDelete ->
+            val targets = itemsToDelete.mapNotNull { item ->
+                val cid = item.chapterId ?: return@mapNotNull null
+                LocalEntryDeletionService.ChapterTarget(
+                    id = cid,
+                    mangaId = item.mangaId,
+                    mangaTitle = item.mangaTitle,
+                    name = item.chapterName.orEmpty(),
+                )
+            }
+            val affectedMangas = itemsToDelete.map { it.mangaTitle }.distinct()
+            DeleteLocalChaptersDialog(
+                title = stringResource(MR.strings.local_delete_marked_chapters_title, targets.size),
+                targets = targets,
+                subtitle = stringResource(
+                    MR.strings.local_delete_scope_marked,
+                    affectedMangas.size,
+                    affectedMangas.joinToString("、").ifBlank { activeTabTitle },
+                ),
+                notices = listOf(stringResource(MR.strings.local_delete_unmarked_safe)),
+                onDismissRequest = { pendingDeletionItems = null },
+                onConfirm = { folders ->
+                    pendingDeletionItems = null
+                    selectedIds = emptySet()
+                    deletionService.startDeleteChapters(targets, folders)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkbenchTabStrip(
+    tabs: List<MyListTab>,
+    selectedIndex: Int,
+    countByTabKey: Map<String, Int>,
+    onSelectTab: (Int) -> Unit,
+    onQuickCreate: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                val selected = index == selectedIndex
+                val count = countByTabKey[tab.tabKey] ?: 0
+                val (label, icon, accent) = when (tab) {
+                    is MyListTab.Custom -> Triple(
+                        tab.list.name,
+                        tab.list.icon.imageVector(),
+                        tab.list.color.accentColor(),
+                    )
+                    MyListTab.GoodDoujins -> Triple(
+                        stringResource(MR.strings.personal_list_good_doujin_tab),
+                        Icons.Outlined.FavoriteBorder,
+                        Color(0xFFE05D5D),
+                    )
+                    MyListTab.ReadReview -> Triple(
+                        stringResource(MR.strings.personal_list_read_tab),
+                        Icons.Outlined.DoneAll,
+                        MaterialTheme.colorScheme.primary,
                     )
                 }
-                item {
-                    MyListEntryRow(
-                        icon = Icons.Outlined.DoneAll,
-                        title = stringResource(MR.strings.local_read_review_action),
-                        summary = stringResource(MR.strings.local_read_review_summary),
-                        entryCount = localReadCount?.first,
-                        mangaCount = localReadCount?.second,
-                        onClick = { navigator.push(LocalReadReviewScreen()) },
-                    )
-                }
+                WorkbenchTabChip(
+                    label = label,
+                    count = count,
+                    icon = icon,
+                    accent = accent,
+                    selected = selected,
+                    onClick = { onSelectTab(index) },
+                )
+            }
+        }
+
+        IconButton(
+            onClick = onQuickCreate,
+            modifier = Modifier
+                .padding(start = 4.dp)
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = stringResource(MR.strings.personal_list_create),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkbenchTabChip(
+    label: String,
+    count: Int,
+    icon: ImageVector,
+    accent: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = if (selected) 1.dp else 0.5.dp,
+            color = if (selected) {
+                accent.copy(
+                    alpha = 0.65f,
+                )
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            },
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (count > 0) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
 }
 
-/**
- * 与「更多」页同一套行样式（[TextPreferenceWidget]），只是额外带上了条目数。
- *
- * @param entryCount 为空表示数据还没加载出来，此时显示 [summary] 而不是 0，避免闪一下「0 个篇目」。
- */
+private fun buildEntriesForTab(
+    tab: MyListTab,
+    allPersonalItems: List<PersonalListItem>,
+    goodDoujins: List<MangaMark>,
+    goodDoujinMetaByChapterId: Map<Long, GoodDoujinChapterMeta>,
+    readEntries: List<LocalReadEntry>,
+    query: String,
+    granularityFilter: WorkbenchGranularityFilter,
+    sortMode: WorkbenchSortMode,
+    localDisplayMode: Long,
+): List<WorkbenchEntryUi> {
+    val raw = when (tab) {
+        is MyListTab.Custom -> {
+            val accent = tab.list.color.accentColor()
+            allPersonalItems
+                .asSequence()
+                .filter { it.listId == tab.list.id }
+                .filter { item ->
+                    when (granularityFilter) {
+                        WorkbenchGranularityFilter.ALL -> true
+                        WorkbenchGranularityFilter.WORKS -> item.isMangaLevel
+                        WorkbenchGranularityFilter.CHAPTERS -> !item.isMangaLevel
+                    }
+                }
+                .filter { item ->
+                    query.isEmpty() || myListEntryMatchesQuery(
+                        query = query,
+                        mangaTitle = item.mangaTitle,
+                        chapterName = item.chapterName.orEmpty(),
+                        translatedName = item.chapterTranslatedName,
+                        note = item.note,
+                    )
+                }
+                .map { item ->
+                    if (item.isMangaLevel) {
+                        WorkbenchEntryUi(
+                            key = "pl-m-${item.id}",
+                            selectionId = item.id,
+                            mangaId = item.mangaId,
+                            mangaTitle = item.mangaTitle,
+                            chapterId = null,
+                            primaryTitle = item.mangaTitle,
+                            secondaryTitle = null,
+                            note = item.note,
+                            timestamp = item.addedAt,
+                            coverModel = MangaCover(
+                                mangaId = item.mangaId,
+                                sourceId = item.mangaSource,
+                                isMangaFavorite = item.mangaFavorite,
+                                url = item.mangaThumbnailUrl,
+                                lastModified = item.mangaCoverLastModified,
+                            ),
+                            isWorkLevel = true,
+                            isLocal = item.isLocal,
+                            accentColor = accent,
+                        )
+                    } else {
+                        val effectiveMode = if (item.isLocal) {
+                            localDisplayMode
+                        } else {
+                            item.mangaChapterFlags and tachiyomi.domain.manga.model.Manga.CHAPTER_DISPLAY_MASK
+                        }
+                        val title = myListChapterTitle(
+                            chapterName = item.chapterName.orEmpty(),
+                            translatedName = item.chapterTranslatedName,
+                            displayMode = effectiveMode,
+                        )
+                        val coverModel = if (item.isLocal && item.chapterId != null && item.chapterUrl != null) {
+                            LocalChapterCover(
+                                chapterId = item.chapterId,
+                                chapterUrl = item.chapterUrl,
+                                version = LocalChapterCover.versionOf(
+                                    chapterVersion = item.chapterVersion ?: 0L,
+                                    dateUpload = item.chapterDateUpload ?: 0L,
+                                ),
+                            )
+                        } else {
+                            MangaCover(
+                                mangaId = item.mangaId,
+                                sourceId = item.mangaSource,
+                                isMangaFavorite = item.mangaFavorite,
+                                url = item.mangaThumbnailUrl,
+                                lastModified = item.mangaCoverLastModified,
+                            )
+                        }
+                        WorkbenchEntryUi(
+                            key = "pl-c-${item.id}",
+                            selectionId = item.id,
+                            mangaId = item.mangaId,
+                            mangaTitle = item.mangaTitle,
+                            chapterId = item.chapterId,
+                            primaryTitle = title.primary,
+                            secondaryTitle = title.secondary,
+                            note = item.note,
+                            timestamp = item.addedAt,
+                            coverModel = coverModel,
+                            isWorkLevel = false,
+                            isLocal = item.isLocal,
+                            accentColor = accent,
+                        )
+                    }
+                }
+                .toList()
+        }
+
+        MyListTab.GoodDoujins -> {
+            goodDoujins
+                .asSequence()
+                .filter { mark ->
+                    val meta = goodDoujinMetaByChapterId[mark.chapterId]
+                    query.isEmpty() || myListEntryMatchesQuery(
+                        query = query,
+                        mangaTitle = mark.mangaTitle,
+                        chapterName = mark.chapterName,
+                        translatedName = meta?.translatedName,
+                    )
+                }
+                .map { mark ->
+                    val meta = goodDoujinMetaByChapterId[mark.chapterId]
+                    val title = myListChapterTitle(
+                        chapterName = mark.chapterName,
+                        translatedName = meta?.translatedName,
+                        displayMode = localDisplayMode,
+                    )
+                    WorkbenchEntryUi(
+                        key = "gd-${mark.chapterId}",
+                        selectionId = mark.chapterId,
+                        mangaId = mark.mangaId,
+                        mangaTitle = mark.mangaTitle,
+                        chapterId = mark.chapterId,
+                        primaryTitle = title.primary,
+                        secondaryTitle = title.secondary,
+                        note = "",
+                        timestamp = mark.markedAt,
+                        coverModel = meta?.cover,
+                        isWorkLevel = false,
+                        isLocal = true,
+                    )
+                }
+                .toList()
+        }
+
+        MyListTab.ReadReview -> {
+            readEntries
+                .asSequence()
+                .filter { item ->
+                    query.isEmpty() || myListEntryMatchesQuery(
+                        query = query,
+                        mangaTitle = item.mangaTitle,
+                        chapterName = item.chapterName,
+                        translatedName = item.chapterTranslatedName,
+                    )
+                }
+                .map { item ->
+                    val title = myListChapterTitle(
+                        chapterName = item.chapterName,
+                        translatedName = item.chapterTranslatedName,
+                        displayMode = localDisplayMode,
+                    )
+                    WorkbenchEntryUi(
+                        key = "read-${item.chapterId}",
+                        selectionId = item.chapterId,
+                        mangaId = item.mangaId,
+                        mangaTitle = item.mangaTitle,
+                        chapterId = item.chapterId,
+                        primaryTitle = title.primary,
+                        secondaryTitle = title.secondary,
+                        note = "",
+                        timestamp = item.finishedAt,
+                        coverModel = LocalChapterCover(
+                            chapterId = item.chapterId,
+                            chapterUrl = item.chapterUrl,
+                            version = LocalChapterCover.versionOf(
+                                chapterVersion = item.version,
+                                dateUpload = item.dateUpload,
+                            ),
+                        ),
+                        isWorkLevel = false,
+                        isLocal = true,
+                    )
+                }
+                .toList()
+        }
+    }
+
+    return when (sortMode) {
+        WorkbenchSortMode.RECENT -> raw.sortedByDescending { it.timestamp }
+        WorkbenchSortMode.TITLE -> raw.sortedBy { it.primaryTitle.lowercase() }
+        WorkbenchSortMode.BY_MANGA -> {
+            val latestByManga = raw.groupBy { it.mangaId }.mapValues { (_, list) ->
+                list.maxOf { it.timestamp }
+            }
+            raw.sortedWith(
+                compareByDescending<WorkbenchEntryUi> { latestByManga[it.mangaId] ?: 0L }
+                    .thenBy { !it.isWorkLevel }
+                    .thenByDescending { it.timestamp },
+            )
+        }
+    }
+}
+
 @Composable
-private fun MyListEntryRow(
-    icon: ImageVector,
-    title: String,
-    summary: String,
-    entryCount: Int?,
-    mangaCount: Int?,
-    onClick: () -> Unit,
-) {
-    TextPreferenceWidget(
-        title = title,
-        subtitle = when (entryCount) {
-            null -> null
-            0 -> summary
-            else -> stringResource(MR.strings.my_lists_entry_count, entryCount, mangaCount ?: 0)
-        },
-        icon = icon,
-        onPreferenceClick = onClick,
+private fun rememberGoodDoujinMeta(marks: List<MangaMark>): Map<Long, GoodDoujinChapterMeta> {
+    val repository = remember { Injekt.get<ChapterRepository>() }
+    var metaByChapterId by remember { mutableStateOf(emptyMap<Long, GoodDoujinChapterMeta>()) }
+    val mangaIds = remember(marks) { marks.map { it.mangaId }.distinct() }
+    LaunchedEffect(mangaIds) {
+        metaByChapterId = withIOContext {
+            mangaIds
+                .map { id -> async { runCatching { repository.getChapterByMangaId(id) }.getOrDefault(emptyList()) } }
+                .awaitAll()
+                .flatten()
+                .associate { chapter ->
+                    chapter.id to GoodDoujinChapterMeta(
+                        cover = LocalChapterCover(
+                            chapterId = chapter.id,
+                            chapterUrl = chapter.url,
+                            version = LocalChapterCover.versionOf(
+                                chapterVersion = chapter.version,
+                                dateUpload = chapter.dateUpload,
+                            ),
+                        ),
+                        translatedName = chapter.translatedName,
+                    )
+                }
+        }
+    }
+    return metaByChapterId
+}
+
+@Composable
+private fun buildExportText(
+    listTitle: String,
+    entries: List<WorkbenchEntryUi>,
+): String {
+    if (entries.isEmpty()) return ""
+    val groups = entries.groupBy { it.mangaId }.values.map { list ->
+        MyListShareGroup(
+            mangaTitle = list.first().mangaTitle,
+            entries = list.map { entry ->
+                val base = if (entry.isWorkLevel) {
+                    "[${stringResource(MR.strings.personal_list_work_badge)}] ${entry.primaryTitle}"
+                } else {
+                    entry.primaryTitle
+                }
+                val withNote = if (entry.note.isNotBlank()) "$base — ${entry.note}" else base
+                "$withNote  (${formatListTime(entry.timestamp)})"
+            },
+        )
+    }
+    return buildMyListShareText(
+        header = stringResource(MR.strings.my_lists_share_header, listTitle, entries.size),
+        groups = groups,
     )
 }
+
+private suspend fun markReadEntriesUnread(
+    context: Context,
+    entries: List<LocalReadEntry>,
+    chapterRepository: ChapterRepository,
+    setReadStatus: SetReadStatus,
+    undoPill: UndoPillService,
+) {
+    if (entries.isEmpty()) return
+    val idsByManga = entries.groupBy({ it.mangaId }, { it.chapterId })
+    val selected = withIOContext {
+        idsByManga.flatMap { (mangaId, ids) ->
+            val idSet = ids.toHashSet()
+            chapterRepository.getChapterByMangaId(mangaId).filter { it.id in idSet }
+        }
+    }
+    val snapshot = setReadStatus.captureReadStates(selected, read = false)
+    val result = setReadStatus.await(read = false, chapters = selected.toTypedArray())
+    if (result is SetReadStatus.Result.Success && snapshot.isNotEmpty()) {
+        undoPill.show(context.stringResource(MR.strings.undo_local_read_marked_unread, snapshot.size)) {
+            setReadStatus.restoreReadStates(snapshot)
+        }
+    }
+}
+
+private fun openManga(
+    navigator: Navigator,
+    scope: CoroutineScope,
+    context: Context,
+    mangaId: Long,
+    chapterScope: ChapterScope,
+) {
+    scope.launch {
+        val repository = Injekt.get<MangaRepository>()
+        val exists = runCatching { withIOContext { repository.getMangaById(mangaId) } }.isSuccess
+        if (exists) {
+            navigator.push(MangaScreen(mangaId, chapterScope = chapterScope))
+        } else {
+            context.toast(MR.strings.marks_list_manga_missing)
+        }
+    }
+}
+
+private fun openChapterReader(
+    context: Context,
+    scope: CoroutineScope,
+    mangaId: Long,
+    chapterId: Long,
+    startFromBeginning: Boolean = false,
+) {
+    scope.launch {
+        val mangaRepository = Injekt.get<MangaRepository>()
+        val chapterRepository = Injekt.get<ChapterRepository>()
+        val mangaExists = runCatching { withIOContext { mangaRepository.getMangaById(mangaId) } }.isSuccess
+        val chapter = runCatching { withIOContext { chapterRepository.getChapterById(chapterId) } }.getOrNull()
+        when {
+            !mangaExists -> context.toast(MR.strings.marks_list_manga_missing)
+            chapter == null || chapter.mangaId != mangaId -> context.toast(MR.strings.chapter_not_found)
+            startFromBeginning -> context.startActivity(
+                ReaderActivity.newIntent(
+                    context = context,
+                    mangaId = mangaId,
+                    chapterId = chapterId,
+                    pageIndex = 0,
+                ),
+            )
+            else -> context.startActivity(ReaderActivity.newIntent(context, mangaId, chapterId))
+        }
+    }
+}
+
+private fun mapReadLocalEntry(
+    chapter_id: Long,
+    manga_id: Long,
+    manga_title: String,
+    chapter_url: String,
+    chapter_name: String,
+    chapter_translated_name: String?,
+    total_pages: Long,
+    last_page_read: Long,
+    date_upload: Long,
+    last_modified_at: Long,
+    version: Long,
+    marked_read_at: Long,
+) = LocalReadEntry(
+    chapterId = chapter_id,
+    mangaId = manga_id,
+    mangaTitle = manga_title,
+    chapterUrl = chapter_url,
+    chapterName = chapter_name,
+    chapterTranslatedName = chapter_translated_name,
+    dateUpload = date_upload,
+    version = version,
+    finishedAt = marked_read_at,
+)

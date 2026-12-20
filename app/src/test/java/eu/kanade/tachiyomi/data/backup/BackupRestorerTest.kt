@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MarksRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.PersonalListsRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -49,6 +50,7 @@ class BackupRestorerTest {
     private val preferenceRestorer = mockk<PreferenceRestorer>(relaxed = true)
     private val mangaRestorer = mockk<MangaRestorer>()
     private val marksRestorer = mockk<MarksRestorer>(relaxed = true)
+    private val personalListsRestorer = mockk<PersonalListsRestorer>(relaxed = true)
     private val historyRepository = mockk<tachiyomi.domain.history.repository.HistoryRepository>(relaxed = true)
     private val uri = mockk<Uri>()
     private val backup = backupFixture()
@@ -63,6 +65,7 @@ class BackupRestorerTest {
         mangaRestorer = mangaRestorer,
         decoder = decoder,
         marksRestorer = marksRestorer,
+        personalListsRestorer = personalListsRestorer,
         historyRepository = historyRepository,
     )
     private val options = RestoreOptions(extensionStores = false, sourceSettings = false, history = false)

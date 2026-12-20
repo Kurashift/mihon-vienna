@@ -3,7 +3,6 @@ package eu.kanade.tachiyomi.data.local
 import android.content.Context
 import android.net.Uri
 import com.hippo.unifile.UniFile
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -24,7 +23,6 @@ class LocalChapterTransferServiceTest {
         mangaRepository = mockk<MangaRepository>(relaxed = true),
         chapterRepository = mockk<ChapterRepository>(relaxed = true),
         coverManager = mockk<LocalChapterCoverManager>(relaxed = true),
-        mangaMarkStore = mockk<MangaMarkStore>(relaxed = true),
     )
 
     @Test

@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MarksRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.PersonalListsRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
 import eu.kanade.tachiyomi.data.track.BaseTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -144,6 +145,7 @@ class BackupDecoderTest {
         val extensions = mockk<ExtensionStoreRestorer>()
         val manga = mockk<MangaRestorer>()
         val marks = mockk<MarksRestorer>()
+        val personalLists = mockk<PersonalListsRestorer>(relaxed = true)
         val restorer = BackupRestorer(
             context = context,
             notifier = mockk<BackupNotifier>(relaxed = true),
@@ -155,6 +157,7 @@ class BackupDecoderTest {
             mangaRestorer = manga,
             decoder = decoder,
             marksRestorer = marks,
+            personalListsRestorer = personalLists,
             historyRepository = mockk(relaxed = true),
         )
         val failure = try {

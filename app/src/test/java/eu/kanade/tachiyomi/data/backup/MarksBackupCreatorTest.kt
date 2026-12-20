@@ -3,12 +3,13 @@ package eu.kanade.tachiyomi.data.backup
 import eu.kanade.tachiyomi.data.backup.create.creators.MarksBackupCreator
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
+import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.data.manga.PersonalListItem
+import eu.kanade.tachiyomi.data.manga.PersonalListSnapshot
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import io.mockk.coEvery
-import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -24,11 +25,42 @@ class MarksBackupCreatorTest {
     private val mark = MangaMark(9001, "work", 9002, "chapter", 123)
     private val manga = Manga.create().copy(id = 9001, source = 0, url = "work")
     private val chapter = Chapter.create().copy(id = 9002, mangaId = 9001, url = "work/chapter.cbz")
-    private val ordinary = mockk<MangaMarkStore> { every { marks } returns MutableStateFlow(listOf(mark)) }
+    private val defaultList = PersonalList(
+        id = 1L,
+        slug = PersonalListStore.DEFAULT_MARKS_LIST_SLUG,
+        name = "标记清单",
+        colorKey = "amber",
+        iconKey = "flag",
+        sortOrder = 0,
+        createdAt = 100L,
+    )
+    private val defaultItem = PersonalListItem(
+        id = 10L,
+        listId = 1L,
+        mangaId = 9001,
+        mangaTitle = "work",
+        mangaSource = 0L,
+        mangaUrl = "work",
+        mangaThumbnailUrl = null,
+        mangaFavorite = false,
+        mangaCoverLastModified = 0L,
+        mangaChapterFlags = 0L,
+        chapterId = 9002,
+        chapterName = "chapter",
+        chapterTranslatedName = null,
+        chapterUrl = "work/chapter.cbz",
+        chapterVersion = 0L,
+        chapterDateUpload = 0L,
+        note = "",
+        addedAt = 123L,
+    )
+    private val personalListStore = mockk<PersonalListStore> {
+        coEvery { snapshot() } returns PersonalListSnapshot(listOf(defaultList), listOf(defaultItem))
+    }
     private val good = mockk<GoodDoujinStore> { coEvery { snapshot() } returns listOf(mark) }
     private val mangas = mockk<MangaRepository> { coEvery { getMangaByIdOrNull(9001) } returns manga }
     private val chapters = mockk<ChapterRepository> { coEvery { getChapterById(9002) } returns chapter }
-    private val creator = MarksBackupCreator(ordinary, good, mangas, chapters)
+    private val creator = MarksBackupCreator(personalListStore, good, mangas, chapters)
 
     @Test
     fun `both mark lists export stable addresses and timestamps`() = runTest {
@@ -42,7 +74,8 @@ class MarksBackupCreatorTest {
     }
 
     @Test
-    fun `deleted manga or chapter is skipped without blocking backup`() = runTest {
+    fun `deleted manga or chapter is skipped for good doujins without blocking backup`() = runTest {
+        coEvery { personalListStore.snapshot() } returns PersonalListSnapshot(emptyList(), emptyList())
         coEvery { mangas.getMangaByIdOrNull(9001) } returns null
         assertTrue(creator().isEmpty())
         coEvery { mangas.getMangaByIdOrNull(9001) } returns manga
@@ -52,6 +85,7 @@ class MarksBackupCreatorTest {
 
     @Test
     fun `chapter moved to another manga is not exported under its old parent`() = runTest {
+        coEvery { personalListStore.snapshot() } returns PersonalListSnapshot(emptyList(), emptyList())
         coEvery { chapters.getChapterById(9002) } returns chapter.copy(mangaId = 8001)
         assertTrue(creator().isEmpty())
     }

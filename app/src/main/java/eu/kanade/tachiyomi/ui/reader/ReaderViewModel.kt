@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
 import eu.kanade.tachiyomi.data.manga.MangaMark
+import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
@@ -122,6 +123,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val libraryPreferences: LibraryPreferences = Injekt.get(),
     private val mangaRepository: MangaRepository = Injekt.get(),
     private val goodDoujinStore: GoodDoujinStore = Injekt.get(),
+    val personalListStore: PersonalListStore = Injekt.get(),
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     private val localRandomScope: LocalRandomScope = Injekt.get(),
     private val pageDeletionService: ReaderPageDeletionService = Injekt.get(),
@@ -316,6 +318,21 @@ class ReaderViewModel @JvmOverloads constructor(
             }
             .launchIn(viewModelScope)
 
+        personalListStore.items
+            .onEach { items ->
+                val currentMangaId = state.value.manga?.id
+                val currentChapterId = state.value.currentChapter?.chapter?.id
+                mutableState.update {
+                    it.copy(
+                        inPersonalLists = currentMangaId != null && items.any { item ->
+                            item.mangaId == currentMangaId &&
+                                (item.chapterId == null || item.chapterId == currentChapterId)
+                        },
+                    )
+                }
+            }
+            .launchIn(viewModelScope)
+
         // To save state
         state.map { it.viewerChapters?.currChapter }
             .distinctUntilChanged()
@@ -485,10 +502,16 @@ class ReaderViewModel @JvmOverloads constructor(
                 it.viewerChapters?.unref()
 
                 chapterToDownload = cancelQueuedDownloads(newChapters.currChapter)
+                val currChapterId = newChapters.currChapter.chapter.id
+                val currMangaId = it.manga?.id
                 it.copy(
                     viewerChapters = newChapters,
                     goodDoujinMarked = goodDoujinStore.marks.value.any { mark ->
-                        mark.chapterId == newChapters.currChapter.chapter.id
+                        mark.chapterId == currChapterId
+                    },
+                    inPersonalLists = currMangaId != null && personalListStore.items.value.any { item ->
+                        item.mangaId == currMangaId &&
+                            (item.chapterId == null || item.chapterId == currChapterId)
                     },
                 )
             }
@@ -1651,6 +1674,7 @@ class ReaderViewModel @JvmOverloads constructor(
         val initError: Throwable? = null,
         val viewerChapters: ViewerChapters? = null,
         val goodDoujinMarked: Boolean = false,
+        val inPersonalLists: Boolean = false,
         val isLoadingAdjacentChapter: Boolean = false,
         val currentPage: Int = -1,
 

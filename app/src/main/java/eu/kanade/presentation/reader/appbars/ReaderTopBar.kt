@@ -1,13 +1,19 @@
 package eu.kanade.presentation.reader.appbars
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -15,12 +21,17 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.components.AppBar
@@ -30,19 +41,23 @@ import eu.kanade.presentation.util.marqueeTitle
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ReaderTopBar(
     mangaTitle: String?,
     chapterTitle: String?,
     navigateUp: () -> Unit,
     goodDoujinMarked: Boolean,
+    inPersonalLists: Boolean = false,
     onToggleGoodDoujin: (() -> Unit)?,
+    onOpenPersonalLists: (() -> Unit)? = null,
     onOpenManga: (() -> Unit)?,
     onOpenInWebView: (() -> Unit)?,
     onOpenInBrowser: (() -> Unit)?,
     onShare: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -104,27 +119,76 @@ fun ReaderTopBar(
             }
         }
 
+        // 本地阅读右上角单颗爱心按钮：短按保持 0 延迟一键切换好本子（实心高亮爱心不变），
+        // 长按打开底部个人清单面板；若当前篇目或整部作品在任意自定义清单中，右下角点亮小圆点。
+        onToggleGoodDoujin?.let { toggleGoodDoujin ->
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        interactionSource = null,
+                        indication = ripple(bounded = false, radius = 20.dp),
+                        role = Role.Button,
+                        onClickLabel = stringResource(
+                            if (goodDoujinMarked) {
+                                MR.strings.action_remove_from_good_doujin
+                            } else {
+                                MR.strings.action_add_to_good_doujin
+                            },
+                        ),
+                        onLongClickLabel = onOpenPersonalLists?.let {
+                            stringResource(MR.strings.personal_list_add_to)
+                        },
+                        onClick = toggleGoodDoujin,
+                        onLongClick = onOpenPersonalLists?.let { openLists ->
+                            {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                openLists()
+                            }
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (goodDoujinMarked) {
+                            Icons.Filled.Favorite
+                        } else {
+                            Icons.Outlined.FavoriteBorder
+                        },
+                        contentDescription = stringResource(
+                            if (goodDoujinMarked) {
+                                MR.strings.action_remove_from_good_doujin
+                            } else {
+                                MR.strings.action_add_to_good_doujin
+                            },
+                        ),
+                        tint = LocalContentColor.current,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    if (inPersonalLists) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .border(1.2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                        )
+                    }
+                }
+            }
+        }
+
         AppBarActions(
             actions = buildList {
-                // Opening the details screen lives on the tappable title block above. It is not
-                // duplicated as an overflow entry either: local reads have no other overflow item,
-                // so adding one would grow a new ⋮ button to replace the icon just removed.
-                onToggleGoodDoujin?.let {
+                // 非本地来源没有好本子爱心按钮，将「加入清单」收进溢出菜单保持顶栏简洁。
+                if (onToggleGoodDoujin == null && onOpenPersonalLists != null) {
                     add(
-                        AppBar.Action(
-                            title = stringResource(
-                                if (goodDoujinMarked) {
-                                    MR.strings.action_remove_from_good_doujin
-                                } else {
-                                    MR.strings.action_add_to_good_doujin
-                                },
-                            ),
-                            icon = if (goodDoujinMarked) {
-                                Icons.Filled.Favorite
-                            } else {
-                                Icons.Outlined.FavoriteBorder
-                            },
-                            onClick = it,
+                        AppBar.OverflowAction(
+                            title = stringResource(MR.strings.personal_list_add_to),
+                            onClick = onOpenPersonalLists,
                         ),
                     )
                 }

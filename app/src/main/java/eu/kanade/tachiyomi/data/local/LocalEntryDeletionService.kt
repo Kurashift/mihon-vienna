@@ -2,8 +2,6 @@ package eu.kanade.tachiyomi.data.local
 
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.cache.CoverCache
-import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,7 +50,6 @@ class LocalEntryDeletionService(
     private val chapterRepository: ChapterRepository = Injekt.get(),
     private val coverManager: LocalChapterCoverManager = Injekt.get(),
     private val coverCache: CoverCache = Injekt.get(),
-    private val mangaMarkStore: MangaMarkStore = Injekt.get(),
     private val sourceManager: SourceManager = Injekt.get(),
 ) {
 
@@ -447,21 +444,7 @@ class LocalEntryDeletionService(
                 coverManager.deleteChapterCovers(target.id, url)
                 generatedFiles.forEach { it.delete() }
             }
-            // Marks are keyed by chapter id, so the timestamp is only carried to rebuild the
-            // entry; the store drops whatever matches the id.
-            val known = mangaMarkStore.marks.value.associateBy { it.chapterId }
-            mangaMarkStore.setAll(
-                chapters.map { (target, _, _) ->
-                    MangaMark(
-                        mangaId = target.mangaId,
-                        mangaTitle = target.mangaTitle,
-                        chapterId = target.id,
-                        chapterName = target.name,
-                        markedAt = known[target.id]?.markedAt ?: System.currentTimeMillis(),
-                    )
-                },
-                false,
-            )
+            // personal_list_items 与 good_doujins 已通过外键 ON DELETE CASCADE 随章节删除自动清理。
             chapterRepository.removeChaptersWithIds(chapters.map { (target, _, _) -> target.id })
         }.onFailure {
             logcat(LogPriority.ERROR, it) { "Failed to clean up deleted chapters" }
@@ -471,7 +454,6 @@ class LocalEntryDeletionService(
     private suspend fun cleanupManga(manga: MangaEntry) {
         runCatching {
             coverCache.deleteFromCache(manga.manga, deleteCustomCover = true)
-            mangaMarkStore.clearManga(manga.id)
             mangaRepository.deleteMangaById(manga.id)
             localSource()?.removeListingEntry(manga.url)
         }.onFailure {

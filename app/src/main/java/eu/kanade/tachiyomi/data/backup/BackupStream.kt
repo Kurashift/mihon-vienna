@@ -68,7 +68,7 @@ internal interface BackupEntryReader : Closeable {
 internal class BackupReader(
     source: BufferedSource,
     private val parser: ProtoBuf,
-    private val metadataFields: Set<Int> = setOf(2, 101, 104, 105, 106, 107, 108),
+    private val metadataFields: Set<Int> = setOf(2, 101, 104, 105, 106, 107, 108, 109),
     private val checkCancelled: () -> Unit = {},
 ) : BackupEntryReader {
     private val source = object : ForwardingSource(source) {

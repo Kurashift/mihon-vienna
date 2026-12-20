@@ -193,6 +193,10 @@ class ChapterRepositoryImpl(
                     mangaId = mangaId,
                     chapterId = chapterUpdate.id,
                 )
+                database.personal_listsQueries.relocateChapter(
+                    mangaId = mangaId,
+                    chapterId = chapterUpdate.id,
+                )
             }
         }
     }
@@ -214,6 +218,8 @@ class ChapterRepositoryImpl(
             database.historyQueries.redirectMergedChapterLinks(keptKey, removedKey)
             database.historyQueries.removeMergedHistory(removedKey = removedKey, keptKey = keptKey)
             database.good_doujinsQueries.mergeForChapterMove(chapterUpdate.id, mangaId, duplicateChapterId)
+            database.personal_listsQueries.relocateChapter(mangaId, chapterUpdate.id)
+            database.personal_listsQueries.mergeForChapterMove(chapterUpdate.id, mangaId, duplicateChapterId)
             database.chaptersQueries.removeChaptersWithIds(listOf(duplicateChapterId))
             database.chaptersQueries.relocate(
                 mangaId = mangaId,

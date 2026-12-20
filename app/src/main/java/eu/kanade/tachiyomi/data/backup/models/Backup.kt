@@ -14,4 +14,5 @@ data class Backup(
     @ProtoNumber(106) var backupExtensionStores: List<BackupExtensionStore> = emptyList(),
     @ProtoNumber(107) var backupMarks: List<BackupMarks> = emptyList(),
     @ProtoNumber(108) var readingLedger: BackupReadingLedger? = null,
+    @ProtoNumber(109) var backupPersonalLists: List<BackupPersonalList> = emptyList(),
 )

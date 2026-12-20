@@ -111,7 +111,7 @@ fun datesAvailableFor(
             ReadingFilter.ALL, ReadingFilter.UNREAD -> Unit
         }
         when (markFilter) {
-            MarkFilter.FLAGGED -> add(LocalDateAxis.Flagged)
+            is MarkFilter.PERSONAL_LIST -> add(LocalDateAxis.Flagged)
             MarkFilter.GOOD_DOUJIN -> add(LocalDateAxis.GoodDoujin)
             // Neither names a mark, and 未加入书架 names no date of its own either.
             MarkFilter.NONE, MarkFilter.NOT_IN_LIBRARY -> Unit

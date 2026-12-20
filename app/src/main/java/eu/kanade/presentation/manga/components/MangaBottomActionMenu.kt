@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Flag
@@ -97,9 +98,8 @@ fun MangaBottomActionMenu(
     onDeleteClicked: (() -> Unit)? = null,
     onDeleteLocalFilesClicked: (() -> Unit)? = null,
     onEditTranslatedTitleClicked: (() -> Unit)? = null,
-    onToggleMarkClicked: (() -> Unit)? = null,
+    onPersonalListsClicked: (() -> Unit)? = null,
     onMoveClicked: (() -> Unit)? = null,
-    marksSelected: Boolean = false,
     selectedCount: Int = 0,
 ) {
     AnimatedVisibility(
@@ -163,16 +163,10 @@ fun MangaBottomActionMenu(
                                 onClick = onClick,
                             )
                         },
-                        onToggleMarkClicked?.let { onClick ->
+                        onPersonalListsClicked?.let { onClick ->
                             BottomBarAction(
-                                title = stringResource(
-                                    if (marksSelected) {
-                                        MR.strings.action_unmark_duplicate
-                                    } else {
-                                        MR.strings.action_mark_duplicate
-                                    },
-                                ),
-                                icon = if (marksSelected) Icons.Filled.Flag else Icons.Outlined.Flag,
+                                title = stringResource(MR.strings.personal_list_add_to),
+                                icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
                                 onClick = onClick,
                             )
                         },
@@ -328,6 +322,7 @@ fun LibraryBottomActionMenu(
     onDeleteClicked: (() -> Unit)?,
     onMigrateClicked: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    onPersonalListsClicked: (() -> Unit)? = null,
     // Only the shelf offers this: taking a work off the shelf is the shelf's own decision, while a
     // source listing has no shelf membership to drop.
     onRemoveFromLibraryClicked: (() -> Unit)? = null,
@@ -350,7 +345,7 @@ fun LibraryBottomActionMenu(
             shape = MaterialTheme.shapes.large.copy(bottomEnd = ZeroCornerSize, bottomStart = ZeroCornerSize),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
-            val confirm = remember { mutableStateListOf(false, false, false, false, false, false) }
+            val confirm = remember { mutableStateListOf(false, false, false, false, false, false, false) }
             var resetJob by remember { mutableStateOf<Job?>(null) }
             val onLongClickItem: (Int) -> Unit = { toConfirmIndex ->
                 confirm.indices.forEach { i -> confirm[i] = i == toConfirmIndex }
@@ -380,6 +375,15 @@ fun LibraryBottomActionMenu(
                     onLongClick = { onLongClickItem(0) },
                     onClick = onChangeCategoryClicked,
                 )
+                if (onPersonalListsClicked != null) {
+                    Button(
+                        title = stringResource(MR.strings.personal_list_add_to),
+                        icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                        toConfirm = confirm[6],
+                        onLongClick = { onLongClickItem(6) },
+                        onClick = onPersonalListsClicked,
+                    )
+                }
                 // The read toggles share one slot that opens a menu, the same pattern as the
                 // detail screen's read-status entry: the pair is one tap deeper, and the row
                 // keeps fewer icons to parse.

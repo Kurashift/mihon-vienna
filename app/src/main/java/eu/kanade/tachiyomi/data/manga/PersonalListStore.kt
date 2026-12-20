@@ -1,0 +1,599 @@
+package eu.kanade.tachiyomi.data.manga
+
+import app.cash.sqldelight.async.coroutines.awaitAsList
+import app.cash.sqldelight.async.coroutines.awaitAsOne
+import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import tachiyomi.core.common.preference.Preference
+import tachiyomi.data.Database
+import tachiyomi.data.subscribeToOne
+import tachiyomi.source.local.LocalSource
+
+enum class PersonalListColor(val key: String) {
+    AMBER("amber"),
+    CORAL("coral"),
+    TEAL("teal"),
+    BLUE("blue"),
+    PURPLE("purple"),
+    GREEN("green"),
+    ROSE("rose"),
+    SLATE("slate"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): PersonalListColor =
+            entries.firstOrNull { it.key == key } ?: AMBER
+    }
+}
+
+enum class PersonalListIcon(val key: String) {
+    FLAG("flag"),
+    BLOCK("block"),
+    PERSON("person"),
+    BOOKMARK("bookmark"),
+    STAR("star"),
+    FOLDER("folder"),
+    SCHEDULE("schedule"),
+    LABEL("label"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): PersonalListIcon =
+            entries.firstOrNull { it.key == key } ?: FLAG
+    }
+}
+
+data class PersonalList(
+    val id: Long,
+    val slug: String?,
+    val name: String,
+    val colorKey: String,
+    val iconKey: String,
+    val sortOrder: Int,
+    val createdAt: Long,
+) {
+    val color: PersonalListColor get() = PersonalListColor.fromKey(colorKey)
+    val icon: PersonalListIcon get() = PersonalListIcon.fromKey(iconKey)
+}
+
+data class PersonalListItem(
+    val id: Long,
+    val listId: Long,
+    val mangaId: Long,
+    val mangaTitle: String,
+    val mangaSource: Long,
+    val mangaUrl: String,
+    val mangaThumbnailUrl: String?,
+    val mangaFavorite: Boolean,
+    val mangaCoverLastModified: Long,
+    val mangaChapterFlags: Long,
+    val chapterId: Long?,
+    val chapterName: String?,
+    val chapterTranslatedName: String?,
+    val chapterUrl: String?,
+    val chapterVersion: Long?,
+    val chapterDateUpload: Long?,
+    val note: String,
+    val addedAt: Long,
+) {
+    val isMangaLevel: Boolean get() = chapterId == null
+    val isLocal: Boolean get() = mangaSource == LocalSource.ID
+
+    fun toDraft(): PersonalListItemDraft = PersonalListItemDraft(
+        listId = listId,
+        mangaId = mangaId,
+        chapterId = chapterId,
+        note = note,
+        addedAt = addedAt,
+    )
+}
+
+data class PersonalListItemDraft(
+    val listId: Long,
+    val mangaId: Long,
+    val chapterId: Long?,
+    val note: String = "",
+    val addedAt: Long = System.currentTimeMillis(),
+)
+
+data class PersonalListSnapshot(
+    val lists: List<PersonalList>,
+    val items: List<PersonalListItem>,
+)
+
+/**
+ * 数据库驱动的自定义个人清单仓库。
+ *
+ * 统一承载用户自由创建的清单（含从旧版 `marked_chapters` 无损迁入的默认「标记清单」
+ * 以及首次初始化预置的「已放弃」「关注作者」），每张清单同时支持整部作品/作者（`chapterId == null`）
+ * 与单篇篇目（`chapterId != null`）两种粒度，并可附带简短备注。
+ */
+class PersonalListStore(
+    private val database: Database,
+    private val initializedPreference: Preference<Boolean>,
+    private val legacyMarksPreference: Preference<String>,
+    private val defaultMarksName: String,
+    private val defaultDroppedName: String,
+    private val defaultAuthorsName: String,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private val writeMutex = Mutex()
+    private val _lists = MutableStateFlow<List<PersonalList>>(emptyList())
+    val lists: StateFlow<List<PersonalList>> = _lists.asStateFlow()
+
+    private val _items = MutableStateFlow<List<PersonalListItem>>(emptyList())
+    val items: StateFlow<List<PersonalListItem>> = _items.asStateFlow()
+
+    init {
+        scope.launch {
+            ensureInitialized()
+            database.personal_listsQueries
+                .watchChanges()
+                .subscribeToOne(Dispatchers.IO)
+                .collectLatest { refresh() }
+        }
+    }
+
+    suspend fun ensureInitialized() {
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            refreshLocked()
+        }
+    }
+
+    private suspend fun ensureInitializedLocked() {
+        val legacy = loadMarks(legacyMarksPreference.get())
+        val alreadyInitialized = initializedPreference.get()
+        val existingLists = readLists()
+
+        if (!alreadyInitialized && existingLists.isEmpty()) {
+            val now = System.currentTimeMillis()
+            database.transaction {
+                database.personal_listsQueries.insertList(
+                    slug = DEFAULT_MARKS_LIST_SLUG,
+                    name = defaultMarksName,
+                    colorKey = PersonalListColor.AMBER.key,
+                    iconKey = PersonalListIcon.FLAG.key,
+                    sortOrder = 0L,
+                    createdAt = now,
+                )
+                database.personal_listsQueries.insertList(
+                    slug = PRESET_DROPPED_SLUG,
+                    name = defaultDroppedName,
+                    colorKey = PersonalListColor.CORAL.key,
+                    iconKey = PersonalListIcon.BLOCK.key,
+                    sortOrder = 1L,
+                    createdAt = now,
+                )
+                database.personal_listsQueries.insertList(
+                    slug = PRESET_AUTHORS_SLUG,
+                    name = defaultAuthorsName,
+                    colorKey = PersonalListColor.TEAL.key,
+                    iconKey = PersonalListIcon.PERSON.key,
+                    sortOrder = 2L,
+                    createdAt = now,
+                )
+            }
+        }
+
+        if (legacy.isNotEmpty()) {
+            val defaultListId = getOrCreateDefaultMarksListLocked(defaultMarksName)
+            database.transaction {
+                legacy.forEach { mark ->
+                    database.personal_listsQueries.upsertChapterItem(
+                        listId = defaultListId,
+                        mangaId = mark.mangaId,
+                        chapterId = mark.chapterId,
+                        note = "",
+                        addedAt = mark.markedAt,
+                    )
+                }
+            }
+            legacyMarksPreference.delete()
+        } else if (legacyMarksPreference.isSet()) {
+            legacyMarksPreference.delete()
+        }
+
+        if (!alreadyInitialized) {
+            initializedPreference.set(true)
+        }
+    }
+
+    suspend fun createList(
+        name: String,
+        colorKey: String = PersonalListColor.AMBER.key,
+        iconKey: String = PersonalListIcon.FLAG.key,
+        slug: String? = null,
+        createdAt: Long = System.currentTimeMillis(),
+    ): PersonalList = writeMutex.withLock {
+        ensureInitializedLocked()
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "Personal list name cannot be empty" }
+        val nextOrder = (readLists().maxOfOrNull { it.sortOrder } ?: -1) + 1
+        database.personal_listsQueries.insertList(
+            slug = slug,
+            name = trimmed,
+            colorKey = PersonalListColor.fromKey(colorKey).key,
+            iconKey = PersonalListIcon.fromKey(iconKey).key,
+            sortOrder = nextOrder.toLong(),
+            createdAt = createdAt,
+        )
+        val id = database.personal_listsQueries.lastInsertRowId().awaitAsOne()
+        refreshLocked()
+        _lists.value.first { it.id == id }
+    }
+
+    suspend fun updateList(
+        listId: Long,
+        name: String,
+        colorKey: String,
+        iconKey: String,
+    ) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            database.personal_listsQueries.updateList(
+                name = trimmed,
+                colorKey = PersonalListColor.fromKey(colorKey).key,
+                iconKey = PersonalListIcon.fromKey(iconKey).key,
+                listId = listId,
+            )
+            refreshLocked()
+        }
+    }
+
+    suspend fun reorderLists(orderedIds: List<Long>) {
+        if (orderedIds.isEmpty()) return
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            database.transaction {
+                orderedIds.forEachIndexed { index, listId ->
+                    database.personal_listsQueries.updateListOrder(
+                        sortOrder = index.toLong(),
+                        listId = listId,
+                    )
+                }
+            }
+            refreshLocked()
+        }
+    }
+
+    suspend fun deleteList(listId: Long) {
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            database.personal_listsQueries.deleteList(listId)
+            refreshLocked()
+        }
+    }
+
+    /**
+     * 更新整部作品在所有自定义清单中的归属。
+     *
+     * @param note 非空时将所选清单的备注更新为该值（自动 trim）；为 null 时保留既有条目的原备注。
+     */
+    suspend fun setMangaLists(
+        mangaId: Long,
+        targetListIds: Set<Long>,
+        note: String? = null,
+    ) {
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            val currentByList = readItems()
+                .filter { it.mangaId == mangaId && it.chapterId == null }
+                .associateBy { it.listId }
+            val toRemove = currentByList.keys - targetListIds
+            val now = System.currentTimeMillis()
+            val cleanedNote = note?.trim()
+
+            database.transaction {
+                toRemove.forEach { listId ->
+                    database.personal_listsQueries.removeMangaFromList(listId, mangaId)
+                }
+                targetListIds.forEach { listId ->
+                    val existing = currentByList[listId]
+                    database.personal_listsQueries.upsertMangaItem(
+                        listId = listId,
+                        mangaId = mangaId,
+                        note = cleanedNote ?: existing?.note.orEmpty(),
+                        addedAt = existing?.addedAt ?: now,
+                    )
+                }
+            }
+            refreshLocked()
+        }
+    }
+
+    /**
+     * 批量将多部作品加入指定清单集合（仅追加/更新，不移除未勾选的旧归属；适合本地库多选批量加清单）。
+     */
+    suspend fun addMangasToLists(
+        mangaIds: Collection<Long>,
+        targetListIds: Set<Long>,
+        note: String = "",
+    ) {
+        if (mangaIds.isEmpty() || targetListIds.isEmpty()) return
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            val existingMap = readItems()
+                .filter { it.chapterId == null && it.mangaId in mangaIds }
+                .associateBy { it.listId to it.mangaId }
+            val now = System.currentTimeMillis()
+            val cleanedNote = note.trim()
+
+            database.transaction {
+                targetListIds.forEach { listId ->
+                    mangaIds.forEach { mangaId ->
+                        val existing = existingMap[listId to mangaId]
+                        database.personal_listsQueries.upsertMangaItem(
+                            listId = listId,
+                            mangaId = mangaId,
+                            note = cleanedNote.ifEmpty { existing?.note.orEmpty() },
+                            addedAt = existing?.addedAt ?: now,
+                        )
+                    }
+                }
+            }
+            refreshLocked()
+        }
+    }
+
+    /**
+     * 更新单个或多个篇目在所有自定义清单中的归属。
+     *
+     * @param note 非空时写入该备注；为 null 时保留既有条目的原备注。
+     */
+    suspend fun setChaptersLists(
+        mangaId: Long,
+        chapterIds: Collection<Long>,
+        targetListIds: Set<Long>,
+        note: String? = null,
+    ) {
+        if (chapterIds.isEmpty()) return
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            val chapterIdSet = chapterIds.toHashSet()
+            val existingByKey = readItems()
+                .filter { it.mangaId == mangaId && it.chapterId in chapterIdSet }
+                .associateBy { it.listId to it.chapterId!! }
+            val currentListIds = existingByKey.keys.mapTo(HashSet()) { it.first }
+            val toRemove = currentListIds - targetListIds
+            val now = System.currentTimeMillis()
+            val cleanedNote = note?.trim()
+
+            database.transaction {
+                toRemove.forEach { listId ->
+                    chapterIdSet.forEach { chapterId ->
+                        database.personal_listsQueries.removeChapterFromList(listId, chapterId)
+                    }
+                }
+                targetListIds.forEach { listId ->
+                    chapterIdSet.forEach { chapterId ->
+                        val existing = existingByKey[listId to chapterId]
+                        database.personal_listsQueries.upsertChapterItem(
+                            listId = listId,
+                            mangaId = mangaId,
+                            chapterId = chapterId,
+                            note = cleanedNote ?: existing?.note.orEmpty(),
+                            addedAt = existing?.addedAt ?: now,
+                        )
+                    }
+                }
+            }
+            refreshLocked()
+        }
+    }
+
+    suspend fun addDrafts(drafts: Collection<PersonalListItemDraft>) {
+        if (drafts.isEmpty()) return
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            database.transaction {
+                drafts.forEach { draft ->
+                    if (draft.chapterId == null) {
+                        database.personal_listsQueries.upsertMangaItem(
+                            listId = draft.listId,
+                            mangaId = draft.mangaId,
+                            note = draft.note.trim(),
+                            addedAt = draft.addedAt,
+                        )
+                    } else {
+                        database.personal_listsQueries.upsertChapterItem(
+                            listId = draft.listId,
+                            mangaId = draft.mangaId,
+                            chapterId = draft.chapterId,
+                            note = draft.note.trim(),
+                            addedAt = draft.addedAt,
+                        )
+                    }
+                }
+            }
+            refreshLocked()
+        }
+    }
+
+    suspend fun updateItemNote(itemId: Long, note: String) {
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            database.personal_listsQueries.updateItemNote(
+                note = note.trim(),
+                itemId = itemId,
+            )
+            refreshLocked()
+        }
+    }
+
+    suspend fun removeItems(itemIds: Collection<Long>) {
+        if (itemIds.isEmpty()) return
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            database.personal_listsQueries.removeItemsByIds(itemIds)
+            refreshLocked()
+        }
+    }
+
+    suspend fun moveItems(items: Collection<PersonalListItem>, targetListId: Long) {
+        val movable = items.filter { it.listId != targetListId }
+        if (movable.isEmpty()) return
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            database.transaction {
+                movable.forEach { item ->
+                    if (item.chapterId == null) {
+                        database.personal_listsQueries.upsertMangaItem(
+                            listId = targetListId,
+                            mangaId = item.mangaId,
+                            note = item.note,
+                            addedAt = item.addedAt,
+                        )
+                    } else {
+                        database.personal_listsQueries.upsertChapterItem(
+                            listId = targetListId,
+                            mangaId = item.mangaId,
+                            chapterId = item.chapterId,
+                            note = item.note,
+                            addedAt = item.addedAt,
+                        )
+                    }
+                }
+                database.personal_listsQueries.removeItemsByIds(movable.map { it.id })
+            }
+            refreshLocked()
+        }
+    }
+
+    suspend fun clearList(listId: Long) {
+        writeMutex.withLock {
+            ensureInitializedLocked()
+            database.personal_listsQueries.clearList(listId)
+            refreshLocked()
+        }
+    }
+
+    /** 查找或重建默认「标记清单」（用于还原旧版 `BackupMarks(listType = 0)`）。 */
+    suspend fun getOrCreateDefaultMarksList(name: String = defaultMarksName): Long = writeMutex.withLock {
+        ensureInitializedLocked()
+        val id = getOrCreateDefaultMarksListLocked(name)
+        refreshLocked()
+        id
+    }
+
+    private suspend fun getOrCreateDefaultMarksListLocked(name: String): Long {
+        val existing = database.personal_listsQueries
+            .getListBySlug(DEFAULT_MARKS_LIST_SLUG)
+            .awaitAsOneOrNull()
+        if (existing != null) return existing._id
+        val minOrder = (readLists().minOfOrNull { it.sortOrder } ?: 1) - 1
+        database.personal_listsQueries.insertList(
+            slug = DEFAULT_MARKS_LIST_SLUG,
+            name = name.ifBlank { defaultMarksName },
+            colorKey = PersonalListColor.AMBER.key,
+            iconKey = PersonalListIcon.FLAG.key,
+            sortOrder = minOrder.toLong(),
+            createdAt = System.currentTimeMillis(),
+        )
+        return database.personal_listsQueries.lastInsertRowId().awaitAsOne()
+    }
+
+    suspend fun snapshot(): PersonalListSnapshot = writeMutex.withLock {
+        ensureInitializedLocked()
+        PersonalListSnapshot(
+            lists = readLists(),
+            items = readItems(),
+        )
+    }
+
+    private suspend fun refresh() {
+        writeMutex.withLock {
+            refreshLocked()
+        }
+    }
+
+    private suspend fun refreshLocked() {
+        _lists.value = readLists()
+        _items.value = readItems()
+    }
+
+    private suspend fun readLists(): List<PersonalList> =
+        database.personal_listsQueries
+            .getAllLists(::mapPersonalList)
+            .awaitAsList()
+
+    private suspend fun readItems(): List<PersonalListItem> =
+        database.personal_listsQueries
+            .getAllItemsWithMeta(::mapPersonalListItem)
+            .awaitAsList()
+
+    private fun mapPersonalList(
+        id: Long,
+        slug: String?,
+        name: String,
+        colorKey: String,
+        iconKey: String,
+        sortOrder: Long,
+        createdAt: Long,
+    ) = PersonalList(
+        id = id,
+        slug = slug,
+        name = name,
+        colorKey = colorKey,
+        iconKey = iconKey,
+        sortOrder = sortOrder.toInt(),
+        createdAt = createdAt,
+    )
+
+    private fun mapPersonalListItem(
+        id: Long,
+        listId: Long,
+        mangaId: Long,
+        mangaTitle: String,
+        mangaSource: Long,
+        mangaUrl: String,
+        mangaThumbnailUrl: String?,
+        mangaFavorite: Boolean,
+        mangaCoverLastModified: Long,
+        mangaChapterFlags: Long,
+        chapterId: Long?,
+        chapterName: String?,
+        chapterTranslatedName: String?,
+        chapterUrl: String?,
+        chapterVersion: Long?,
+        chapterDateUpload: Long?,
+        note: String,
+        addedAt: Long,
+    ) = PersonalListItem(
+        id = id,
+        listId = listId,
+        mangaId = mangaId,
+        mangaTitle = mangaTitle,
+        mangaSource = mangaSource,
+        mangaUrl = mangaUrl,
+        mangaThumbnailUrl = mangaThumbnailUrl,
+        mangaFavorite = mangaFavorite,
+        mangaCoverLastModified = mangaCoverLastModified,
+        mangaChapterFlags = mangaChapterFlags,
+        chapterId = chapterId,
+        chapterName = chapterName,
+        chapterTranslatedName = chapterTranslatedName,
+        chapterUrl = chapterUrl,
+        chapterVersion = chapterVersion,
+        chapterDateUpload = chapterDateUpload,
+        note = note,
+        addedAt = addedAt,
+    )
+
+    companion object {
+        const val DEFAULT_MARKS_LIST_SLUG = "default_marks"
+        const val PRESET_DROPPED_SLUG = "preset_dropped"
+        const val PRESET_AUTHORS_SLUG = "preset_authors"
+    }
+}

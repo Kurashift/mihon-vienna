@@ -1,0 +1,156 @@
+CREATE TABLE personal_lists(
+    _id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    slug TEXT UNIQUE,
+    name TEXT NOT NULL,
+    color_key TEXT NOT NULL DEFAULT 'amber',
+    icon_key TEXT NOT NULL DEFAULT 'flag',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE personal_list_items(
+    _id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    list_id INTEGER NOT NULL,
+    manga_id INTEGER NOT NULL,
+    chapter_id INTEGER,
+    chapter_key INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    added_at INTEGER NOT NULL,
+    FOREIGN KEY(list_id) REFERENCES personal_lists(_id) ON DELETE CASCADE,
+    FOREIGN KEY(manga_id) REFERENCES mangas(_id) ON DELETE CASCADE,
+    FOREIGN KEY(chapter_id) REFERENCES chapters(_id) ON DELETE CASCADE,
+    UNIQUE(list_id, manga_id, chapter_key)
+);
+
+CREATE INDEX personal_list_items_list_id_index ON personal_list_items(list_id);
+CREATE INDEX personal_list_items_manga_id_index ON personal_list_items(manga_id);
+CREATE INDEX personal_list_items_chapter_id_index ON personal_list_items(chapter_id);
+
+getAllLists:
+SELECT _id, slug, name, color_key, icon_key, sort_order, created_at
+FROM personal_lists
+ORDER BY sort_order ASC, _id ASC;
+
+getListBySlug:
+SELECT _id, slug, name, color_key, icon_key, sort_order, created_at
+FROM personal_lists
+WHERE slug = :slug;
+
+getAllItemsWithMeta:
+SELECT
+    I._id,
+    I.list_id,
+    I.manga_id,
+    M.title AS manga_title,
+    M.source AS manga_source,
+    M.url AS manga_url,
+    M.thumbnail_url AS manga_thumbnail_url,
+    M.favorite AS manga_favorite,
+    M.cover_last_modified AS manga_cover_last_modified,
+    M.chapter_flags AS manga_chapter_flags,
+    I.chapter_id,
+    C.name AS chapter_name,
+    C.translated_name AS chapter_translated_name,
+    C.url AS chapter_url,
+    C.version AS chapter_version,
+    C.date_upload AS chapter_date_upload,
+    I.note,
+    I.added_at
+FROM personal_list_items I
+JOIN mangas M ON M._id = I.manga_id
+LEFT JOIN chapters C ON C._id = I.chapter_id AND C.manga_id = I.manga_id
+WHERE I.chapter_id IS NULL OR C._id IS NOT NULL
+ORDER BY I.added_at DESC, I._id DESC;
+
+watchChanges:
+SELECT
+    (SELECT count(*) || ':' || coalesce(sum(_id + sort_order + length(name) + length(color_key) + length(icon_key)), 0) FROM personal_lists)
+    || '|' ||
+    (SELECT count(*) || ':' || coalesce(sum(_id + list_id + manga_id + chapter_key + added_at + length(note)), 0) FROM personal_list_items);
+
+insertList:
+INSERT INTO personal_lists(slug, name, color_key, icon_key, sort_order, created_at)
+VALUES (:slug, :name, :colorKey, :iconKey, :sortOrder, :createdAt);
+
+lastInsertRowId:
+SELECT last_insert_rowid();
+
+updateList:
+UPDATE personal_lists
+SET name = :name,
+    color_key = :colorKey,
+    icon_key = :iconKey
+WHERE _id = :listId;
+
+updateListOrder:
+UPDATE personal_lists
+SET sort_order = :sortOrder
+WHERE _id = :listId;
+
+deleteList:
+DELETE FROM personal_lists
+WHERE _id = :listId;
+
+upsertMangaItem:
+INSERT INTO personal_list_items(list_id, manga_id, chapter_id, chapter_key, note, added_at)
+SELECT :listId, :mangaId, NULL, 0, :note, :addedAt
+WHERE EXISTS (SELECT 1 FROM mangas WHERE _id = :mangaId)
+  AND EXISTS (SELECT 1 FROM personal_lists WHERE _id = :listId)
+ON CONFLICT(list_id, manga_id, chapter_key) DO UPDATE SET
+    note = excluded.note,
+    added_at = excluded.added_at;
+
+upsertChapterItem:
+INSERT INTO personal_list_items(list_id, manga_id, chapter_id, chapter_key, note, added_at)
+SELECT :listId, :mangaId, :chapterId, :chapterId, :note, :addedAt
+WHERE EXISTS (SELECT 1 FROM chapters WHERE _id = :chapterId AND manga_id = :mangaId)
+  AND EXISTS (SELECT 1 FROM personal_lists WHERE _id = :listId)
+ON CONFLICT(list_id, manga_id, chapter_key) DO UPDATE SET
+    note = excluded.note,
+    added_at = excluded.added_at;
+
+updateItemNote:
+UPDATE personal_list_items
+SET note = :note
+WHERE _id = :itemId;
+
+removeMangaFromList:
+DELETE FROM personal_list_items
+WHERE list_id = :listId AND manga_id = :mangaId AND chapter_key = 0;
+
+removeChapterFromList:
+DELETE FROM personal_list_items
+WHERE list_id = :listId AND chapter_key = :chapterId;
+
+removeItemsByIds:
+DELETE FROM personal_list_items
+WHERE _id IN :itemIds;
+
+clearList:
+DELETE FROM personal_list_items
+WHERE list_id = :listId;
+
+relocateChapter:
+UPDATE personal_list_items
+SET manga_id = :mangaId
+WHERE chapter_id = :chapterId;
+
+mergeForChapterMove:
+INSERT INTO personal_list_items(list_id, manga_id, chapter_id, chapter_key, note, added_at)
+SELECT
+    list_id,
+    :mangaId,
+    :chapterId,
+    :chapterId,
+    coalesce(
+        nullif(max(CASE WHEN chapter_id = :chapterId THEN note ELSE '' END), ''),
+        max(note),
+        ''
+    ),
+    max(added_at)
+FROM personal_list_items
+WHERE chapter_id IN (:chapterId, :duplicateChapterId)
+GROUP BY list_id
+ON CONFLICT(list_id, manga_id, chapter_key) DO UPDATE SET
+    note = CASE WHEN excluded.note != '' THEN excluded.note ELSE personal_list_items.note END,
+    added_at = max(personal_list_items.added_at, excluded.added_at);

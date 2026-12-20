@@ -17,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,7 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import eu.kanade.presentation.mylists.accentColor
+import eu.kanade.presentation.mylists.imageVector
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.data.manga.PersonalList
 import me.saket.swipe.SwipeableActionsBox
 import me.saket.swipe.rememberSwipeableActionsState
 import tachiyomi.domain.library.service.LibraryPreferences
@@ -74,7 +76,7 @@ fun MangaChapterGridItem(
     selected: Boolean,
     bookmark: Boolean,
     goodDoujinMarked: Boolean,
-    flagMarked: Boolean,
+    personalLists: List<PersonalList> = emptyList(),
     chapterSwipeStartAction: LibraryPreferences.ChapterSwipeAction,
     chapterSwipeEndAction: LibraryPreferences.ChapterSwipeAction,
     downloadStateProvider: () -> Download.State,
@@ -204,7 +206,7 @@ fun MangaChapterGridItem(
                         .graphicsLayer { alpha = coverAlpha.value },
                 )
 
-                if (read || bookmark || goodDoujinMarked || flagMarked) {
+                if (read || bookmark || goodDoujinMarked || personalLists.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             // 与图书馆封面一致：状态徽章靠左，进度靠右。
@@ -232,8 +234,13 @@ fun MangaChapterGridItem(
                         if (bookmark) {
                             Icon(Icons.Filled.Bookmark, null, Modifier.size(12.dp), tint = Color.White)
                         }
-                        if (flagMarked) {
-                            Icon(Icons.Filled.Flag, null, Modifier.size(12.dp), tint = Color.White)
+                        personalLists.take(2).forEach { list ->
+                            Icon(
+                                imageVector = list.icon.imageVector(),
+                                contentDescription = list.name,
+                                modifier = Modifier.size(12.dp),
+                                tint = list.color.accentColor(),
+                            )
                         }
                     }
                 }

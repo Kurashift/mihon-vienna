@@ -14,8 +14,14 @@ class LocalDateAxisTest {
         // Every work has one, so it is the one date that can never contradict a filter - and the
         // fallback that keeps a filter with no date of its own sortable by something. It trails
         // because a list narrowed by an event is usually about that event, not about arrival.
+        val allMarkFilters = listOf(
+            MarkFilter.NONE,
+            MarkFilter.PERSONAL_LIST(1L),
+            MarkFilter.GOOD_DOUJIN,
+            MarkFilter.NOT_IN_LIBRARY,
+        )
         val lists = ReadingFilter.entries.flatMap { reading ->
-            MarkFilter.entries.map { mark -> datesAvailableFor(reading, mark) }
+            allMarkFilters.map { mark -> datesAvailableFor(reading, mark) }
         }
 
         lists.forEach { dates ->
@@ -52,7 +58,7 @@ class LocalDateAxisTest {
         )
         assertEquals(
             listOf(LocalDateAxis.Flagged, LocalDateAxis.Imported),
-            datesAvailableFor(ReadingFilter.ALL, MarkFilter.FLAGGED),
+            datesAvailableFor(ReadingFilter.ALL, MarkFilter.PERSONAL_LIST(1L)),
         )
         assertEquals(
             listOf(LocalDateAxis.GoodDoujin, LocalDateAxis.Imported),
@@ -69,7 +75,7 @@ class LocalDateAxisTest {
         )
         assertEquals(
             listOf(LocalDateAxis.Opened, LocalDateAxis.Flagged, LocalDateAxis.Imported),
-            datesAvailableFor(ReadingFilter.IN_PROGRESS, MarkFilter.FLAGGED),
+            datesAvailableFor(ReadingFilter.IN_PROGRESS, MarkFilter.PERSONAL_LIST(1L)),
         )
     }
 
@@ -80,7 +86,7 @@ class LocalDateAxisTest {
         // ordered by flag times would read a store that list was never filtered against.
         assertEquals(
             listOf(LocalDateAxis.Flagged, LocalDateAxis.Imported),
-            datesAvailableFor(ReadingFilter.ALL, MarkFilter.FLAGGED),
+            datesAvailableFor(ReadingFilter.ALL, MarkFilter.PERSONAL_LIST(1L)),
         )
         assertEquals(
             listOf(LocalDateAxis.GoodDoujin, LocalDateAxis.Imported),
@@ -147,7 +153,7 @@ class LocalDateAxisTest {
             DateFollow.Keep,
             followedDateAxis(
                 LocalDateAxis.Opened,
-                datesAvailableFor(ReadingFilter.IN_PROGRESS, MarkFilter.FLAGGED),
+                datesAvailableFor(ReadingFilter.IN_PROGRESS, MarkFilter.PERSONAL_LIST(1L)),
             ),
         )
     }
@@ -160,7 +166,7 @@ class LocalDateAxisTest {
             DateFollow.DropToTitle,
             followedDateAxis(
                 LocalDateAxis.Opened,
-                datesAvailableFor(ReadingFilter.ALL, MarkFilter.FLAGGED),
+                datesAvailableFor(ReadingFilter.ALL, MarkFilter.PERSONAL_LIST(1L)),
             ),
         )
         // 看完 chosen, then 在读: the reading dimension still has a date, so it follows to it.
@@ -177,8 +183,14 @@ class LocalDateAxisTest {
     fun `the import date never follows`() {
         // Picking it is the neutral choice - "show me the library as it was built up" - so a filter
         // change must not undo it. It is also what keeps 好本子 + 导入日期 reachable.
+        val allMarkFilters = listOf(
+            MarkFilter.NONE,
+            MarkFilter.PERSONAL_LIST(1L),
+            MarkFilter.GOOD_DOUJIN,
+            MarkFilter.NOT_IN_LIBRARY,
+        )
         ReadingFilter.entries.forEach { reading ->
-            MarkFilter.entries.forEach { mark ->
+            allMarkFilters.forEach { mark ->
                 assertEquals(
                     DateFollow.Keep,
                     followedDateAxis(LocalDateAxis.Imported, datesAvailableFor(reading, mark)),

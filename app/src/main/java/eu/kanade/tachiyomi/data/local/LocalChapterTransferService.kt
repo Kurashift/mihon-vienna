@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import com.hippo.unifile.UniFile
-import eu.kanade.tachiyomi.data.manga.MangaMarkStore
 import eu.kanade.tachiyomi.ui.reader.loader.LocalPageListCache
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalPageOrder
 import kotlinx.coroutines.CancellationException
@@ -48,7 +47,6 @@ class LocalChapterTransferService(
     private val mangaRepository: MangaRepository = Injekt.get(),
     private val chapterRepository: ChapterRepository = Injekt.get(),
     private val coverManager: LocalChapterCoverManager = Injekt.get(),
-    private val mangaMarkStore: MangaMarkStore = Injekt.get(),
 ) {
 
     enum class FolderOutput { DIRECTORY, CBZ }
@@ -322,7 +320,6 @@ class LocalChapterTransferService(
                         )
                         databaseRelocated = true
                         runCatching { coverManager.migrateLegacyCover(chapter.id, chapter.url, newUrl) }
-                        mangaMarkStore.relocate(chapter.id, target.id, target.title)
                         if (!movedDirectly) {
                             // Local chapters are commonly directories. Delete recursively so a successful
                             // copy-based move does not leave a second source copy to be rediscovered.
@@ -386,7 +383,6 @@ class LocalChapterTransferService(
                     listOf(ChapterUpdate(id = chapter.id, mangaId = source.id, url = chapter.url)),
                 )
             }
-            runCatching { mangaMarkStore.relocate(chapter.id, source.id, source.title) }
         }
         if (movedDirectly && sourceDir != null) {
             runCatching {

@@ -57,79 +57,6 @@ interface ChapterFlagStore {
     suspend fun clear()
 }
 
-abstract class PreferenceChapterFlagStore(
-    private val storePreference: Preference<String>,
-) : ChapterFlagStore {
-    private val _marks = MutableStateFlow(loadMarks(storePreference.get()))
-    override val marks: StateFlow<List<MangaMark>> = _marks.asStateFlow()
-
-    override suspend fun toggle(mark: MangaMark): Boolean {
-        val added = _marks.value.none { it.chapterId == mark.chapterId }
-        setAll(listOf(mark), added)
-        return added
-    }
-
-    override suspend fun add(mark: MangaMark) = setAll(listOf(mark), true)
-
-    override suspend fun remove(mark: MangaMark) = setAll(listOf(mark), false)
-
-    override suspend fun setAll(marks: List<MangaMark>, marked: Boolean) {
-        if (marks.isEmpty()) return
-        val chapterIds = marks.mapTo(HashSet()) { it.chapterId }
-        val current = _marks.value.filterNot { it.chapterId in chapterIds }.toMutableList()
-        if (marked) current += marks
-        publish(current)
-    }
-
-    override suspend fun clearManga(mangaId: Long) = clearMangas(setOf(mangaId))
-
-    override suspend fun clearMangas(mangaIds: Set<Long>) {
-        if (mangaIds.isEmpty()) return
-        publish(_marks.value.filterNot { it.mangaId in mangaIds })
-    }
-
-    override suspend fun clear() = publish(emptyList())
-
-    private fun publish(current: List<MangaMark>) {
-        _marks.value = current
-        storePreference.set(saveMarks(current))
-    }
-}
-
-class MangaMarkStore(
-    preferences: eu.kanade.domain.base.BasePreferences,
-) : PreferenceChapterFlagStore(preferences.markedChapters) {
-
-    suspend fun relocate(chapterId: Long, mangaId: Long, mangaTitle: String) {
-        val existing = marks.value.firstOrNull { it.chapterId == chapterId } ?: return
-        add(
-            existing.copy(
-                mangaId = mangaId,
-                mangaTitle = mangaTitle,
-            ),
-        )
-    }
-
-    suspend fun merge(
-        chapterId: Long,
-        duplicateChapterId: Long,
-        mangaId: Long,
-        mangaTitle: String,
-    ) {
-        val existing = marks.value.firstOrNull { it.chapterId == chapterId }
-            ?: marks.value.firstOrNull { it.chapterId == duplicateChapterId }
-            ?: return
-        remove(existing.copy(chapterId = duplicateChapterId))
-        add(
-            existing.copy(
-                chapterId = chapterId,
-                mangaId = mangaId,
-                mangaTitle = mangaTitle,
-            ),
-        )
-    }
-}
-
 /** Database-backed good-doujin state. The old JSON preference is imported once on startup. */
 class GoodDoujinStore(
     private val database: Database,
@@ -244,7 +171,7 @@ class GoodDoujinStore(
     ) = MangaMark(manga_id, manga_title, chapter_id, chapter_name, marked_at)
 }
 
-private fun loadMarks(raw: String): List<MangaMark> {
+internal fun loadMarks(raw: String): List<MangaMark> {
     if (raw.isBlank()) return emptyList()
     return runCatching {
         val array = JSONArray(raw)
@@ -255,7 +182,3 @@ private fun loadMarks(raw: String): List<MangaMark> {
         }
     }.getOrDefault(emptyList())
 }
-
-private fun saveMarks(marks: List<MangaMark>): String = JSONArray().apply {
-    marks.forEach { put(it.toJson()) }
-}.toString()

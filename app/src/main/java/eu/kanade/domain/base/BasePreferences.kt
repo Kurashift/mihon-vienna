@@ -68,8 +68,26 @@ class BasePreferences(
         false,
     )
 
-    /** Chapters flagged by the user (duplicate series marked for later cleanup). */
+    /** Legacy chapter flag preference; migrated once into `personal_list_items`. */
     val markedChapters: Preference<String> = preferenceStore.getString("marked_chapters", "")
+
+    /** Whether default personal lists and legacy marks migration have run once. */
+    val personalListsInitialized: Preference<Boolean> = preferenceStore.getBoolean(
+        Preference.appStateKey("personal_lists_initialized"),
+        false,
+    )
+
+    /** Persisted display mode of the personal lists workbench: "list" or "grid". */
+    val personalListViewMode: Preference<String> = preferenceStore.getString(
+        "pref_personal_list_view_mode",
+        "list",
+    )
+
+    /** Persisted sort mode of the personal lists workbench: "recent", "title", or "manga". */
+    val personalListSortMode: Preference<String> = preferenceStore.getString(
+        "pref_personal_list_sort_mode",
+        "recent",
+    )
 
     /** Chapters the user keeps as good doujins. */
     val goodDoujins: Preference<String> = preferenceStore.getString("good_doujins", "")
