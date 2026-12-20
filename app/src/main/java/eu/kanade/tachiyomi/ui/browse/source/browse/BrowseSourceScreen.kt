@@ -137,6 +137,7 @@ import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.manga.ChapterScope
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.manga.opensGoodDoujinJump
+import eu.kanade.tachiyomi.ui.setting.SettingsScreen
 import eu.kanade.tachiyomi.ui.webview.WebViewScreen
 import eu.kanade.tachiyomi.util.system.isBenchmarkBuildType
 import eu.kanade.tachiyomi.util.system.showSnackbarReplacing
@@ -440,6 +441,9 @@ data class BrowseSourceScreen(
                         onImportLocalChapters = onImportLocalChapters,
                         onChapterTitleTranslations = { showChapterTitleTranslations = true }
                             .takeIf { viewModel.source is LocalSource },
+                        onMiennaLinkage = {
+                            navigator.push(SettingsScreen(SettingsScreen.Destination.Mienna))
+                        }.takeIf { viewModel.source is LocalSource },
                         onClearHistoryClick = { viewModel.setDialog(BrowseSourceViewModel.Dialog.ClearHistory) },
                         onSearch = viewModel::search,
                         selectedCount = selection.size,

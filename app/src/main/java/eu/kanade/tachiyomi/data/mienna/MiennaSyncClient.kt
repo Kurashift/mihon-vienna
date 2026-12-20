@@ -9,6 +9,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.security.MessageDigest
 
 /**
  * Mienna PC 局域网配对、进度回写、Sync Protocol v2 双向同步与 WebDAV 离线错峰中转客户端。
@@ -223,7 +224,100 @@ class MiennaSyncClient(
         val plain = MiennaSyncMapper.gzipDecompress(raw)
         return json.decodeFromString(plain.decodeToString())
     }
+
+    // ============================================================
+    // 免注册轻量云中继（mienna-relay）传输原语
+    // ============================================================
+
+    fun listCloudPeerFiles(baseUrl: String, roomId: String, authToken: String): List<String> {
+        val base = normalizedBase(baseUrl)
+        val req = Request.Builder()
+            .url("$base/v1/rooms/$roomId/devices")
+            .header("Authorization", "Bearer $authToken")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (resp.code == 401) {
+                throw IOException("同步口令验证未通过，请确认两端填写了完全一致的口令")
+            }
+            val raw = resp.body.string()
+            if (!resp.isSuccessful) {
+                throw IOException("云同步服务器返回异常: HTTP ${resp.code}")
+            }
+            return json.decodeFromString<CloudDeviceListResponse>(raw).devices.map { it.filename }
+        }
+    }
+
+    fun downloadCloudBytes(url: String, authToken: String): ByteArray? {
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $authToken")
+            .get()
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.body.bytes() else null
+        }
+    }
+
+    fun cloudCoverExists(url: String, authToken: String): Boolean {
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $authToken")
+            .head()
+            .build()
+        return runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+    }
+
+    fun uploadCloudBytes(
+        url: String,
+        authToken: String,
+        bytes: ByteArray,
+        isWebp: Boolean = false,
+    ) {
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $authToken")
+            .put(bytes.toRequestBody(if (isWebp) webpMedia else gzipMedia))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("云同步上传失败: HTTP ${resp.code}")
+            }
+        }
+    }
+
+    companion object {
+        /**
+         * 本地从同步口令确定性派生房间号（24 位小写 hex）与认证令牌（64 位小写 hex），
+         * 与 Mienna PC Rust 端 `derive_cloud_room_and_token` 逐字节一致。
+         */
+        fun deriveCloudRoomAndToken(passphrase: String): Pair<String, String> {
+            val trimmed = passphrase.trim()
+            val roomId = sha256Hex("mienna-relay:v1:room:$trimmed").substring(0, 24)
+            val authToken = sha256Hex("mienna-relay:v1:auth:$trimmed")
+            return roomId to authToken
+        }
+
+        private fun sha256Hex(input: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(64)
+            for (b in digest) {
+                sb.append(String.format("%02x", b))
+            }
+            return sb.toString()
+        }
+    }
 }
+
+@Serializable
+data class CloudDeviceItem(
+    val filename: String,
+)
+
+@Serializable
+data class CloudDeviceListResponse(
+    val devices: List<CloudDeviceItem> = emptyList(),
+)
 
 @Serializable
 data class ProgressPushPayload(

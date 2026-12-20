@@ -181,4 +181,26 @@ class MiennaSyncTest {
         assertFalse(MiennaLanServer.constantTimeEquals("abc123", "abc124"))
         assertFalse(MiennaLanServer.constantTimeEquals("", ""))
     }
+
+    @Test
+    fun `cloud relay share uri parser and passphrase derivation work deterministically`() {
+        val parsed = MiennaPairUriParser.parseCloudShareUri(
+            "mienna-cloud://sync?url=https%3A%2F%2Frelay.example.com%2F&pass=my-secret-pass",
+        )
+        assertEquals(
+            MiennaCloudConfig(baseUrl = "https://relay.example.com", passphrase = "my-secret-pass"),
+            parsed,
+        )
+        assertNull(MiennaPairUriParser.parseCloudShareUri("mienna-cloud://sync?url=https://a.com&pass=123"))
+        assertNull(MiennaPairUriParser.parseCloudShareUri("mienna://pair?host=1.2.3.4&token=abc"))
+
+        val (room1, tok1) = MiennaSyncClient.deriveCloudRoomAndToken("  my-secret-pass  ")
+        val (room2, tok2) = MiennaSyncClient.deriveCloudRoomAndToken("my-secret-pass")
+        assertEquals(room1, room2)
+        assertEquals(tok1, tok2)
+        assertEquals(24, room1.length)
+        assertEquals(64, tok1.length)
+        assertTrue(room1.all { it in '0'..'9' || it in 'a'..'f' })
+        assertTrue(tok1.all { it in '0'..'9' || it in 'a'..'f' })
+    }
 }

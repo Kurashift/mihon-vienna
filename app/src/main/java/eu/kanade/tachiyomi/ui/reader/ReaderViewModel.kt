@@ -368,6 +368,7 @@ class ReaderViewModel @JvmOverloads constructor(
                 downloadManager.addDownloadsToStartOfQueue(listOf(it))
             }
         }
+        miennaSyncService.triggerLifecycleSyncAsync(minIntervalMs = 5_000L)
     }
 
     /**

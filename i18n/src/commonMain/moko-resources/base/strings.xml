@@ -1715,4 +1715,20 @@
     <string name="mienna_share_copied">Copied pairing link</string>
     <string name="mienna_share_rotate_token">Rotate sharing token</string>
     <string name="mienna_share_token_rotated">Token rotated</string>
+    <string name="mienna_companion_download_title">Get Mienna PC (Windows)</string>
+    <string name="mienna_companion_download_summary">Read in two-page spread on Windows and sync progress, titles, and marks</string>
+    <string name="mienna_group_cloud">Cloud sync (optional)</string>
+    <string name="mienna_cloud_url">Relay server URL</string>
+    <string name="mienna_cloud_passphrase">Sync passphrase</string>
+    <string name="mienna_cloud_passphrase_unset">Not set (at least 4 characters)</string>
+    <string name="mienna_cloud_sync_now">Sync via cloud now</string>
+    <string name="mienna_cloud_disable">Disable cloud sync</string>
+    <string name="mienna_cloud_disabled">Cloud sync disabled</string>
+    <string name="mienna_cloud_deploy_guide">Self-host relay guide</string>
+    <string name="mienna_cloud_applied">Cloud sync configured</string>
+    <string name="mienna_paste_any_code">Paste pairing / cloud sync code</string>
+    <string name="mienna_paste_any_code_hint">Supports mienna://pair?… or mienna-cloud://sync?…</string>
+    <string name="mienna_advanced_toggle">Advanced settings</string>
+    <string name="mienna_advanced_summary">Manual address, quality, full re-sync, WebDAV</string>
+    <string name="mienna_group_advanced">Advanced</string>
 </resources>

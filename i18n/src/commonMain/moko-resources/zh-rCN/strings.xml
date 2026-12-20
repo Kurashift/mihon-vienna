@@ -1563,4 +1563,20 @@
     <string name="mienna_share_copied">已复制手机配对链接</string>
     <string name="mienna_share_rotate_token">轮换共享密钥</string>
     <string name="mienna_share_token_rotated">共享密钥已轮换</string>
+    <string name="mienna_companion_download_title">获取电脑端 Mienna PC（Windows）</string>
+    <string name="mienna_companion_download_summary">配合 Windows 大屏双页阅读，并同步进度、译名与收藏</string>
+    <string name="mienna_group_cloud">云同步（跨网 / 错峰，可选）</string>
+    <string name="mienna_cloud_url">中继服务器地址</string>
+    <string name="mienna_cloud_passphrase">同步口令</string>
+    <string name="mienna_cloud_passphrase_unset">未设置（自定义，至少 4 位）</string>
+    <string name="mienna_cloud_sync_now">立即云同步</string>
+    <string name="mienna_cloud_disable">停用云同步</string>
+    <string name="mienna_cloud_disabled">已停用云同步</string>
+    <string name="mienna_cloud_deploy_guide">1 分钟自建中继教程</string>
+    <string name="mienna_cloud_applied">已应用云同步配置</string>
+    <string name="mienna_paste_any_code">粘贴配对码 / 云同步码</string>
+    <string name="mienna_paste_any_code_hint">支持局域网配对码或云同步码，也可直接用相机扫电脑二维码</string>
+    <string name="mienna_advanced_toggle">高级设置</string>
+    <string name="mienna_advanced_summary">手动地址与 Token、图流画质、全量重同步、WebDAV</string>
+    <string name="mienna_group_advanced">高级选项</string>
 </resources>

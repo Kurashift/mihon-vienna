@@ -1559,4 +1559,20 @@
     <string name="mienna_share_copied">已複製手機配對連結</string>
     <string name="mienna_share_rotate_token">輪換共享金鑰</string>
     <string name="mienna_share_token_rotated">共享金鑰已輪換</string>
+    <string name="mienna_companion_download_title">取得電腦端 Mienna PC（Windows）</string>
+    <string name="mienna_companion_download_summary">配合 Windows 大螢幕雙頁閱讀，並同步進度、譯名與收藏</string>
+    <string name="mienna_group_cloud">雲同步（跨網 / 錯峰，可選）</string>
+    <string name="mienna_cloud_url">中繼伺服器位址</string>
+    <string name="mienna_cloud_passphrase">同步口令</string>
+    <string name="mienna_cloud_passphrase_unset">未設定（自訂，至少 4 字元）</string>
+    <string name="mienna_cloud_sync_now">立即雲同步</string>
+    <string name="mienna_cloud_disable">停用雲同步</string>
+    <string name="mienna_cloud_disabled">已停用雲同步</string>
+    <string name="mienna_cloud_deploy_guide">1 分鐘自建中繼教學</string>
+    <string name="mienna_cloud_applied">已套用雲同步設定</string>
+    <string name="mienna_paste_any_code">貼上配對碼 / 雲同步碼</string>
+    <string name="mienna_paste_any_code_hint">支援區域網路配對碼或雲同步碼，也可直接用相機掃描電腦 QR Code</string>
+    <string name="mienna_advanced_toggle">進階設定</string>
+    <string name="mienna_advanced_summary">手動位址與 Token、圖流畫質、全量重同步、WebDAV</string>
+    <string name="mienna_group_advanced">進階選項</string>
 </resources>

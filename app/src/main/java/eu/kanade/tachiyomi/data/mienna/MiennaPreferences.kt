@@ -16,7 +16,39 @@ data class MiennaPairConfig(
     val deviceName: String?,
 )
 
+data class MiennaCloudConfig(
+    val baseUrl: String,
+    val passphrase: String,
+)
+
 object MiennaPairUriParser {
+
+    /**
+     * 解析 Mienna PC 生成的云同步配置链接：
+     * `mienna-cloud://sync?url=https%3A%2F%2Frelay.example.com&pass=<passphrase>`
+     */
+    fun parseCloudShareUri(rawInput: String): MiennaCloudConfig? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("mienna-cloud", ignoreCase = true)) return null
+        val authority = uri.host ?: uri.authority
+        if (!authority.equals("sync", ignoreCase = true)) return null
+
+        val params = parseQueryParams(uri.rawQuery.orEmpty())
+        val rawUrl = params["url"]?.trim().orEmpty()
+        val pass = params["pass"]?.trim().orEmpty()
+        if (rawUrl.isEmpty() || pass.length < 4) return null
+
+        val normalized = normalizeBaseUrl(rawUrl)
+        if (!normalized.startsWith("http://", ignoreCase = true) &&
+            !normalized.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        return MiennaCloudConfig(baseUrl = normalized, passphrase = pass)
+    }
 
     /**
      * 解析 Mienna PC 生成的配对链接：
@@ -111,6 +143,17 @@ class MiennaPreferences(
     /** 最近一次同步的未匹配路径明细（多行文本，空表示全部精准匹配）。 */
     val lastUnmatchedReport = preferenceStore.getString("mienna_pc_last_unmatched_report", "")
 
+    /** 免注册轻量云同步中继配置（默认留空，由用户按需填写服务器地址与自定口令）。 */
+    val cloudRelayEnabled = preferenceStore.getBoolean("mienna_cloud_relay_enabled", false)
+
+    val cloudRelayUrl = preferenceStore.getString("mienna_cloud_relay_url", "")
+
+    val cloudRelayPassphrase = preferenceStore.getString("mienna_cloud_relay_passphrase", "")
+
+    val lastCloudSyncAt = preferenceStore.getLong("mienna_cloud_last_sync_at", 0L)
+
+    val lastCloudSyncSummary = preferenceStore.getString("mienna_cloud_last_sync_summary", "")
+
     /** 离线错峰中转 WebDAV 配置（与 Mienna PC 共用 `devices/` 与 `covers/` 目录布局）。 */
     val webdavUrl = preferenceStore.getString("mienna_relay_webdav_url", "")
 
@@ -151,6 +194,18 @@ class MiennaPreferences(
 
     fun isConfigured(): Boolean {
         return baseUrl.get().isNotBlank() && bearerToken.get().isNotBlank()
+    }
+
+    fun isCloudRelayConfigured(): Boolean {
+        return cloudRelayEnabled.get() &&
+            cloudRelayUrl.get().isNotBlank() &&
+            cloudRelayPassphrase.get().trim().length >= 4
+    }
+
+    fun applyCloudConfig(config: MiennaCloudConfig) {
+        cloudRelayUrl.set(MiennaPairUriParser.normalizeBaseUrl(config.baseUrl))
+        cloudRelayPassphrase.set(config.passphrase.trim())
+        cloudRelayEnabled.set(true)
     }
 
     fun isWebdavConfigured(): Boolean {
@@ -195,6 +250,8 @@ class MiennaPreferences(
     companion object {
         const val DEFAULT_MOBILE_MAX_WIDTH = 1280
         const val DEFAULT_SHARE_PORT = 14281
+        const val MIENNA_PC_RELEASES_URL = "https://github.com/Kurashift/Mienna-pc/releases"
+        const val RELAY_DEPLOY_GUIDE_URL = "https://github.com/Kurashift/Mienna-pc/tree/main/deploy/relay"
 
         /** 探测手机当前优先局域网 IPv4（优先 192.168 / 10 / 172.16-31 / 100.64-127）。 */
         fun detectLocalLanIp(): String {

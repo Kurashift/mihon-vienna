@@ -107,6 +107,17 @@
                 <data android:host="pair" />
             </intent-filter>
 
+            <!-- Deeplink to apply Mienna cloud sync relay config -->
+            <intent-filter android:label="@string/pref_category_mienna_pc">
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="mienna-cloud" />
+                <data android:host="sync" />
+            </intent-filter>
+
             <!-- Open backup files -->
             <intent-filter android:label="@string/pref_restore_backup">
                 <action android:name="android.intent.action.VIEW" />
