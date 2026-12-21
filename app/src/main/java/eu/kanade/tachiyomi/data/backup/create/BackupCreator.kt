@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.data.backup.BackupWriter
 import eu.kanade.tachiyomi.data.backup.ReadingLedgerBackup
 import eu.kanade.tachiyomi.data.backup.create.creators.CategoriesBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.ExtensionStoresBackupCreator
+import eu.kanade.tachiyomi.data.backup.create.creators.LocalFoldersBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.MangaBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.MarksBackupCreator
 import eu.kanade.tachiyomi.data.backup.create.creators.PersonalListsBackupCreator
@@ -62,6 +63,7 @@ class BackupCreator(
     private val sourcesBackupCreator: SourcesBackupCreator = SourcesBackupCreator(),
     private val marksBackupCreator: MarksBackupCreator = MarksBackupCreator(),
     private val personalListsBackupCreator: PersonalListsBackupCreator = PersonalListsBackupCreator(),
+    private val localFoldersBackupCreator: LocalFoldersBackupCreator = LocalFoldersBackupCreator(),
     private val historyRepository: HistoryRepository = Injekt.get(),
 ) {
 
@@ -106,6 +108,7 @@ class BackupCreator(
                 backupMarks = marksBackupCreator(),
                 readingLedger = if (options.history) ReadingLedgerBackup(historyRepository).export() else null,
                 backupPersonalLists = personalListsBackupCreator(),
+                backupLocalFolders = localFoldersBackupCreator(),
             )
 
             file.openOutputStream()

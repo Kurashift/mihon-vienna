@@ -486,6 +486,35 @@ class MiennaSyncTest {
                 nowMs = 1_750_000_200_000L,
             ),
         )
+
+        // 显式还原默认封面：远端空 hash + 更新时间戳应判定 RESET；本地本来无自定义封面则 SKIP
+        assertEquals(
+            RemoteCoverDecision.RESET,
+            MiennaSyncMapper.resolveRemoteCoverDecision(
+                localCoverAtMs = 1_750_000_000_000L,
+                localCoverHash = remoteHash,
+                remoteCoverAtMs = 1_750_000_100_000L,
+                remoteCoverHash = null,
+                remoteHasPagePointer = false,
+                nowMs = 1_750_000_200_000L,
+            ),
+        )
+        assertEquals(
+            RemoteCoverDecision.SKIP,
+            MiennaSyncMapper.resolveRemoteCoverDecision(
+                localCoverAtMs = 0L,
+                localCoverHash = null,
+                remoteCoverAtMs = 1_750_000_100_000L,
+                remoteCoverHash = null,
+                remoteHasPagePointer = false,
+                nowMs = 1_750_000_200_000L,
+            ),
+        )
+        // 写入重置墓碑后不再被视为「自定义封面」，但保留最新变更时间戳
+        val resetMemo = MiennaSyncMapper.withCustomCoverReset(withPointer, 1_750_000_150_000L)
+        assertFalse(MiennaSyncMapper.isExplicitCustomCover(resetMemo, hasCoverCacheCustomFile = false))
+        assertEquals(1_750_000_150_000L, MiennaSyncMapper.latestCoverMutationAt(resetMemo))
+        assertNull(MiennaSyncMapper.readMemoString(resetMemo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_HASH))
     }
 
     @Test

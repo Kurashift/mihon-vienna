@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FileDownloadOff
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.RemoveDone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -69,6 +70,7 @@ fun MangaChapterListItem(
     chapterSwipeEndAction: LibraryPreferences.ChapterSwipeAction,
     goodDoujinMarked: Boolean = false,
     personalLists: List<PersonalList> = emptyList(),
+    isFolder: Boolean = false,
     cover: Any? = null,
     onLongClick: (() -> Unit)?,
     onClick: () -> Unit,
@@ -159,9 +161,21 @@ fun MangaChapterListItem(
                     // 让它复制标题等于把「长按进入多选」从整行上抹掉。长按统一交给外层整行。
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (isFolder) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (read) {
+                                        LocalContentColor.current.copy(alpha = DISABLED_ALPHA)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                )
+                            }
                             Text(
                                 text = title,
                                 style = MaterialTheme.typography.bodyMedium,

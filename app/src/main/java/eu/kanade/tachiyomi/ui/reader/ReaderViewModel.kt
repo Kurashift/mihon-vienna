@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
@@ -126,6 +127,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val libraryPreferences: LibraryPreferences = Injekt.get(),
     private val mangaRepository: MangaRepository = Injekt.get(),
     private val goodDoujinStore: GoodDoujinStore = Injekt.get(),
+    private val localFolderStore: LocalFolderStore = Injekt.get(),
     val personalListStore: PersonalListStore = Injekt.get(),
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     private val localRandomScope: LocalRandomScope = Injekt.get(),
@@ -1684,6 +1686,54 @@ class ReaderViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * 将当前阅读页设为三层作品子文件夹的自定义封面（落盘 `<作者>/<作品目录>/cover.jpg` 并记录页指针）。
+     */
+    fun setAsFolderCover() {
+        val page = (state.value.dialog as? Dialog.PageActions)?.page
+        if (page?.status != Page.State.Ready) return
+        val manga = manga ?: return
+        if (!manga.isLocal()) return
+        val chapter = page.chapter.chapter
+        val folderRel = LocalFolderStore.extractFolderRelPath(manga.url, chapter.url) ?: return
+        val pageIndex = page.index
+        val stream = page.stream ?: return
+
+        viewModelScope.launchNonCancellable {
+            val result = try {
+                val bytes = stream().use { it.readBytes() }
+                if (bytes.isEmpty()) {
+                    SetChapterCoverStatus.Error
+                } else {
+                    val localCoverManager = Injekt.get<tachiyomi.source.local.image.LocalCoverManager>()
+                    val saved = localCoverManager.updateFolderCover(folderRel, bytes)
+                    if (saved == null) {
+                        SetChapterCoverStatus.Error
+                    } else {
+                        val sha256 = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(bytes)
+                            .joinToString("") { "%02x".format(it) }
+                        localFolderStore.setCustomCover(
+                            mangaId = manga.id,
+                            folderRelPath = folderRel,
+                            customCoverHash = sha256,
+                            coverSourceChapterRel = LocalFolderStore.normalizeRelPath(chapter.url),
+                            coverSourcePageIndex = pageIndex.toLong(),
+                        )
+                        runCatching {
+                            miennaSyncService.markLocalDirtyAndScheduleSync()
+                        }
+                        SetChapterCoverStatus.Success
+                    }
+                }
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Failed to set folder cover for $folderRel" }
+                SetChapterCoverStatus.Error
+            }
+            eventChannel.send(Event.SetChapterCoverResult(result))
+        }
+    }
+
     enum class SetAsCoverResult {
         Success,
         AddToLibraryFirst,
@@ -1844,12 +1894,34 @@ internal fun readingRandomPoolCandidates(
         .toList()
 }
 
+/**
+ * 三段公平随机：
+ * 1) 作者（mangaId）之间等权随机；
+ * 2) 同一作者内按顶层条目（直属单篇 + 3 层作品文件夹）等权随机，不让 10 话作品占 10 倍权重；
+ * 3) 抽中多话文件夹时优先落到最早未读话（按 sourceOrder 升序），全已读则落到第 1 话，其余话仅作坏档兜底。
+ */
 internal fun randomPoolCandidateGroups(candidates: List<Chapter>): List<List<Chapter>> {
     return candidates
         .groupBy(Chapter::mangaId)
         .values
         .shuffled()
-        .map { it.shuffled() }
+        .map { mangaChapters ->
+            val topGroups = mangaChapters
+                .groupBy { chapter -> LocalFolderStore.topLevelEntryKeyFromChapterUrl(chapter.url) }
+                .values
+                .shuffled()
+            topGroups.flatMap { entryChapters ->
+                if (entryChapters.size <= 1) {
+                    entryChapters
+                } else {
+                    val ordered = entryChapters.sortedWith(
+                        compareBy<Chapter> { it.sourceOrder }.thenBy { it.name.lowercase() },
+                    )
+                    val preferred = ordered.firstOrNull { !it.read } ?: ordered.first()
+                    listOf(preferred) + ordered.filterNot { it.id == preferred.id }
+                }
+            }
+        }
 }
 
 internal fun resolveAdjacentChapters(

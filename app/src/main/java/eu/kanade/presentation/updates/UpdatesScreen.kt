@@ -196,6 +196,10 @@ private fun UpdatesAppBar(
     )
 }
 
+private class UpdatesSelectionMemory {
+    var items: List<UpdatesItem> = emptyList()
+}
+
 @Composable
 private fun UpdatesBottomBar(
     selected: List<UpdatesItem>,
@@ -204,29 +208,33 @@ private fun UpdatesBottomBar(
     onMultiMarkAsReadClicked: (List<UpdatesItem>, read: Boolean) -> Unit,
     onMultiDeleteClicked: (List<UpdatesItem>) -> Unit,
 ) {
+    // 收起动画期间沿用最后一次非空选中，避免空列表让 fastAll 恒真而在底栏收起首帧闪成单独一个「移除书签」按钮。
+    val lastSelection = remember { UpdatesSelectionMemory() }
+    if (selected.isNotEmpty()) lastSelection.items = selected
+    val actedOn = if (selected.isNotEmpty()) selected else lastSelection.items
     MangaBottomActionMenu(
         visible = selected.isNotEmpty(),
         modifier = Modifier.fillMaxWidth(),
         onBookmarkClicked = {
-            onMultiBookmarkClicked.invoke(selected, true)
-        }.takeIf { selected.fastAny { !it.update.bookmark } },
+            onMultiBookmarkClicked.invoke(actedOn, true)
+        }.takeIf { actedOn.fastAny { !it.update.bookmark } },
         onRemoveBookmarkClicked = {
-            onMultiBookmarkClicked.invoke(selected, false)
-        }.takeIf { selected.fastAll { it.update.bookmark } },
+            onMultiBookmarkClicked.invoke(actedOn, false)
+        }.takeIf { actedOn.fastAll { it.update.bookmark } },
         onMarkAsReadClicked = {
-            onMultiMarkAsReadClicked(selected, true)
-        }.takeIf { selected.fastAny { !it.update.read } },
+            onMultiMarkAsReadClicked(actedOn, true)
+        }.takeIf { actedOn.fastAny { !it.update.read } },
         onMarkAsUnreadClicked = {
-            onMultiMarkAsReadClicked(selected, false)
-        }.takeIf { selected.fastAny { it.update.read || it.update.lastPageRead > 0L } },
+            onMultiMarkAsReadClicked(actedOn, false)
+        }.takeIf { actedOn.fastAny { it.update.read || it.update.lastPageRead > 0L } },
         onDownloadClicked = {
-            onDownloadChapter(selected, ChapterDownloadAction.START)
+            onDownloadChapter(actedOn, ChapterDownloadAction.START)
         }.takeIf {
-            selected.fastAny { it.downloadStateProvider() != Download.State.DOWNLOADED }
+            actedOn.fastAny { it.downloadStateProvider() != Download.State.DOWNLOADED }
         },
         onDeleteClicked = {
-            onMultiDeleteClicked(selected)
-        }.takeIf { selected.fastAny { it.downloadStateProvider() == Download.State.DOWNLOADED } },
+            onMultiDeleteClicked(actedOn)
+        }.takeIf { actedOn.fastAny { it.downloadStateProvider() == Download.State.DOWNLOADED } },
     )
 }
 

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -77,6 +78,7 @@ fun MangaChapterGridItem(
     bookmark: Boolean,
     goodDoujinMarked: Boolean,
     personalLists: List<PersonalList> = emptyList(),
+    isFolder: Boolean = false,
     chapterSwipeStartAction: LibraryPreferences.ChapterSwipeAction,
     chapterSwipeEndAction: LibraryPreferences.ChapterSwipeAction,
     downloadStateProvider: () -> Download.State,
@@ -206,7 +208,7 @@ fun MangaChapterGridItem(
                         .graphicsLayer { alpha = coverAlpha.value },
                 )
 
-                if (read || bookmark || goodDoujinMarked || personalLists.isNotEmpty()) {
+                if (isFolder || read || bookmark || goodDoujinMarked || personalLists.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             // 与图书馆封面一致：状态徽章靠左，进度靠右。
@@ -218,6 +220,9 @@ fun MangaChapterGridItem(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (isFolder) {
+                            Icon(Icons.Outlined.Folder, null, Modifier.size(12.dp), tint = Color.White)
+                        }
                         // 顺序与列表模式一致：已读 → 好本子 → 书签 → 旗子。右下角那颗爱心是
                         // 好本子标记，眼睛先落在它上面，所以把它排到旗子前面。
                         if (read) {

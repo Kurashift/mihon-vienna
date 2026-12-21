@@ -96,18 +96,39 @@ WHERE manga_id IN :mangaIds
 AND (
     TRIM(name) != ''
     OR (translated_name IS NOT NULL AND TRIM(translated_name) != '')
+)
+UNION ALL
+SELECT manga_id, folder_rel_path AS url, original_title AS name, translated_title AS translated_name
+FROM local_folders
+WHERE manga_id IN :mangaIds
+AND (
+    TRIM(original_title) != ''
+    OR (translated_title IS NOT NULL AND TRIM(translated_title) != '')
 );
 
 -- Translated names keyed by the owning manga's url instead of its id, so the local source can
 -- match them while browsing: it only sees directory names and has no manga ids in hand.
--- Still a sparse result set - only chapters that actually carry a translated name are returned.
+-- Includes 3-tier local_folders translated/original titles so folder-grouped works remain searchable.
 getTranslatedNamesBySourceId:
-SELECT mangas.url, chapters.translated_name
+SELECT mangas.url, chapters.translated_name AS translated_name
 FROM chapters
 JOIN mangas ON mangas._id = chapters.manga_id
 WHERE mangas.source = :sourceId
 AND chapters.translated_name IS NOT NULL
-AND TRIM(chapters.translated_name) != '';
+AND TRIM(chapters.translated_name) != ''
+UNION ALL
+SELECT mangas.url, local_folders.translated_title AS translated_name
+FROM local_folders
+JOIN mangas ON mangas._id = local_folders.manga_id
+WHERE mangas.source = :sourceId
+AND local_folders.translated_title IS NOT NULL
+AND TRIM(local_folders.translated_title) != ''
+UNION ALL
+SELECT mangas.url, local_folders.original_title AS translated_name
+FROM local_folders
+JOIN mangas ON mangas._id = local_folders.manga_id
+WHERE mangas.source = :sourceId
+AND TRIM(local_folders.original_title) != '';
 
 getBookmarkedChaptersByMangaId:
 SELECT *

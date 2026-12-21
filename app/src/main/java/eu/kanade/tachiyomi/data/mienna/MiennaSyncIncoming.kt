@@ -6,6 +6,8 @@ import android.os.Build
 import eu.kanade.domain.manga.model.toSManga
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
+import eu.kanade.tachiyomi.data.manga.LocalFolder
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
@@ -61,6 +63,7 @@ internal data class PullApplyStats(
     val marksUpdated: Int,
     val collectionsUpdated: Int,
     val coversUpdated: Int,
+    val failedCoverDownloads: Int = 0,
     val unmatchedDetails: List<UnmatchedSyncItem>,
 )
 
@@ -70,6 +73,7 @@ internal suspend fun MiennaSyncService.applyIncomingState(
     allChapters: List<Chapter>,
     historyByChapterId: Map<Long, ChapterHistorySummary>,
     serverWorks: List<ServerWorkSnapshot>,
+    serverFolders: List<ServerFolderSnapshot> = emptyList(),
     serverChapters: List<ServerChapterSnapshot>,
     serverMarks: List<MarkSyncRecord>,
     serverCollections: List<CollectionSyncRecord>,
@@ -97,23 +101,35 @@ internal suspend fun MiennaSyncService.applyIncomingState(
         freshPermanentRecords,
     )
 
-    val (worksUpdated, workCoversUpdated, workIdentityIndex, matchedMangaByKey) = applyServerWorks(
+    val workApply = applyServerWorks(
         localMangas = allMangas,
         serverWorks = serverWorks,
         coverDownloader = coverDownloader,
         unmatched = unmatched,
     )
-    val (chaptersUpdated, translationsUpdated, chapterCoversUpdated, matchedChapterByKey) = applyServerChapters(
+    val folderApply = applyServerFolders(
+        mangaLookup = workApply.lookupByKey,
+        serverFolders = serverFolders,
+        coverDownloader = coverDownloader,
+    )
+    val chapterApply = applyServerChapters(
         localChapters = freshChapters,
         mangaById = mangaById,
-        workIdentityIndex = workIdentityIndex,
+        workIdentityIndex = workApply.syncUidByMangaId,
         historyByChapterId = freshHistoryByChapterId,
         serverChapters = serverChapters,
         explicitUnreadRelPaths = explicitUnreadRelPaths,
         coverDownloader = coverDownloader,
         unmatched = unmatched,
     )
-    val coversUpdated = workCoversUpdated + chapterCoversUpdated
+    val worksUpdated = workApply.updatedCount + folderApply.updatedCount
+    val chaptersUpdated = chapterApply.updatedCount
+    val translationsUpdated = chapterApply.translationsUpdated + folderApply.translationsUpdated
+    val matchedMangaByKey = workApply.lookupByKey
+    val matchedChapterByKey = chapterApply.lookupByKey
+    val coversUpdated = workApply.coversUpdated + folderApply.coversUpdated + chapterApply.coversUpdated
+    val failedCoverDownloads =
+        workApply.failedCoverDownloads + folderApply.failedCoverDownloads + chapterApply.failedCoverDownloads
     val marksUpdated = applyServerMarks(
         serverMarks = serverMarks,
         mangaById = mangaById,
@@ -156,13 +172,172 @@ internal suspend fun MiennaSyncService.applyIncomingState(
         marksUpdated = marksUpdated + personalListsUpdated,
         collectionsUpdated = collectionsUpdated,
         coversUpdated = coversUpdated,
+        failedCoverDownloads = failedCoverDownloads,
         unmatchedDetails = unmatched,
+    )
+}
+
+internal data class FolderApplyResult(
+    val updatedCount: Int,
+    val translationsUpdated: Int,
+    val coversUpdated: Int,
+    val failedCoverDownloads: Int,
+)
+
+internal suspend fun MiennaSyncService.applyServerFolders(
+    mangaLookup: Map<String, List<Manga>>,
+    serverFolders: List<ServerFolderSnapshot>,
+    coverDownloader: (String) -> ByteArray?,
+): FolderApplyResult {
+    val store = localFolderStore ?: return FolderApplyResult(0, 0, 0, 0)
+    if (serverFolders.isEmpty()) return FolderApplyResult(0, 0, 0, 0)
+
+    val now = System.currentTimeMillis()
+    val localSource = sourceManager?.get(LocalSource.ID) as? LocalSource
+    var updatedCount = 0
+    var translationsUpdated = 0
+    var coversUpdated = 0
+    var failedCoverDownloads = 0
+
+    for (sf in serverFolders) {
+        if (sf.deletedAt != null) continue
+        val normRel = MiennaSyncMapper.normalizeRelPath(sf.relPath)
+        val slashIdx = normRel.indexOf('/')
+        if (slashIdx <= 0) continue
+        val workRel = normRel.substring(0, slashIdx)
+        val folderName = normRel.substring(slashIdx + 1)
+
+        val targetManga = mangaLookup["rel:$workRel"]?.firstOrNull { it.source == LocalSource.ID }
+            ?: sf.workSyncUid.takeIf { it.isNotEmpty() }?.let { uid ->
+                mangaLookup["uid:$uid"]?.firstOrNull { it.source == LocalSource.ID }
+            }
+            ?: continue
+
+        val local = store.getByRelPath(normRel)
+        val remoteRowTs = MiennaSyncMapper.clampRemoteTs(sf.updatedAt, now)
+        val remoteTitleTs = MiennaSyncMapper.clampRemoteTs(
+            sf.titleUpdatedAt.takeIf { it > 0L } ?: remoteRowTs,
+            now,
+        )
+        val effLocalTitleTs = local?.let { if (it.titleUpdatedAt > 0L) it.titleUpdatedAt else it.updatedAt } ?: 0L
+
+        val localTrans = local?.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val remoteTrans = sf.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
+        var changed = false
+
+        val (mergedTrans, mergedTitleTs) = when {
+            localTrans == null && remoteTrans != null -> {
+                changed = true
+                translationsUpdated += 1
+                remoteTrans to maxOf(effLocalTitleTs, remoteTitleTs)
+            }
+            localTrans != null &&
+                remoteTrans != null &&
+                remoteTitleTs > effLocalTitleTs &&
+                localTrans != remoteTrans -> {
+                changed = true
+                translationsUpdated += 1
+                remoteTrans to remoteTitleTs
+            }
+            else -> localTrans to effLocalTitleTs
+        }
+
+        val remoteCoverHash = sf.customCoverHash?.trim()?.takeIf { it.isNotEmpty() }
+        val remoteCoverRel = sf.coverSourceChapterRel?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf {
+            it.isNotEmpty()
+        }
+        val remoteCoverPage = sf.coverSourcePageIndex?.takeIf { it >= 0L }
+        val remoteCoverTs = MiennaSyncMapper.clampRemoteTs(sf.customCoverUpdatedAt, now)
+        val hasRemoteCover = remoteCoverHash != null || (remoteCoverRel != null && remoteCoverPage != null)
+        val localCoverTs = local?.customCoverUpdatedAt ?: 0L
+
+        var mergedCoverHash = local?.customCoverHash
+        var mergedCoverRel = local?.coverSourceChapterRel
+        var mergedCoverPage = local?.coverSourcePageIndex
+        var mergedCoverTs = localCoverTs
+
+        if (hasRemoteCover && remoteCoverTs > localCoverTs) {
+            var bytes: ByteArray? = null
+            if (remoteCoverRel != null && remoteCoverPage != null && localSource != null) {
+                bytes = runCatching {
+                    localSource.extractChapterPageBytes(remoteCoverRel, remoteCoverPage.toInt())
+                }.getOrNull()
+            }
+            if (bytes == null && remoteCoverHash != null) {
+                bytes = runCatching { coverDownloader(remoteCoverHash) }.getOrNull()
+            }
+            if (bytes != null && bytes.isNotEmpty()) {
+                runCatching { localCoverManager?.updateFolderCover(normRel, bytes) }
+                mergedCoverHash = remoteCoverHash
+                mergedCoverRel = remoteCoverRel
+                mergedCoverPage = remoteCoverPage
+                mergedCoverTs = remoteCoverTs
+                changed = true
+                coversUpdated += 1
+            } else {
+                failedCoverDownloads += 1
+            }
+        } else if (!hasRemoteCover && remoteCoverTs > 0L && remoteCoverTs > localCoverTs) {
+            runCatching { localCoverManager?.deleteFolderCover(normRel) }
+            if (mergedCoverHash != null || mergedCoverRel != null || mergedCoverTs > 0L) {
+                mergedCoverHash = null
+                mergedCoverRel = null
+                mergedCoverPage = null
+                mergedCoverTs = remoteCoverTs
+                changed = true
+                coversUpdated += 1
+            }
+        }
+
+        val remoteOrderTs = MiennaSyncMapper.clampRemoteTs(sf.customOrderUpdatedAt, now)
+        val localOrder = local?.customOrder ?: 0L
+        val localOrderTs = local?.customOrderUpdatedAt ?: 0L
+        val (mergedOrder, mergedOrderTs) = when {
+            remoteOrderTs > localOrderTs -> {
+                if (sf.customOrder != localOrder) changed = true
+                sf.customOrder to remoteOrderTs
+            }
+            sf.customOrder > 0L && localOrder == 0L && localOrderTs == 0L -> {
+                changed = true
+                sf.customOrder to maxOf(remoteOrderTs, remoteRowTs)
+            }
+            else -> localOrder to localOrderTs
+        }
+
+        if (changed || local == null) {
+            store.upsertFull(
+                LocalFolder(
+                    id = local?.id ?: 0L,
+                    mangaId = targetManga.id,
+                    folderRelPath = normRel,
+                    originalTitle = sf.originalTitle.ifBlank { folderName },
+                    translatedTitle = mergedTrans,
+                    titleUpdatedAt = mergedTitleTs,
+                    customCoverHash = mergedCoverHash,
+                    coverSourceChapterRel = mergedCoverRel,
+                    coverSourcePageIndex = mergedCoverPage,
+                    customCoverUpdatedAt = mergedCoverTs,
+                    customOrder = mergedOrder,
+                    customOrderUpdatedAt = mergedOrderTs,
+                    updatedAt = maxOf(local?.updatedAt ?: 0L, remoteRowTs, mergedTitleTs, mergedCoverTs, mergedOrderTs),
+                ),
+            )
+            if (changed) updatedCount += 1
+        }
+    }
+
+    return FolderApplyResult(
+        updatedCount = updatedCount,
+        translationsUpdated = translationsUpdated,
+        coversUpdated = coversUpdated,
+        failedCoverDownloads = failedCoverDownloads,
     )
 }
 
 internal data class WorkApplyResult(
     val updatedCount: Int,
     val coversUpdated: Int,
+    val failedCoverDownloads: Int,
     val syncUidByMangaId: Map<Long, String>,
     val lookupByKey: Map<String, List<Manga>>,
 )
@@ -186,13 +361,14 @@ internal suspend fun MiennaSyncService.applyServerWorks(
         }
     }
     if (serverWorks.isEmpty() || localMangas.isEmpty()) {
-        return WorkApplyResult(0, 0, emptyMap(), byKey)
+        return WorkApplyResult(0, 0, 0, emptyMap(), byKey)
     }
 
     val now = System.currentTimeMillis()
     val updates = ArrayList<MangaUpdate>()
     val matchedMangaSyncUid = HashMap<Long, String>()
     var coversUpdated = 0
+    var failedCoverDownloads = 0
 
     for (sw in serverWorks) {
         if (sw.deletedAt != null) continue
@@ -269,24 +445,20 @@ internal suspend fun MiennaSyncService.applyServerWorks(
                 null
             }
 
-            // 同步作品主自定义封面（仅当远端显式存在更新的自定义封面哈希或页指针时）
+            // 同步作品主自定义封面（支持云端封面拉取、零字节页指针本地抽图兜底，以及显式还原默认封面）
             var nextThumbnailUrl: String? = null
             var nextCoverLastModified: Long? = null
             val remoteHash = sw.customCoverHash?.trim().orEmpty()
             val remoteHasPointer =
                 !sw.coverSourceChapterRel.isNullOrBlank() && (sw.coverSourcePageIndex ?: -1L) >= 0L
-            val localCoverAt = MiennaSyncMapper.readMemoLong(
-                workingMemo,
-                MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT,
-            ) ?: 0L
+            val localCoverAt = MiennaSyncMapper.latestCoverMutationAt(workingMemo)
             val localCoverHash = MiennaSyncMapper.readMemoString(
                 workingMemo,
                 MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_HASH,
             )
-            if (
-                manga.source == LocalSource.ID &&
-                localCoverManager != null &&
-                MiennaSyncMapper.shouldApplyRemoteCover(
+            if (manga.source == LocalSource.ID && localCoverManager != null) {
+                val localSource = sourceManager?.get(LocalSource.ID) as? LocalSource
+                val coverDecision = MiennaSyncMapper.resolveRemoteCoverDecision(
                     localCoverAtMs = localCoverAt,
                     localCoverHash = localCoverHash,
                     remoteCoverAtMs = sw.customCoverUpdatedAt,
@@ -294,45 +466,70 @@ internal suspend fun MiennaSyncService.applyServerWorks(
                     remoteHasPagePointer = remoteHasPointer,
                     nowMs = now,
                 )
-            ) {
                 val clampedCoverTs = MiennaSyncMapper.clampRemoteTs(sw.customCoverUpdatedAt, now)
-                val downloaded = if (remoteHash.length >= 16) {
-                    runCatching { coverDownloader(remoteHash) }.getOrNull()
-                } else {
-                    null
-                }
-                if (downloaded != null && downloaded.isNotEmpty()) {
-                    val coverUri = runCatching {
-                        localCoverManager?.update(manga.toSManga(), ByteArrayInputStream(downloaded))?.uri?.toString()
-                    }.getOrNull()
-                    if (coverUri != null) {
-                        runCatching { coverCache?.deleteCustomCover(manga.id) }
-                        runCatching {
-                            (sourceManager?.get(LocalSource.ID) as? LocalSource)
-                                ?.refreshMangaCover(manga.url, coverUri)
+                when (coverDecision) {
+                    RemoteCoverDecision.APPLY -> {
+                        val downloaded = if (remoteHash.length >= 16) {
+                            runCatching { coverDownloader(remoteHash) }.getOrNull()
+                        } else {
+                            null
                         }
-                        coverUpdateStore?.publish(manga.id, MangaCoverUpdate(coverUri, clampedCoverTs))
-                        nextThumbnailUrl = coverUri
+                        val resolvedBytes = downloaded?.takeIf { it.isNotEmpty() }
+                            ?: if (remoteHasPointer && localSource != null) {
+                                runCatching {
+                                    localSource.extractChapterPageBytes(
+                                        chapterUrl = MiennaSyncMapper.normalizeRelPath(
+                                            sw.coverSourceChapterRel.orEmpty(),
+                                        ),
+                                        pageIndex = (sw.coverSourcePageIndex ?: 0L).toInt(),
+                                    )
+                                }.getOrNull()?.takeIf { it.isNotEmpty() }
+                            } else {
+                                null
+                            }
+                        if (resolvedBytes != null) {
+                            val coverUri = runCatching {
+                                localCoverManager?.update(manga.toSManga(), ByteArrayInputStream(resolvedBytes))
+                                    ?.uri?.toString()
+                            }.getOrNull()
+                            if (coverUri != null) {
+                                runCatching { coverCache?.deleteCustomCover(manga.id) }
+                                runCatching { localSource?.refreshMangaCover(manga.url, coverUri) }
+                                coverUpdateStore?.publish(manga.id, MangaCoverUpdate(coverUri, clampedCoverTs))
+                                nextThumbnailUrl = coverUri
+                                nextCoverLastModified = clampedCoverTs
+                                workingMemo = MiennaSyncMapper.withCustomCoverMeta(
+                                    memo = workingMemo,
+                                    updatedAtMs = clampedCoverTs,
+                                    coverHash = remoteHash.takeIf { it.length >= 16 },
+                                    sourceChapterRel = sw.coverSourceChapterRel,
+                                    sourcePageIndex = sw.coverSourcePageIndex,
+                                )
+                                memoChanged = true
+                                coversUpdated++
+                            } else {
+                                failedCoverDownloads++
+                            }
+                        } else {
+                            // 绝不把未真正落盘成功的 hash/时间戳写入 memo，避免毒化 LWW 导致永不重试
+                            failedCoverDownloads++
+                        }
+                    }
+                    RemoteCoverDecision.RESET -> {
+                        runCatching { coverCache?.deleteCustomCover(manga.id) }
+                        val restoredUri = runCatching {
+                            localSource?.resetMangaCoverToDefault(manga.url)
+                        }.getOrNull()
+                        if (restoredUri != null) {
+                            coverUpdateStore?.publish(manga.id, MangaCoverUpdate(restoredUri, clampedCoverTs))
+                            nextThumbnailUrl = restoredUri
+                        }
                         nextCoverLastModified = clampedCoverTs
-                        workingMemo = MiennaSyncMapper.withCustomCoverMeta(
-                            memo = workingMemo,
-                            updatedAtMs = clampedCoverTs,
-                            coverHash = remoteHash,
-                            sourceChapterRel = sw.coverSourceChapterRel,
-                            sourcePageIndex = sw.coverSourcePageIndex,
-                        )
+                        workingMemo = MiennaSyncMapper.withCustomCoverReset(workingMemo, clampedCoverTs)
                         memoChanged = true
                         coversUpdated++
                     }
-                } else if (remoteHasPointer) {
-                    workingMemo = MiennaSyncMapper.withCustomCoverMeta(
-                        memo = workingMemo,
-                        updatedAtMs = clampedCoverTs,
-                        coverHash = remoteHash.takeIf { it.length >= 16 },
-                        sourceChapterRel = sw.coverSourceChapterRel,
-                        sourcePageIndex = sw.coverSourcePageIndex,
-                    )
-                    memoChanged = true
+                    RemoteCoverDecision.SKIP -> Unit
                 }
             }
 
@@ -395,13 +592,14 @@ internal suspend fun MiennaSyncService.applyServerWorks(
     if (updates.isNotEmpty()) {
         mangaRepository.updateAll(updates)
     }
-    return WorkApplyResult(updates.size, coversUpdated, matchedMangaSyncUid, byKey)
+    return WorkApplyResult(updates.size, coversUpdated, failedCoverDownloads, matchedMangaSyncUid, byKey)
 }
 
 internal data class ChapterApplyResult(
     val updatedCount: Int,
     val translationsUpdated: Int,
     val coversUpdated: Int,
+    val failedCoverDownloads: Int,
     val lookupByKey: Map<String, List<Chapter>>,
 )
 
@@ -429,7 +627,7 @@ internal suspend fun MiennaSyncService.applyServerChapters(
         }
     }
     if (serverChapters.isEmpty() || localChapters.isEmpty()) {
-        return ChapterApplyResult(0, 0, 0, byKey)
+        return ChapterApplyResult(0, 0, 0, 0, byKey)
     }
 
     val chapterUpdates = ArrayList<ChapterUpdate>()
@@ -437,6 +635,7 @@ internal suspend fun MiennaSyncService.applyServerChapters(
     val historyIdsToHide = LinkedHashSet<Long>()
     var translationsUpdated = 0
     var coversUpdated = 0
+    var failedCoverDownloads = 0
 
     for (sc in serverChapters) {
         if (sc.deletedAt != null) continue
@@ -501,15 +700,13 @@ internal suspend fun MiennaSyncService.applyServerChapters(
                 }
             }
 
-            // 按需拉取自定义篇目封面（仅本地库支持自定义篇目封面），并在落盘后递增 version 立即刷新界面
+            // 按需拉取自定义篇目封面（支持本地页指针抽图兜底与显式还原默认），并在落盘后递增 version 立即刷新界面
             var bumpedVersion: Long? = null
             val remoteHash = sc.customCoverHash?.trim().orEmpty()
             val remoteHasPagePtr = (sc.coverSourcePageIndex ?: -1L) >= 0L
-            val localChapterCoverAt = MiennaSyncMapper.readMemoLong(
-                workingChapterMemo,
-                MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT,
-            ) ?: 0L
-            if (parent?.source == LocalSource.ID && (remoteHash.length >= 16 || remoteHasPagePtr)) {
+            val localChapterCoverAt = MiennaSyncMapper.latestCoverMutationAt(workingChapterMemo)
+            if (parent?.source == LocalSource.ID && sc.customCoverUpdatedAt > 0L) {
+                val localSource = sourceManager?.get(LocalSource.ID) as? LocalSource
                 val existingBytes = localChapterCoverManager.exportCustom(chapter.id)
                 val localHash = existingBytes?.let(MiennaSyncMapper::sha256Hex)
                     ?: MiennaSyncMapper.readMemoString(
@@ -521,44 +718,59 @@ internal suspend fun MiennaSyncService.applyServerChapters(
                 } else {
                     localChapterCoverAt
                 }
-                if (
-                    MiennaSyncMapper.shouldApplyRemoteCover(
-                        localCoverAtMs = effectiveLocalCoverAt,
-                        localCoverHash = localHash,
-                        remoteCoverAtMs = sc.customCoverUpdatedAt,
-                        remoteCoverHash = remoteHash,
-                        remoteHasPagePointer = remoteHasPagePtr,
-                    )
-                ) {
-                    val clampedCoverTs = MiennaSyncMapper.clampRemoteTs(sc.customCoverUpdatedAt)
-                    val downloaded = if (remoteHash.length >= 16) {
-                        runCatching { coverDownloader(remoteHash) }.getOrNull()
-                    } else {
-                        null
-                    }
-                    if (downloaded != null && downloaded.isNotEmpty()) {
-                        if (localChapterCoverManager.restoreCustom(chapter.id, downloaded)) {
-                            coversUpdated++
-                            bumpedVersion = chapter.version + 1L
-                            workingChapterMemo = MiennaSyncMapper.withCustomCoverMeta(
-                                memo = workingChapterMemo,
-                                updatedAtMs = clampedCoverTs,
-                                coverHash = remoteHash,
-                                sourceChapterRel = null,
-                                sourcePageIndex = sc.coverSourcePageIndex,
-                            )
-                            chapterMemoChanged = true
+                val chCoverDecision = MiennaSyncMapper.resolveRemoteCoverDecision(
+                    localCoverAtMs = effectiveLocalCoverAt,
+                    localCoverHash = localHash,
+                    remoteCoverAtMs = sc.customCoverUpdatedAt,
+                    remoteCoverHash = remoteHash,
+                    remoteHasPagePointer = remoteHasPagePtr,
+                )
+                val clampedCoverTs = MiennaSyncMapper.clampRemoteTs(sc.customCoverUpdatedAt)
+                when (chCoverDecision) {
+                    RemoteCoverDecision.APPLY -> {
+                        val downloaded = if (remoteHash.length >= 16) {
+                            runCatching { coverDownloader(remoteHash) }.getOrNull()
+                        } else {
+                            null
                         }
-                    } else if (remoteHasPagePtr) {
-                        workingChapterMemo = MiennaSyncMapper.withCustomCoverMeta(
-                            memo = workingChapterMemo,
-                            updatedAtMs = clampedCoverTs,
-                            coverHash = remoteHash.takeIf { it.length >= 16 },
-                            sourceChapterRel = null,
-                            sourcePageIndex = sc.coverSourcePageIndex,
-                        )
+                        val resolvedBytes = downloaded?.takeIf { it.isNotEmpty() }
+                            ?: if (remoteHasPagePtr && localSource != null) {
+                                runCatching {
+                                    localSource.extractChapterPageBytes(
+                                        chapterUrl = chapter.url,
+                                        pageIndex = (sc.coverSourcePageIndex ?: 0L).toInt(),
+                                    )
+                                }.getOrNull()?.takeIf { it.isNotEmpty() }
+                            } else {
+                                null
+                            }
+                        if (resolvedBytes != null) {
+                            if (localChapterCoverManager.restoreCustom(chapter.id, resolvedBytes)) {
+                                coversUpdated++
+                                bumpedVersion = chapter.version + 1L
+                                workingChapterMemo = MiennaSyncMapper.withCustomCoverMeta(
+                                    memo = workingChapterMemo,
+                                    updatedAtMs = clampedCoverTs,
+                                    coverHash = remoteHash.takeIf { it.length >= 16 },
+                                    sourceChapterRel = null,
+                                    sourcePageIndex = sc.coverSourcePageIndex,
+                                )
+                                chapterMemoChanged = true
+                            } else {
+                                failedCoverDownloads++
+                            }
+                        } else {
+                            failedCoverDownloads++
+                        }
+                    }
+                    RemoteCoverDecision.RESET -> {
+                        localChapterCoverManager.deleteCustomCover(chapter.id)
+                        coversUpdated++
+                        bumpedVersion = chapter.version + 1L
+                        workingChapterMemo = MiennaSyncMapper.withCustomCoverReset(workingChapterMemo, clampedCoverTs)
                         chapterMemoChanged = true
                     }
+                    RemoteCoverDecision.SKIP -> Unit
                 }
             }
 
@@ -631,5 +843,11 @@ internal suspend fun MiennaSyncService.applyServerChapters(
     if (historyIdsToHide.isNotEmpty()) {
         historyRepository.hideHistory(historyIdsToHide)
     }
-    return ChapterApplyResult(chapterUpdates.size, translationsUpdated, coversUpdated, byKey)
+    return ChapterApplyResult(
+        chapterUpdates.size,
+        translationsUpdated,
+        coversUpdated,
+        failedCoverDownloads,
+        byKey,
+    )
 }

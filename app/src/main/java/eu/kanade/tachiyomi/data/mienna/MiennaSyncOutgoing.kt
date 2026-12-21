@@ -75,6 +75,52 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         buildOutgoingWorkDelta(manga, since, coverBytesByHash)
     }
 
+    // 三层本地作品子文件夹元数据（译名、自定义封面哈希/页指针、顶层手动排序）
+    val folders = ArrayList<FolderSyncDelta>()
+    val folderStore = localFolderStore
+    if (folderStore != null) {
+        val allFolders = runCatching { folderStore.getAll() }.getOrDefault(emptyList())
+        for (folder in allFolders) {
+            if (since > 0L && folder.updatedAt <= since) continue
+            var coverHash = folder.customCoverHash?.trim()?.takeIf { it.isNotEmpty() }
+            if (coverHash != null && coverHash !in coverBytesByHash) {
+                val diskFile = runCatching { localCoverManager?.findFolderCover(folder.folderRelPath) }.getOrNull()
+                val rawBytes = diskFile?.let { f ->
+                    runCatching { f.openInputStream().use { it.readBytes() } }.getOrNull()
+                }
+                val webp = rawBytes?.let { encodeLightweightCoverWebp(it) }
+                if (webp != null && webp.isNotEmpty()) {
+                    coverBytesByHash.putIfAbsent(coverHash, webp)
+                }
+            } else if (coverHash == null) {
+                val diskFile = runCatching { localCoverManager?.findFolderCover(folder.folderRelPath) }.getOrNull()
+                val rawBytes = diskFile?.let { f ->
+                    runCatching { f.openInputStream().use { it.readBytes() } }.getOrNull()
+                }
+                val webp = rawBytes?.let { encodeLightweightCoverWebp(it) }
+                if (webp != null && webp.isNotEmpty()) {
+                    val h = MiennaSyncMapper.sha256Hex(webp)
+                    coverHash = h
+                    coverBytesByHash.putIfAbsent(h, webp)
+                }
+            }
+            folders.add(
+                FolderSyncDelta(
+                    relPath = folder.folderRelPath,
+                    translatedTitle = folder.translatedTitle,
+                    titleUpdatedAt = folder.titleUpdatedAt.takeIf { it > 0L },
+                    customCoverHash = coverHash,
+                    coverSourceChapterRel = folder.coverSourceChapterRel,
+                    coverSourcePageIndex = folder.coverSourcePageIndex,
+                    customCoverUpdatedAt = folder.customCoverUpdatedAt.takeIf { it > 0L },
+                    customOrder = folder.customOrder.takeIf { it > 0L },
+                    customOrderUpdatedAt = folder.customOrderUpdatedAt.takeIf { it > 0L },
+                    updatedAt = folder.updatedAt.coerceAtLeast(1L),
+                ),
+            )
+        }
+    }
+
     val chapters = ArrayList<ChapterSyncDelta>()
     val durations = ArrayList<DurationBucketSyncRecord>()
     val chapterById = HashMap<Long, Chapter>(allChapters.size)
@@ -359,6 +405,7 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
 
     return OutgoingSyncBundle(
         works = works,
+        folders = folders,
         chapters = chapters,
         marks = marks,
         collections = collections,
@@ -437,6 +484,8 @@ internal fun MiennaSyncService.buildOutgoingWorkDelta(
     val favModifiedMs = MiennaSyncMapper.normalizeToMillis(manga.favoriteModifiedAt ?: 0L)
     val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(manga.lastModifiedAt)
     val memoCoverAt = MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+    val memoCoverResetAt =
+        MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_RESET_AT) ?: 0L
     val customCacheFile = coverCache?.getCustomCoverFile(manga.id)?.takeIf { it.isFile && it.length() > 0L }
     val isCustomCover = MiennaSyncMapper.isExplicitCustomCover(manga.memo, customCacheFile != null)
 
@@ -474,6 +523,9 @@ internal fun MiennaSyncService.buildOutgoingWorkDelta(
             customCoverHash =
                 MiennaSyncMapper.readMemoString(manga.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_HASH)
         }
+    } else if (memoCoverResetAt > 0L) {
+        // 显式还原默认封面：携带 reset 时间戳与空 hash，通知对端同步还原默认封面
+        customCoverUpdatedAt = memoCoverResetAt
     }
 
     val memoChapterPrefsAt = MiennaSyncMapper.readMemoLong(manga.memo, MiennaSyncMapper.MEMO_KEY_CHAPTER_PREFS_AT) ?: 0L
@@ -527,13 +579,16 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
 ): ChapterSyncDelta? {
     val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(chapter.lastModifiedAt)
     val memoCoverAt = MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+    val memoCoverResetAt =
+        MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_RESET_AT) ?: 0L
     val memoCustomOrderAt =
         MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_ORDER_AT) ?: 0L
     val coverSourcePageIndex =
         MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX)
     val visibilityTs = if (historyHidden) maxOf(lastReadAt + 1L, 1L) else lastReadAt
-    val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs, memoCoverAt, memoCustomOrderAt)
+    val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs, memoCoverAt, memoCoverResetAt, memoCustomOrderAt)
     val hasCustomCover = customCoverHash != null || coverSourcePageIndex != null
+    val hasCoverReset = !hasCustomCover && memoCoverResetAt > 0L
     val hasCustomOrder = chapter.customOrder > 0L || memoCustomOrderAt > 0L
     val hasLocalState = chapter.read ||
         chapter.lastPageRead > 0L ||
@@ -542,6 +597,7 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
         chapter.bookmark ||
         !chapter.translatedNameOrNull.isNullOrEmpty() ||
         hasCustomCover ||
+        hasCoverReset ||
         hasCustomOrder
     if (!hasLocalState) return null
     if (since > 0L && updatedAt <= since) return null
@@ -551,10 +607,10 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
         lastPageRead = chapter.lastPageRead,
         totalPages = chapter.totalPages,
     )
-    val effectiveCoverTs = if (hasCustomCover) {
-        maxOf(memoCoverAt, updatedAt).coerceAtLeast(1L)
-    } else {
-        null
+    val effectiveCoverTs = when {
+        hasCustomCover -> maxOf(memoCoverAt, updatedAt).coerceAtLeast(1L)
+        hasCoverReset -> memoCoverResetAt
+        else -> null
     }
     val effectiveCustomOrderTs = if (hasCustomOrder) {
         maxOf(memoCustomOrderAt, lastModifiedMs).coerceAtLeast(1L)

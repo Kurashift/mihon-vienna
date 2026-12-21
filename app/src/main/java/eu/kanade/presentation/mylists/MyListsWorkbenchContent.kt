@@ -121,7 +121,18 @@ data class WorkbenchEntryUi(
     val isWorkLevel: Boolean,
     val isLocal: Boolean,
     val accentColor: Color? = null,
-)
+    val folderRelPath: String? = null,
+    val folderBadgeText: String? = null,
+    val collapsedChildren: List<WorkbenchEntryUi> = emptyList(),
+) {
+    /** 折叠合集卡原子对应其下全部命中子话的 selectionId，确保长按/多选一次作用于整组。 */
+    val effectiveSelectionIds: Set<Long>
+        get() = if (collapsedChildren.isNotEmpty()) {
+            collapsedChildren.mapTo(linkedSetOf()) { it.selectionId }
+        } else {
+            setOf(selectionId)
+        }
+}
 
 @Composable
 fun WorkbenchControlBar(
@@ -308,7 +319,7 @@ fun WorkbenchEntriesContent(
     contentPadding: PaddingValues,
     onEntryClick: (WorkbenchEntryUi) -> Unit,
     onOpenManga: (Long) -> Unit,
-    onToggleSelection: (Long) -> Unit,
+    onToggleSelection: (WorkbenchEntryUi) -> Unit,
     onEditNote: ((WorkbenchEntryUi) -> Unit)? = null,
 ) {
     if (entries.isEmpty()) {
@@ -351,12 +362,12 @@ fun WorkbenchEntriesContent(
                         WorkbenchListRow(
                             entry = entry,
                             selectionMode = selectionMode,
-                            selected = entry.selectionId in selectedIds,
+                            selected = entry.effectiveSelectionIds.all { it in selectedIds },
                             showMangaSubtitle = false,
                             onClick = {
-                                if (selectionMode) onToggleSelection(entry.selectionId) else onEntryClick(entry)
+                                if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                             },
-                            onLongClick = { onToggleSelection(entry.selectionId) },
+                            onLongClick = { onToggleSelection(entry) },
                             onOpenManga = { onOpenManga(entry.mangaId) },
                             onEditNote = onEditNote?.let { cb -> { cb(entry) } },
                         )
@@ -367,12 +378,12 @@ fun WorkbenchEntriesContent(
                     WorkbenchListRow(
                         entry = entry,
                         selectionMode = selectionMode,
-                        selected = entry.selectionId in selectedIds,
+                        selected = entry.effectiveSelectionIds.all { it in selectedIds },
                         showMangaSubtitle = !entry.isWorkLevel,
                         onClick = {
-                            if (selectionMode) onToggleSelection(entry.selectionId) else onEntryClick(entry)
+                            if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                         },
-                        onLongClick = { onToggleSelection(entry.selectionId) },
+                        onLongClick = { onToggleSelection(entry) },
                         onOpenManga = { onOpenManga(entry.mangaId) },
                         onEditNote = onEditNote?.let { cb -> { cb(entry) } },
                     )
@@ -410,11 +421,11 @@ fun WorkbenchEntriesContent(
                         WorkbenchGridCard(
                             entry = entry,
                             selectionMode = selectionMode,
-                            selected = entry.selectionId in selectedIds,
+                            selected = entry.effectiveSelectionIds.all { it in selectedIds },
                             onClick = {
-                                if (selectionMode) onToggleSelection(entry.selectionId) else onEntryClick(entry)
+                                if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                             },
-                            onLongClick = { onToggleSelection(entry.selectionId) },
+                            onLongClick = { onToggleSelection(entry) },
                         )
                     }
                 }
@@ -423,11 +434,11 @@ fun WorkbenchEntriesContent(
                     WorkbenchGridCard(
                         entry = entry,
                         selectionMode = selectionMode,
-                        selected = entry.selectionId in selectedIds,
+                        selected = entry.effectiveSelectionIds.all { it in selectedIds },
                         onClick = {
-                            if (selectionMode) onToggleSelection(entry.selectionId) else onEntryClick(entry)
+                            if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                         },
-                        onLongClick = { onToggleSelection(entry.selectionId) },
+                        onLongClick = { onToggleSelection(entry) },
                     )
                 }
             }
@@ -519,6 +530,19 @@ private fun WorkbenchListRow(
                 ) {
                     Text(
                         text = stringResource(MR.strings.personal_list_work_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
+            } else if (!entry.folderBadgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(topStart = 4.dp, bottomEnd = 4.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    modifier = Modifier.align(Alignment.TopStart),
+                ) {
+                    Text(
+                        text = entry.folderBadgeText,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
@@ -656,6 +680,21 @@ private fun WorkbenchGridCard(
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                     )
                 }
+            } else if (!entry.folderBadgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp),
+                ) {
+                    Text(
+                        text = entry.folderBadgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
             }
             if (selectionMode) {
                 Box(
@@ -697,6 +736,17 @@ private fun WorkbenchGridCard(
     }
 }
 
+private class WorkbenchSelectionBarSnapshot(
+    var exportEnabled: Boolean = false,
+    var onExportClicked: () -> Unit = {},
+    var onMoveClicked: (() -> Unit)? = null,
+    var onAddToPersonalListClicked: (() -> Unit)? = null,
+    var onRemoveClicked: (() -> Unit)? = null,
+    var onMarkUnreadClicked: (() -> Unit)? = null,
+    var onEditNoteClicked: (() -> Unit)? = null,
+    var onDeleteLocalFilesClicked: (() -> Unit)? = null,
+)
+
 /**
  * 统一的多选底部操作栏：所有高频动作均有图标 + 明确短标签；
  * 破坏性「删除本地文件」收进「更多」溢出菜单，避免与「移出清单」混淆误触。
@@ -714,7 +764,31 @@ fun WorkbenchSelectionBottomBar(
     onDeleteLocalFilesClicked: (() -> Unit)? = null,
 ) {
     var moreExpanded by remember { mutableStateOf(false) }
-    val hasMoreMenu = onEditNoteClicked != null || onDeleteLocalFilesClicked != null
+    // 收起动画期间冻结上次可见时的按钮布局，避免退出多选首帧「更多」等按选中项计算的按钮突然消失并拉宽其余按钮。
+    val snapshot = remember { WorkbenchSelectionBarSnapshot() }
+    if (visible) {
+        snapshot.exportEnabled = exportEnabled
+        snapshot.onExportClicked = onExportClicked
+        snapshot.onMoveClicked = onMoveClicked
+        snapshot.onAddToPersonalListClicked = onAddToPersonalListClicked
+        snapshot.onRemoveClicked = onRemoveClicked
+        snapshot.onMarkUnreadClicked = onMarkUnreadClicked
+        snapshot.onEditNoteClicked = onEditNoteClicked
+        snapshot.onDeleteLocalFilesClicked = onDeleteLocalFilesClicked
+    } else if (moreExpanded) {
+        moreExpanded = false
+    }
+    val effectiveExportEnabled = if (visible) exportEnabled else snapshot.exportEnabled
+    val effectiveExportClick = if (visible) onExportClicked else snapshot.onExportClicked
+    val effectiveMoveClick = if (visible) onMoveClicked else snapshot.onMoveClicked
+    val effectiveAddToPersonalListClick =
+        if (visible) onAddToPersonalListClicked else snapshot.onAddToPersonalListClicked
+    val effectiveRemoveClick = if (visible) onRemoveClicked else snapshot.onRemoveClicked
+    val effectiveMarkUnreadClick = if (visible) onMarkUnreadClicked else snapshot.onMarkUnreadClicked
+    val effectiveEditNoteClick = if (visible) onEditNoteClicked else snapshot.onEditNoteClicked
+    val effectiveDeleteLocalFilesClick =
+        if (visible) onDeleteLocalFilesClicked else snapshot.onDeleteLocalFilesClicked
+    val hasMoreMenu = effectiveEditNoteClick != null || effectiveDeleteLocalFilesClick != null
 
     AnimatedVisibility(
         visible = visible,
@@ -736,35 +810,35 @@ fun WorkbenchSelectionBottomBar(
                 SelectionBarAction(
                     label = stringResource(MR.strings.export),
                     icon = Icons.Outlined.FileUpload,
-                    enabled = exportEnabled,
-                    onClick = onExportClicked,
+                    enabled = effectiveExportEnabled,
+                    onClick = { if (visible) effectiveExportClick() },
                 )
-                if (onMoveClicked != null) {
+                if (effectiveMoveClick != null) {
                     SelectionBarAction(
                         label = stringResource(MR.strings.personal_list_move_to),
                         icon = Icons.AutoMirrored.Outlined.DriveFileMove,
-                        onClick = onMoveClicked,
+                        onClick = { if (visible) effectiveMoveClick() },
                     )
                 }
-                if (onAddToPersonalListClicked != null) {
+                if (effectiveAddToPersonalListClick != null) {
                     SelectionBarAction(
                         label = stringResource(MR.strings.personal_list_add_to),
                         icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                        onClick = onAddToPersonalListClicked,
+                        onClick = { if (visible) effectiveAddToPersonalListClick() },
                     )
                 }
-                if (onRemoveClicked != null) {
+                if (effectiveRemoveClick != null) {
                     SelectionBarAction(
                         label = stringResource(MR.strings.marks_list_remove),
                         icon = Icons.Outlined.PlaylistRemove,
-                        onClick = onRemoveClicked,
+                        onClick = { if (visible) effectiveRemoveClick() },
                     )
                 }
-                if (onMarkUnreadClicked != null) {
+                if (effectiveMarkUnreadClick != null) {
                     SelectionBarAction(
                         label = stringResource(MR.strings.action_mark_as_unread),
                         icon = Icons.Outlined.RemoveDone,
-                        onClick = onMarkUnreadClicked,
+                        onClick = { if (visible) effectiveMarkUnreadClick() },
                     )
                 }
                 if (hasMoreMenu) {
@@ -773,7 +847,7 @@ fun WorkbenchSelectionBottomBar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { moreExpanded = true }
+                                .clickable { if (visible) moreExpanded = true }
                                 .padding(vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -793,7 +867,7 @@ fun WorkbenchSelectionBottomBar(
                             expanded = moreExpanded,
                             onDismissRequest = { moreExpanded = false },
                         ) {
-                            onEditNoteClicked?.let { edit ->
+                            effectiveEditNoteClick?.let { edit ->
                                 DropdownMenuItem(
                                     text = { Text(stringResource(MR.strings.personal_list_edit_note)) },
                                     leadingIcon = {
@@ -804,11 +878,11 @@ fun WorkbenchSelectionBottomBar(
                                     },
                                     onClick = {
                                         moreExpanded = false
-                                        edit()
+                                        if (visible) edit()
                                     },
                                 )
                             }
-                            onDeleteLocalFilesClicked?.let { deleteLocal ->
+                            effectiveDeleteLocalFilesClick?.let { deleteLocal ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -825,7 +899,7 @@ fun WorkbenchSelectionBottomBar(
                                     },
                                     onClick = {
                                         moreExpanded = false
-                                        deleteLocal()
+                                        if (visible) deleteLocal()
                                     },
                                 )
                             }

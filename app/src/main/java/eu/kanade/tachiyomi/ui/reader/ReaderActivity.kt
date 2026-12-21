@@ -84,6 +84,7 @@ import eu.kanade.presentation.reader.settings.ReaderSettingsDialog
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.audio.AudioPlayItem
 import eu.kanade.tachiyomi.data.coil.TachiyomiImageDecoder
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.databinding.ReaderActivityBinding
@@ -603,12 +604,18 @@ class ReaderActivity : BaseActivity() {
                 )
             }
             is ReaderViewModel.Dialog.PageActions -> {
+                val currentManga = viewModel.manga
+                val pageChapterUrl = (state.dialog as? ReaderViewModel.Dialog.PageActions)?.page?.chapter?.chapter?.url
+                val inLocalFolder = currentManga?.isLocal() == true &&
+                    pageChapterUrl != null &&
+                    LocalFolderStore.extractFolderRelPath(currentManga.url, pageChapterUrl) != null
                 ReaderPageActionsDialog(
                     onDismissRequest = onDismissRequest,
                     onSetAsCover = viewModel::setAsCover,
                     onSetAsChapterCover = viewModel::setAsChapterCover.takeIf {
-                        viewModel.manga?.isLocal() == true
+                        currentManga?.isLocal() == true
                     },
+                    onSetAsFolderCover = viewModel::setAsFolderCover.takeIf { inLocalFolder },
                     onShare = viewModel::shareImage,
                     onSave = viewModel::saveImage,
                     onDelete = if ((state.dialog as? ReaderViewModel.Dialog.PageActions)?.page?.let {
@@ -902,12 +909,33 @@ class ReaderActivity : BaseActivity() {
 
         // The top bar chapter name follows the same display mode as the chapter list: translated
         // title modes show the translation and only fall back to the original name when missing.
+        // 三层作品分话拼显「作品显示名 · 话显示名」，帮助读者明确当前所处作品。
+        val localFolderStore = remember { Injekt.get<LocalFolderStore>() }
+        val localFolders by localFolderStore.folders.collectAsState()
         val chapterTitle = state.currentChapter?.let { readerChapter ->
-            when (state.manga?.displayMode) {
-                Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY,
-                Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL,
-                -> readerChapter.translatedNameOrNull ?: readerChapter.chapter.name
-                else -> readerChapter.chapter.name
+            val useTranslated = state.manga?.displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
+                state.manga?.displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
+            val epTitle = if (useTranslated) {
+                readerChapter.translatedNameOrNull ?: readerChapter.chapter.name
+            } else {
+                readerChapter.chapter.name
+            }
+            val currentManga = state.manga
+            val folderRel = if (currentManga?.isLocal() == true) {
+                LocalFolderStore.extractFolderRelPath(currentManga.url, readerChapter.chapter.url)
+            } else {
+                null
+            }
+            if (folderRel != null) {
+                val folderRow = localFolders.firstOrNull { it.folderRelPath == folderRel }
+                val folderTitle = if (useTranslated) {
+                    folderRow?.displayTitle ?: folderRel.substringAfterLast('/')
+                } else {
+                    folderRow?.originalTitle ?: folderRel.substringAfterLast('/')
+                }
+                "$folderTitle · $epTitle"
+            } else {
+                epTitle
             }
         }
 

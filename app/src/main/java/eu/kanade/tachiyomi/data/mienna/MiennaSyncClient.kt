@@ -571,6 +571,21 @@ data class WorkSyncDelta(
 )
 
 @Serializable
+data class FolderSyncDelta(
+    @SerialName("sync_uid") val syncUid: String? = null,
+    @SerialName("rel_path") val relPath: String? = null,
+    @SerialName("translated_title") val translatedTitle: String? = null,
+    @SerialName("title_updated_at") val titleUpdatedAt: Long? = null,
+    @SerialName("custom_cover_hash") val customCoverHash: String? = null,
+    @SerialName("cover_source_chapter_rel") val coverSourceChapterRel: String? = null,
+    @SerialName("cover_source_page_index") val coverSourcePageIndex: Long? = null,
+    @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long? = null,
+    @SerialName("custom_order") val customOrder: Long? = null,
+    @SerialName("custom_order_updated_at") val customOrderUpdatedAt: Long? = null,
+    @SerialName("updated_at") val updatedAt: Long,
+)
+
+@Serializable
 data class ChapterSyncDelta(
     @SerialName("sync_uid") val syncUid: String? = null,
     @SerialName("content_hash") val contentHash: String? = null,
@@ -700,6 +715,7 @@ data class SyncMergePayload(
     @SerialName("device_name") val deviceName: String,
     val since: Long = 0,
     val works: List<WorkSyncDelta> = emptyList(),
+    val folders: List<FolderSyncDelta> = emptyList(),
     val chapters: List<ChapterSyncDelta> = emptyList(),
     val marks: List<MarkSyncRecord> = emptyList(),
     val collections: List<CollectionSyncRecord> = emptyList(),
@@ -718,6 +734,7 @@ data class SyncRelayEnvelope(
     @SerialName("device_name") val deviceName: String,
     @SerialName("generated_at") val generatedAt: Long,
     val works: List<WorkSyncDelta> = emptyList(),
+    val folders: List<FolderSyncDelta> = emptyList(),
     val chapters: List<ChapterSyncDelta> = emptyList(),
     val marks: List<MarkSyncRecord> = emptyList(),
     val collections: List<CollectionSyncRecord> = emptyList(),
@@ -756,6 +773,24 @@ data class ServerWorkSnapshot(
 )
 
 @Serializable
+data class ServerFolderSnapshot(
+    @SerialName("sync_uid") val syncUid: String = "",
+    @SerialName("work_sync_uid") val workSyncUid: String = "",
+    @SerialName("rel_path") val relPath: String,
+    @SerialName("original_title") val originalTitle: String = "",
+    @SerialName("translated_title") val translatedTitle: String? = null,
+    @SerialName("title_updated_at") val titleUpdatedAt: Long = 0,
+    @SerialName("custom_cover_hash") val customCoverHash: String? = null,
+    @SerialName("cover_source_chapter_rel") val coverSourceChapterRel: String? = null,
+    @SerialName("cover_source_page_index") val coverSourcePageIndex: Long? = null,
+    @SerialName("custom_cover_updated_at") val customCoverUpdatedAt: Long = 0,
+    @SerialName("custom_order") val customOrder: Long = 0,
+    @SerialName("custom_order_updated_at") val customOrderUpdatedAt: Long = 0,
+    @SerialName("updated_at") val updatedAt: Long,
+    @SerialName("deleted_at") val deletedAt: Long? = null,
+)
+
+@Serializable
 data class ServerChapterSnapshot(
     @SerialName("sync_uid") val syncUid: String,
     @SerialName("work_sync_uid") val workSyncUid: String,
@@ -786,6 +821,7 @@ data class ServerChapterSnapshot(
 data class SyncChangesResult(
     @SerialName("server_time") val serverTime: Long,
     val works: List<ServerWorkSnapshot>,
+    val folders: List<ServerFolderSnapshot> = emptyList(),
     val chapters: List<ServerChapterSnapshot>,
     val marks: List<MarkSyncRecord> = emptyList(),
     val collections: List<CollectionSyncRecord> = emptyList(),
@@ -801,6 +837,7 @@ data class SyncChangesResult(
 data class SyncMergeResult(
     @SerialName("server_time") val serverTime: Long,
     @SerialName("applied_works") val appliedWorks: Int,
+    @SerialName("applied_folders") val appliedFolders: Int = 0,
     @SerialName("applied_chapters") val appliedChapters: Int,
     @SerialName("applied_marks") val appliedMarks: Int = 0,
     @SerialName("applied_collections") val appliedCollections: Int = 0,
@@ -809,9 +846,11 @@ data class SyncMergeResult(
     @SerialName("applied_ledger_records") val appliedLedgerRecords: Int = 0,
     @SerialName("applied_cooldowns") val appliedCooldowns: Int = 0,
     @SerialName("unmatched_works") val unmatchedWorks: Int,
+    @SerialName("unmatched_folders") val unmatchedFolders: Int = 0,
     @SerialName("unmatched_chapters") val unmatchedChapters: Int,
     @SerialName("unmatched_details") val unmatchedDetails: List<UnmatchedSyncItem> = emptyList(),
     @SerialName("server_works") val serverWorks: List<ServerWorkSnapshot>,
+    @SerialName("server_folders") val serverFolders: List<ServerFolderSnapshot> = emptyList(),
     @SerialName("server_chapters") val serverChapters: List<ServerChapterSnapshot>,
     @SerialName("server_marks") val serverMarks: List<MarkSyncRecord> = emptyList(),
     @SerialName("server_collections") val serverCollections: List<CollectionSyncRecord> = emptyList(),

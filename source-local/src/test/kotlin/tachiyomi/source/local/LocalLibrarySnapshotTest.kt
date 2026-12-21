@@ -28,7 +28,17 @@ class LocalLibrarySnapshotTest {
         assertNull(localLibraryChapterUrls("work", 2, 100, 100, setOf("one.cbz")))
         assertNull(localLibraryChapterUrls("work", 1, 100, 99, setOf("one.cbz")))
         assertNull(localLibraryChapterUrls("work", 1, 100, 100, null))
-        assertNull(localLibraryChapterUrls("work", 1, 100, 100, setOf("nested/one.cbz")))
+        assertNull(localLibraryChapterUrls("work", 1, 100, 100, setOf("a/b/c.cbz")))
+        assertNull(localLibraryChapterUrls("work", 1, 100, 100, setOf("/one.cbz")))
+    }
+
+    @Test
+    fun `three tier subfolder chapters count as one top level entry`() {
+        val names = setOf("Series/001.cbz", "Series/002.cbz", "Oneshot.cbz")
+        assertEquals(
+            names.mapTo(linkedSetOf()) { "work/$it" },
+            localLibraryChapterUrls("work", 2, 100, 100, names),
+        )
     }
 
     @Test

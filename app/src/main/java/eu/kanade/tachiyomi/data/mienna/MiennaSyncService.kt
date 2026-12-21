@@ -6,6 +6,7 @@ import android.os.Build
 import eu.kanade.domain.manga.model.toSManga
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
@@ -90,6 +91,7 @@ internal data class ChapterHistorySummary(
 
 internal data class OutgoingSyncBundle(
     val works: List<WorkSyncDelta>,
+    val folders: List<FolderSyncDelta> = emptyList(),
     val chapters: List<ChapterSyncDelta>,
     val marks: List<MarkSyncRecord>,
     val collections: List<CollectionSyncRecord>,
@@ -117,6 +119,7 @@ class MiennaSyncService(
     internal val historyRepository: HistoryRepository,
     internal val goodDoujinStore: GoodDoujinStore,
     internal val personalListStore: PersonalListStore,
+    internal val localFolderStore: LocalFolderStore? = null,
     internal val categoryRepository: CategoryRepository,
     internal val localChapterCoverManager: LocalChapterCoverManager,
     internal val randomSelectionCooldown: RandomSelectionCooldown? = null,
@@ -165,6 +168,13 @@ class MiennaSyncService(
         attachFlow {
             goodDoujinStore.marks.drop(1).collect {
                 if (!isApplyingRemote.get()) markLocalDirtyAndScheduleSync()
+            }
+        }
+        if (localFolderStore != null) {
+            attachFlow {
+                localFolderStore.folders.drop(1).collect {
+                    if (!isApplyingRemote.get()) markLocalDirtyAndScheduleSync()
+                }
             }
         }
         attachFlow {
@@ -330,6 +340,7 @@ class MiennaSyncService(
                             deviceName = currentPhoneDeviceName(),
                             since = since,
                             works = outgoing.works,
+                            folders = outgoing.folders,
                             chapters = outgoing.chapters,
                             marks = outgoing.marks,
                             collections = outgoing.collections,
@@ -348,6 +359,7 @@ class MiennaSyncService(
                         allChapters = allChapters,
                         historyByChapterId = historyByChapterId,
                         serverWorks = mergeResult.serverWorks,
+                        serverFolders = mergeResult.serverFolders,
                         serverChapters = mergeResult.serverChapters,
                         serverMarks = mergeResult.serverMarks,
                         serverCollections = mergeResult.serverCollections,

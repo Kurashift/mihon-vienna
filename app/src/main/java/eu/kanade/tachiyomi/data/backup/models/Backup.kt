@@ -15,4 +15,5 @@ data class Backup(
     @ProtoNumber(107) var backupMarks: List<BackupMarks> = emptyList(),
     @ProtoNumber(108) var readingLedger: BackupReadingLedger? = null,
     @ProtoNumber(109) var backupPersonalLists: List<BackupPersonalList> = emptyList(),
+    @ProtoNumber(110) var backupLocalFolders: List<BackupLocalFolder> = emptyList(),
 )

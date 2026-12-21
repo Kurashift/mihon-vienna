@@ -34,6 +34,7 @@ fun ReaderPageActionsDialog(
     onDismissRequest: () -> Unit,
     onSetAsCover: () -> Unit,
     onSetAsChapterCover: (() -> Unit)? = null,
+    onSetAsFolderCover: (() -> Unit)? = null,
     onShare: (Boolean) -> Unit,
     onSave: () -> Unit,
     onDelete: (() -> Unit)? = null,
@@ -194,15 +195,49 @@ fun ReaderPageActionsDialog(
         )
     }
     if (showSetChapterCoverDialog) {
-        SetCoverDialog(
-            text = stringResource(MR.strings.confirm_set_image_as_chapter_cover),
-            onConfirm = {
-                onSetAsChapterCover?.invoke()
-                showSetChapterCoverDialog = false
-                onDismissRequest()
-            },
-            onDismiss = { showSetChapterCoverDialog = false },
-        )
+        if (onSetAsFolderCover != null) {
+            AlertDialog(
+                onDismissRequest = { showSetChapterCoverDialog = false },
+                title = { Text(text = "设为封面") },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                onSetAsChapterCover?.invoke()
+                                showSetChapterCoverDialog = false
+                                onDismissRequest()
+                            },
+                        ) {
+                            Text(text = "本话封面")
+                        }
+                        TextButton(
+                            onClick = {
+                                onSetAsFolderCover()
+                                showSetChapterCoverDialog = false
+                                onDismissRequest()
+                            },
+                        ) {
+                            Text(text = "合集封面")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSetChapterCoverDialog = false }) {
+                        Text(text = stringResource(MR.strings.action_cancel))
+                    }
+                },
+            )
+        } else {
+            SetCoverDialog(
+                text = stringResource(MR.strings.confirm_set_image_as_chapter_cover),
+                onConfirm = {
+                    onSetAsChapterCover?.invoke()
+                    showSetChapterCoverDialog = false
+                    onDismissRequest()
+                },
+                onDismiss = { showSetChapterCoverDialog = false },
+            )
+        }
     }
 }
 

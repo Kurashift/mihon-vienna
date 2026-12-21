@@ -150,19 +150,36 @@ fun MangaInfoBox(
     onOpenSource: () -> Unit,
     titleSelection: TitleSelectionController,
     modifier: Modifier = Modifier,
+    coverModelOverride: Any? = null,
+    coverCacheKey: String? = null,
+    titleOverride: String? = null,
+    sourceNameOverride: String? = null,
 ) {
+    val context = LocalContext.current
+    val isLocalSource = remember(manga.source) { manga.isLocal() }
+    val coverRequest = remember(context, manga, isLocalSource, coverModelOverride, coverCacheKey) {
+        ImageRequest.Builder(context)
+            .data(coverModelOverride ?: manga)
+            .crossfade(!isLocalSource)
+            .apply {
+                if (coverCacheKey != null) {
+                    memoryCacheKey(coverCacheKey)
+                    diskCacheKey(coverCacheKey)
+                }
+            }
+            .build()
+    }
+    val effectiveTitle = titleOverride ?: manga.title
+    val effectiveSourceName = sourceNameOverride ?: sourceName
+
     Box(modifier = modifier) {
         // Backdrop
-        val isLocalSource = remember(manga.source) { manga.isLocal() }
         val backdropGradientColors = listOf(
             Color.Transparent,
             MaterialTheme.colorScheme.background,
         )
         AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(manga)
-                .crossfade(true)
-                .build(),
+            model = coverRequest,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -183,7 +200,9 @@ fun MangaInfoBox(
                 MangaAndSourceTitlesSmall(
                     appBarPadding = appBarPadding,
                     manga = manga,
-                    sourceName = sourceName,
+                    coverRequest = coverRequest,
+                    displayTitle = effectiveTitle,
+                    sourceName = effectiveSourceName,
                     isStubSource = isStubSource,
                     isLocalSource = isLocalSource,
                     onCoverClick = onCoverClick,
@@ -196,7 +215,9 @@ fun MangaInfoBox(
                 MangaAndSourceTitlesLarge(
                     appBarPadding = appBarPadding,
                     manga = manga,
-                    sourceName = sourceName,
+                    coverRequest = coverRequest,
+                    displayTitle = effectiveTitle,
+                    sourceName = effectiveSourceName,
                     isStubSource = isStubSource,
                     isLocalSource = isLocalSource,
                     onCoverClick = onCoverClick,
@@ -583,6 +604,8 @@ fun ExpandableMangaDescription(
 private fun MangaAndSourceTitlesLarge(
     appBarPadding: Dp,
     manga: Manga,
+    coverRequest: ImageRequest,
+    displayTitle: String,
     sourceName: String,
     isStubSource: Boolean,
     isLocalSource: Boolean,
@@ -600,16 +623,13 @@ private fun MangaAndSourceTitlesLarge(
     ) {
         MangaCover.Book(
             modifier = Modifier.fillMaxWidth(0.65f),
-            data = ImageRequest.Builder(LocalContext.current)
-                .data(manga)
-                .crossfade(true)
-                .build(),
+            data = coverRequest,
             contentDescription = stringResource(MR.strings.manga_cover),
             onClick = onCoverClick,
         )
         Spacer(modifier = Modifier.height(16.dp))
         MangaContentInfo(
-            title = manga.title,
+            title = displayTitle,
             author = manga.author,
             artist = manga.artist,
             status = manga.status,
@@ -629,6 +649,8 @@ private fun MangaAndSourceTitlesLarge(
 private fun MangaAndSourceTitlesSmall(
     appBarPadding: Dp,
     manga: Manga,
+    coverRequest: ImageRequest,
+    displayTitle: String,
     sourceName: String,
     isStubSource: Boolean,
     isLocalSource: Boolean,
@@ -649,10 +671,7 @@ private fun MangaAndSourceTitlesSmall(
             modifier = Modifier
                 .sizeIn(maxWidth = DETAIL_COVER_MAX_WIDTH)
                 .align(Alignment.Top),
-            data = ImageRequest.Builder(LocalContext.current)
-                .data(manga)
-                .crossfade(true)
-                .build(),
+            data = coverRequest,
             contentDescription = stringResource(MR.strings.manga_cover),
             onClick = onCoverClick,
         )
@@ -662,7 +681,7 @@ private fun MangaAndSourceTitlesSmall(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             MangaContentInfo(
-                title = manga.title,
+                title = displayTitle,
                 author = manga.author,
                 artist = manga.artist,
                 status = manga.status,
