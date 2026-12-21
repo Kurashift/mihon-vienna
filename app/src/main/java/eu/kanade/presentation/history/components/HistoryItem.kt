@@ -185,7 +185,10 @@ fun HistoryItem(
                 history.coverData
             }
             val localFolderStore = remember { runCatching { Injekt.get<LocalFolderStore>() }.getOrNull() }
-            val localFolders by (localFolderStore?.folders ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) })
+            val localFolders by (
+                localFolderStore?.folders
+                    ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }
+                )
                 .collectAsState()
             val title = if (isLocal) {
                 val folderRel = LocalFolderStore.extractFolderRelPathFromChapterUrl(history.chapterUrl)

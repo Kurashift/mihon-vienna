@@ -2097,7 +2097,9 @@ class LocalSource(
                             if (name.contains('/')) {
                                 candidates.none { it in names } &&
                                     candidates.any { cand ->
-                                        runCatching { fileSystem.resolveRelativeFile(directory, cand)?.exists() == true }
+                                        runCatching {
+                                            fileSystem.resolveRelativeFile(directory, cand)?.exists() == true
+                                        }
                                             .getOrDefault(false)
                                     }
                             } else {
@@ -2941,7 +2943,10 @@ class LocalSource(
                     val file = runCatching { fileSystem.resolveRelativeFile(directory, candidate) }.getOrNull()
                         ?: return@mapNotNull null
                     if (runCatching { file.exists() && Archive.isChapterEntry(file) }.getOrDefault(false)) {
-                        val folderName = candidate.substringBefore('/', missingDelimiterValue = "").takeIf(String::isNotEmpty)
+                        val folderName = candidate.substringBefore(
+                            '/',
+                            missingDelimiterValue = "",
+                        ).takeIf(String::isNotEmpty)
                         LocalChapterFileEntry(relName = candidate, file = file, folderName = folderName)
                     } else {
                         null
@@ -3231,6 +3236,7 @@ class LocalSource(
 
         // 6: chapter entries support 3-tier `<subfolder>/<episode>` relative paths.
         private const val CHAPTER_INDEX_VERSION = 6
+
         // 3: expands 3-tier folder names cleanly for search and invalidates stale v2 caches.
         private const val CHAPTER_NAMES_INDEX_VERSION = 3
 

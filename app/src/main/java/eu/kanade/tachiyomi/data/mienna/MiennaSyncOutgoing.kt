@@ -85,14 +85,18 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
             var coverHash = folder.customCoverHash?.trim()?.takeIf { it.isNotEmpty() }
             if (coverHash != null && coverHash !in coverBytesByHash) {
                 val diskFile = runCatching { localCoverManager?.findFolderCover(folder.folderRelPath) }.getOrNull()
-                val rawBytes = diskFile?.let { f -> runCatching { f.openInputStream().use { it.readBytes() } }.getOrNull() }
+                val rawBytes = diskFile?.let { f ->
+                    runCatching { f.openInputStream().use { it.readBytes() } }.getOrNull()
+                }
                 val webp = rawBytes?.let { encodeLightweightCoverWebp(it) }
                 if (webp != null && webp.isNotEmpty()) {
                     coverBytesByHash.putIfAbsent(coverHash, webp)
                 }
             } else if (coverHash == null) {
                 val diskFile = runCatching { localCoverManager?.findFolderCover(folder.folderRelPath) }.getOrNull()
-                val rawBytes = diskFile?.let { f -> runCatching { f.openInputStream().use { it.readBytes() } }.getOrNull() }
+                val rawBytes = diskFile?.let { f ->
+                    runCatching { f.openInputStream().use { it.readBytes() } }.getOrNull()
+                }
                 val webp = rawBytes?.let { encodeLightweightCoverWebp(it) }
                 if (webp != null && webp.isNotEmpty()) {
                     val h = MiennaSyncMapper.sha256Hex(webp)

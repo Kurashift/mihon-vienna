@@ -60,7 +60,13 @@ class LocalFoldersRestorer(
                     customCoverHash = coverHash,
                     coverSourceChapterRel = covRel,
                     coverSourcePageIndex = covPage,
-                    customCoverUpdatedAt = if (coverHash != null || covRel != null) ts else (existing?.customCoverUpdatedAt ?: 0L),
+                    customCoverUpdatedAt = if (coverHash != null ||
+                        covRel != null
+                    ) {
+                        ts
+                    } else {
+                        (existing?.customCoverUpdatedAt ?: 0L)
+                    },
                     customOrder = mergedOrder,
                     customOrderUpdatedAt = if (mergedOrder > 0L) ts else (existing?.customOrderUpdatedAt ?: 0L),
                     updatedAt = ts,

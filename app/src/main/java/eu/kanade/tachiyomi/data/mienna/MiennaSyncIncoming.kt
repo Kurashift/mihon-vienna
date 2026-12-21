@@ -231,7 +231,10 @@ internal suspend fun MiennaSyncService.applyServerFolders(
                 translationsUpdated += 1
                 remoteTrans to maxOf(effLocalTitleTs, remoteTitleTs)
             }
-            localTrans != null && remoteTrans != null && remoteTitleTs > effLocalTitleTs && localTrans != remoteTrans -> {
+            localTrans != null &&
+                remoteTrans != null &&
+                remoteTitleTs > effLocalTitleTs &&
+                localTrans != remoteTrans -> {
                 changed = true
                 translationsUpdated += 1
                 remoteTrans to remoteTitleTs
@@ -240,7 +243,9 @@ internal suspend fun MiennaSyncService.applyServerFolders(
         }
 
         val remoteCoverHash = sf.customCoverHash?.trim()?.takeIf { it.isNotEmpty() }
-        val remoteCoverRel = sf.coverSourceChapterRel?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }
+        val remoteCoverRel = sf.coverSourceChapterRel?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf {
+            it.isNotEmpty()
+        }
         val remoteCoverPage = sf.coverSourcePageIndex?.takeIf { it >= 0L }
         val remoteCoverTs = MiennaSyncMapper.clampRemoteTs(sf.customCoverUpdatedAt, now)
         val hasRemoteCover = remoteCoverHash != null || (remoteCoverRel != null && remoteCoverPage != null)

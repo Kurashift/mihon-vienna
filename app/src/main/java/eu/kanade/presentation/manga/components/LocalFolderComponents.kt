@@ -452,8 +452,10 @@ fun PickFolderCoverChapterDialog(
                     key = { it.id },
                 ) { chapter ->
                     val title = if (
-                        (displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
-                            displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL) &&
+                        (
+                            displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
+                                displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
+                            ) &&
                         !chapter.translatedName.isNullOrBlank()
                     ) {
                         chapter.translatedName!!
