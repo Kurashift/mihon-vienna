@@ -1,7 +1,10 @@
 package eu.kanade.presentation.manga
 
 import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -53,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -88,8 +92,10 @@ import eu.kanade.presentation.manga.components.ChapterHeader
 import eu.kanade.presentation.manga.components.EditFolderTranslatedTitleDialog
 import eu.kanade.presentation.manga.components.ExpandableMangaDescription
 import eu.kanade.presentation.manga.components.FolderSwipeConfirmDialog
+import eu.kanade.presentation.manga.components.LocalFolderCoverDialog
 import eu.kanade.presentation.manga.components.LocalFolderInlineHeader
 import eu.kanade.presentation.manga.components.LocalFolderUiGroup
+import eu.kanade.presentation.manga.components.PickFolderCoverChapterDialog
 import eu.kanade.presentation.manga.components.MangaActionRow
 import eu.kanade.presentation.manga.components.MangaBottomActionMenu
 import eu.kanade.presentation.manga.components.MangaChapterGridItem
@@ -202,6 +208,9 @@ fun MangaScreen(
 
     // For local 3-level folder actions
     onEditFolderTranslatedTitle: (folderRelPath: String, translatedTitle: String) -> Unit = { _, _ -> },
+    onUpdateFolderCover: (folderRelPath: String, uri: Uri) -> Unit = { _, _ -> },
+    onUpdateFolderCoverFromChapter: (folderRelPath: String, chapter: Chapter) -> Unit = { _, _ -> },
+    onResetFolderCover: (folderRelPath: String) -> Unit = {},
 
     // Chapter selection
     onChapterSelected: (ChapterList.Item, Boolean, Boolean) -> Unit,
@@ -257,8 +266,29 @@ fun MangaScreen(
         }
     }
     var editingTitleFolder by remember { mutableStateOf<LocalFolderUiGroup?>(null) }
+    var showFolderCoverDialog by rememberSaveable(state.manga.id) { mutableStateOf(false) }
+    var showPickFolderCoverChapterDialog by remember { mutableStateOf(false) }
+    val folderCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val targetFolderRel = activeFolder?.folderRelPath
+        if (uri != null && targetFolderRel != null) {
+            onUpdateFolderCover(targetFolderRel, uri)
+        }
+    }
+    LaunchedEffect(activeFolder?.folderRelPath) {
+        if (activeFolder == null) {
+            showFolderCoverDialog = false
+            showPickFolderCoverChapterDialog = false
+        }
+    }
     var pendingFolderSwipe by remember {
         mutableStateOf<Pair<LocalFolderUiGroup, LibraryPreferences.ChapterSwipeAction>?>(null)
+    }
+    val effectiveCoverClicked: () -> Unit = {
+        if (activeFolder != null) {
+            showFolderCoverDialog = true
+        } else {
+            onCoverClicked()
+        }
     }
     val onOpenFolder: (LocalFolderUiGroup) -> Unit = { folder ->
         onAllChapterSelected(false)
@@ -323,7 +353,7 @@ fun MangaScreen(
             onSearch = onSearch,
             onLocalSearch = onLocalSearch,
             onOpenSource = onOpenSource,
-            onCoverClicked = onCoverClicked,
+            onCoverClicked = effectiveCoverClicked,
             onShareClicked = onShareClicked,
             onDownloadActionClicked = onDownloadActionClicked,
             onEditCategoryClicked = onEditCategoryClicked,
@@ -387,7 +417,7 @@ fun MangaScreen(
             onSearch = onSearch,
             onLocalSearch = onLocalSearch,
             onOpenSource = onOpenSource,
-            onCoverClicked = onCoverClicked,
+            onCoverClicked = effectiveCoverClicked,
             onShareClicked = onShareClicked,
             onDownloadActionClicked = onDownloadActionClicked,
             onEditCategoryClicked = onEditCategoryClicked,
@@ -458,6 +488,31 @@ fun MangaScreen(
                 onEditFolderTranslatedTitle(folder.folderRelPath, value)
                 editingTitleFolder = null
             },
+        )
+    }
+
+    if (showFolderCoverDialog && activeFolder != null) {
+        LocalFolderCoverDialog(
+            folder = activeFolder,
+            onPickFromGallery = { folderCoverPicker.launch("image/*") },
+            onPickFromChapter = { showPickFolderCoverChapterDialog = true },
+            onResetCover = { onResetFolderCover(activeFolder.folderRelPath) },
+            onDismissRequest = {
+                showPickFolderCoverChapterDialog = false
+                showFolderCoverDialog = false
+            },
+        )
+    }
+
+    if (showPickFolderCoverChapterDialog && activeFolder != null) {
+        PickFolderCoverChapterDialog(
+            folder = activeFolder,
+            displayMode = state.manga.displayMode,
+            onSelectChapter = { chapter ->
+                showPickFolderCoverChapterDialog = false
+                onUpdateFolderCoverFromChapter(activeFolder.folderRelPath, chapter)
+            },
+            onDismissRequest = { showPickFolderCoverChapterDialog = false },
         )
     }
 
@@ -606,6 +661,14 @@ private fun MangaScreenSmallImpl(
     val context = LocalContext.current
     val chapterListState = rememberLazyListState()
     val atListEnd = rememberAtListEnd(chapterListState)
+    var savedTopScrollIndex by rememberSaveable(state.manga.id) { mutableIntStateOf(0) }
+    var savedTopScrollOffset by rememberSaveable(state.manga.id) { mutableIntStateOf(0) }
+    var prevFolderRelPath by rememberSaveable(state.manga.id) { mutableStateOf(activeFolder?.folderRelPath) }
+    val handleOpenFolder: (LocalFolderUiGroup) -> Unit = { folder ->
+        savedTopScrollIndex = chapterListState.firstVisibleItemIndex
+        savedTopScrollOffset = chapterListState.firstVisibleItemScrollOffset
+        onOpenFolder(folder)
+    }
 
     val folderByRepId = remember(partitionedFolders, activeFolder) {
         if (activeFolder != null) emptyMap() else partitionedFolders.folderByRepId
@@ -686,7 +749,7 @@ private fun MangaScreenSmallImpl(
                 label = "Top Bar Background",
             )
             MangaToolbar(
-                title = state.manga.title,
+                title = activeFolder?.displayTitle ?: state.manga.title,
                 hasFilters = state.filterActive,
                 navigateUp = navigateUp,
                 onClickHome = onClickHome,
@@ -837,10 +900,21 @@ private fun MangaScreenSmallImpl(
             gridDragging = gridDragState.isDragging
         }
         LaunchedEffect(activeFolder?.folderRelPath) {
+            val currentFolderRelPath = activeFolder?.folderRelPath
+            val exitingFolder = prevFolderRelPath != null && currentFolderRelPath == null
+            val enteringFolder = prevFolderRelPath == null && currentFolderRelPath != null
+            prevFolderRelPath = currentFolderRelPath
             pendingReorder = false
             reorderChanged = false
             gridDragState.clearBounds()
             syncChapterItems(chapterItems, chapters)
+            if (exitingFolder) {
+                withFrameNanos { }
+                chapterListState.scrollToItem(savedTopScrollIndex, savedTopScrollOffset)
+            } else if (enteringFolder) {
+                withFrameNanos { }
+                chapterListState.scrollToItem(0, 0)
+            }
         }
         LaunchedEffect(
             chapters,
@@ -918,8 +992,12 @@ private fun MangaScreenSmallImpl(
                                 onCoverClick = onCoverClicked,
                                 doSearch = onSearch,
                                 searchLocal = onLocalSearch,
-                                onOpenSource = onOpenSource,
+                                onOpenSource = if (activeFolder != null) onExitFolder else onOpenSource,
                                 titleSelection = titleSelection,
+                                coverModelOverride = activeFolder?.coverModel,
+                                coverCacheKey = activeFolder?.coverCacheKey,
+                                titleOverride = activeFolder?.displayTitle,
+                                sourceNameOverride = activeFolder?.let { state.manga.title },
                             )
                         }
 
@@ -977,6 +1055,7 @@ private fun MangaScreenSmallImpl(
                                 )
                                 if (activeFolder != null) {
                                     LocalFolderInlineHeader(
+                                        mangaTitle = state.manga.title,
                                         folder = activeFolder,
                                         enabled = !isAnySelected,
                                         onBackToAuthor = onExitFolder,
@@ -1027,7 +1106,7 @@ private fun MangaScreenSmallImpl(
                             chapterPersonalLists = chapterPersonalLists,
                             goodDoujinChapterIds = goodDoujinChapterIds,
                             onChapterClicked = onChapterClicked,
-                            onOpenFolder = onOpenFolder,
+                            onOpenFolder = handleOpenFolder,
                             onDownloadChapter = onDownloadChapter,
                             onChapterSelected = onToggleVisibleItemSelection,
                             onChapterSwipe = onChapterSwipe,
@@ -1189,6 +1268,14 @@ fun MangaScreenLargeImpl(
 
     val chapterListState = rememberLazyListState()
     val atListEnd = rememberAtListEnd(chapterListState)
+    var savedTopScrollIndex by rememberSaveable(state.manga.id) { mutableIntStateOf(0) }
+    var savedTopScrollOffset by rememberSaveable(state.manga.id) { mutableIntStateOf(0) }
+    var prevFolderRelPath by rememberSaveable(state.manga.id) { mutableStateOf(activeFolder?.folderRelPath) }
+    val handleOpenFolder: (LocalFolderUiGroup) -> Unit = { folder ->
+        savedTopScrollIndex = chapterListState.firstVisibleItemIndex
+        savedTopScrollOffset = chapterListState.firstVisibleItemScrollOffset
+        onOpenFolder(folder)
+    }
 
     BackHandler(enabled = isAnySelected) {
         onAllChapterSelected(false)
@@ -1218,7 +1305,7 @@ fun MangaScreenLargeImpl(
             }
             MangaToolbar(
                 modifier = Modifier.onSizeChanged { topBarHeight = it.height },
-                title = state.manga.title,
+                title = activeFolder?.displayTitle ?: state.manga.title,
                 hasFilters = state.filterActive,
                 navigateUp = navigateUp,
                 onClickHome = onClickHome,
@@ -1356,8 +1443,12 @@ fun MangaScreenLargeImpl(
                             onCoverClick = onCoverClicked,
                             doSearch = onSearch,
                             searchLocal = onLocalSearch,
-                            onOpenSource = onOpenSource,
+                            onOpenSource = if (activeFolder != null) onExitFolder else onOpenSource,
                             titleSelection = titleSelection,
+                            coverModelOverride = activeFolder?.coverModel,
+                            coverCacheKey = activeFolder?.coverCacheKey,
+                            titleOverride = activeFolder?.displayTitle,
+                            sourceNameOverride = activeFolder?.let { state.manga.title },
                         )
                         MangaActionRow(
                             favorite = state.manga.favorite,
@@ -1438,10 +1529,21 @@ fun MangaScreenLargeImpl(
                         gridDragging = gridDragState.isDragging
                     }
                     LaunchedEffect(activeFolder?.folderRelPath) {
+                        val currentFolderRelPath = activeFolder?.folderRelPath
+                        val exitingFolder = prevFolderRelPath != null && currentFolderRelPath == null
+                        val enteringFolder = prevFolderRelPath == null && currentFolderRelPath != null
+                        prevFolderRelPath = currentFolderRelPath
                         pendingReorder = false
                         reorderChanged = false
                         gridDragState.clearBounds()
                         syncChapterItems(chapterItems, chapters)
+                        if (exitingFolder) {
+                            withFrameNanos { }
+                            chapterListState.scrollToItem(savedTopScrollIndex, savedTopScrollOffset)
+                        } else if (enteringFolder && chapterListState.firstVisibleItemIndex > 0) {
+                            withFrameNanos { }
+                            chapterListState.scrollToItem(0, 0)
+                        }
                     }
                     LaunchedEffect(
                         chapters,
@@ -1503,6 +1605,7 @@ fun MangaScreenLargeImpl(
                             ) {
                                 if (activeFolder != null) {
                                     LocalFolderInlineHeader(
+                                        mangaTitle = state.manga.title,
                                         folder = activeFolder,
                                         enabled = !isAnySelected,
                                         onBackToAuthor = onExitFolder,
@@ -1548,7 +1651,7 @@ fun MangaScreenLargeImpl(
                                 chapterPersonalLists = chapterPersonalLists,
                                 goodDoujinChapterIds = goodDoujinChapterIds,
                                 onChapterClicked = onChapterClicked,
-                                onOpenFolder = onOpenFolder,
+                                onOpenFolder = handleOpenFolder,
                                 onDownloadChapter = onDownloadChapter,
                                 onChapterSelected = onToggleVisibleItemSelection,
                                 onChapterSwipe = onChapterSwipe,
@@ -2045,7 +2148,12 @@ private fun LazyListScope.sharedChapterItems(
                 personalLists = folder?.personalLists ?: chapterPersonalLists[item.chapter.id].orEmpty(),
                 isFolder = folder != null,
                 cover = if (showLocalChapterCovers) {
-                    folder?.coverModel ?: LocalChapterCover(
+                    val context = LocalContext.current
+                    folder?.let { f ->
+                        remember(context, f.coverModel, f.coverUpdatedAt, f.hasCustomCover) {
+                            f.buildCoverRequest(context)
+                        }
+                    } ?: LocalChapterCover(
                         chapterId = item.chapter.id,
                         chapterUrl = item.chapter.url,
                         version = LocalChapterCover.versionOf(
@@ -2315,14 +2423,21 @@ private fun ChapterGridCard(
             },
         ),
         title = displayTitleText,
-        cover = folder?.coverModel ?: LocalChapterCover(
-            chapterId = item.chapter.id,
-            chapterUrl = item.chapter.url,
-            version = LocalChapterCover.versionOf(
-                chapterVersion = item.chapter.version,
-                dateUpload = item.chapter.dateUpload,
-            ),
-        ),
+        cover = if (folder != null) {
+            val context = LocalContext.current
+            remember(context, folder.coverModel, folder.coverUpdatedAt, folder.hasCustomCover) {
+                folder.buildCoverRequest(context)
+            }
+        } else {
+            LocalChapterCover(
+                chapterId = item.chapter.id,
+                chapterUrl = item.chapter.url,
+                version = LocalChapterCover.versionOf(
+                    chapterVersion = item.chapter.version,
+                    dateUpload = item.chapter.dateUpload,
+                ),
+            )
+        },
         readProgress = progressLabel,
         read = folder?.allRead ?: item.chapter.read,
         // 拖拽期间统一还原成未选中外观：被拖走的卡片和其余选中项如果都是同一片
