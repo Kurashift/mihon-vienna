@@ -260,13 +260,17 @@ data class BrowseSourceScreen(
         }
 
         val navigator = LocalNavigator.currentOrThrow
+        val isLocalSource = viewModel.source is LocalSource
+        val localMaintenanceActionsEnabled = activeTransferStatus == null && !refreshing
         val onRefreshChapters = viewModel::refreshAllChapters.takeIf {
-            viewModel.source is LocalSource && activeTransferStatus == null && !refreshing
+            isLocalSource && localMaintenanceActionsEnabled
         }
+        val onToolbarRefreshChapters = viewModel::refreshAllChapters.takeIf { isLocalSource }
         val importLocalChapters: () -> Unit = { navigator.push(LocalImportScreen()) }
         val onImportLocalChapters = importLocalChapters.takeIf {
-            viewModel.source is LocalSource && activeTransferStatus == null && !refreshing
+            isLocalSource && localMaintenanceActionsEnabled
         }
+        val onToolbarImportLocalChapters = importLocalChapters.takeIf { isLocalSource }
         val navigateUpAction: () -> Unit = {
             if (state.toolbarQuery != null) {
                 viewModel.exitSearch()
@@ -457,8 +461,9 @@ data class BrowseSourceScreen(
                         } else {
                             null
                         },
-                        onRefreshChapters = onRefreshChapters,
-                        onImportLocalChapters = onImportLocalChapters,
+                        onRefreshChapters = onToolbarRefreshChapters,
+                        onImportLocalChapters = onToolbarImportLocalChapters,
+                        localMaintenanceActionsEnabled = localMaintenanceActionsEnabled,
                         onChapterTitleTranslations = { showChapterTitleTranslations = true }
                             .takeIf { viewModel.source is LocalSource },
                         localSyncMenuState = localSyncMenuState,

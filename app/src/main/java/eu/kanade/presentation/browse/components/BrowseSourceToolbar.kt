@@ -63,6 +63,7 @@ fun BrowseSourceToolbar(
     onOpenSources: (() -> Unit)? = null,
     onRefreshChapters: (() -> Unit)? = null,
     onImportLocalChapters: (() -> Unit)? = null,
+    localMaintenanceActionsEnabled: Boolean = true,
     onChapterTitleTranslations: (() -> Unit)? = null,
     localSyncMenuState: LocalSyncMenuState = LocalSyncMenuState.OFF,
     onOpenMultiDeviceSync: (() -> Unit)? = null,
@@ -162,6 +163,7 @@ fun BrowseSourceToolbar(
                                     onRefreshChapters?.let { refreshAction ->
                                         DropdownMenuItem(
                                             text = { Text(stringResource(MR.strings.action_refresh_all_chapters)) },
+                                            enabled = localMaintenanceActionsEnabled,
                                             onClick = {
                                                 dismiss()
                                                 refreshAction()
@@ -189,30 +191,53 @@ fun BrowseSourceToolbar(
                                 val actions = buildList {
                                     if (isLocalSource) {
                                         onImportLocalChapters?.let {
-                                            add(stringResource(MR.strings.action_import_local_chapters_short) to it)
+                                            add(
+                                                Triple(
+                                                    stringResource(MR.strings.action_import_local_chapters_short),
+                                                    localMaintenanceActionsEnabled,
+                                                    it,
+                                                ),
+                                            )
                                         }
                                         onChapterTitleTranslations?.let {
-                                            add(stringResource(MR.strings.chapter_title_translations_short) to it)
+                                            add(
+                                                Triple(
+                                                    stringResource(MR.strings.chapter_title_translations_short),
+                                                    true,
+                                                    it,
+                                                ),
+                                            )
                                         }
                                     } else {
-                                        add(stringResource(MR.strings.action_open_in_web_view) to onWebViewClick)
+                                        add(
+                                            Triple(
+                                                stringResource(MR.strings.action_open_in_web_view),
+                                                true,
+                                                onWebViewClick,
+                                            ),
+                                        )
                                     }
                                     add(
-                                        stringResource(
-                                            if (isLocalSource) {
-                                                MR.strings.action_clear_current_list_history
-                                            } else {
-                                                MR.strings.action_clear_reading_history
-                                            },
-                                        ) to onClearHistoryClick,
+                                        Triple(
+                                            stringResource(
+                                                if (isLocalSource) {
+                                                    MR.strings.action_clear_current_list_history
+                                                } else {
+                                                    MR.strings.action_clear_reading_history
+                                                },
+                                            ),
+                                            true,
+                                            onClearHistoryClick,
+                                        ),
                                     )
                                     if (isConfigurableSource) {
-                                        add(stringResource(MR.strings.action_settings) to onSettingsClick)
+                                        add(Triple(stringResource(MR.strings.action_settings), true, onSettingsClick))
                                     }
                                 }
-                                actions.forEach { (label, action) ->
+                                actions.forEach { (label, enabled, action) ->
                                     DropdownMenuItem(
                                         text = { Text(label) },
+                                        enabled = enabled,
                                         onClick = {
                                             dismiss()
                                             action()
