@@ -34,12 +34,21 @@ class LocalCoverManager(
             return null
         }
 
-        val targetFile = find(manga.url) ?: directory.createFile(DEFAULT_COVER_NAME)!!
+        val bytes = inputStream.use { it.readBytes() }
+        if (bytes.isEmpty()) return null
 
-        inputStream.use { input ->
-            targetFile.openOutputStream().use { output ->
-                input.copyTo(output)
-            }
+        // Android 10+ SAF 的 openOutputStream() 默认不截断，直接覆写较小文件会在尾部残留旧字节；
+        // 先确保新图字节已在内存就绪，再删除旧 cover.* 并重建干净的 cover.jpg。
+        val existing = find(manga.url)
+        val targetFile = if (existing != null) {
+            existing.delete()
+            directory.createFile(DEFAULT_COVER_NAME) ?: find(manga.url)
+        } else {
+            directory.createFile(DEFAULT_COVER_NAME)
+        } ?: return null
+
+        targetFile.openOutputStream().use { output ->
+            output.write(bytes)
         }
 
         DiskUtil.createNoMediaFile(directory, context)

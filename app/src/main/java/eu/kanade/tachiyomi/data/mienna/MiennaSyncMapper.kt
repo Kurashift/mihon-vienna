@@ -12,6 +12,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
+enum class RemoteCoverDecision {
+    APPLY,
+    RESET,
+    SKIP,
+}
+
 data class MiennaIdentity(
     val syncUid: String,
     val relPath: String,
@@ -83,11 +89,14 @@ object MiennaSyncMapper {
     const val MEMO_KEY_SYNC_UID = "mienna_sync_uid"
     const val MEMO_KEY_REL_PATH = "mienna_rel_path"
     const val MEMO_KEY_CUSTOM_COVER_AT = "mienna_custom_cover_at"
+    const val MEMO_KEY_CUSTOM_COVER_RESET_AT = "mienna_custom_cover_reset_at"
     const val MEMO_KEY_CUSTOM_COVER_HASH = "mienna_custom_cover_hash"
     const val MEMO_KEY_COVER_CHAPTER_REL = "mienna_cover_chapter_rel"
     const val MEMO_KEY_COVER_PAGE_INDEX = "mienna_cover_page_index"
     const val MEMO_KEY_CHAPTER_PREFS_AT = "mienna_chapter_prefs_at"
     const val MEMO_KEY_CUSTOM_ORDER_AT = "mienna_custom_order_at"
+    /** 云中继消费指纹协议版本前缀：升级封面同步能力后自动触发一次对端包重消费以补拉历史漏拉封面。 */
+    const val CLOUD_DIGEST_PROTOCOL_PREFIX = "v2c:"
 
     private val WORK_URL_REGEX = Regex("""^/api/v1/works/(\d+)$""")
     private val CHAPTER_URL_REGEX = Regex("""^/api/v1/chapters/(\d+)$""")
@@ -396,11 +405,53 @@ object MiennaSyncMapper {
      * 严格判定作品是否拥有「用户显式设定的自定义主封面」：
      * 仅在 `memo` 中带 `mienna_custom_cover_at > 0`（由 `editCover` 或同步写入）或
      * `CoverCache` 中存在独立自定义封面文件时返回 `true`，
-     * 彻底屏蔽 `LocalSource.kt` 扫描全库自动生成的 `cover.jpg`，杜绝全库传图膨胀。
+     * 彻底屏蔽 `LocalSource.kt` 扫描全库自动生成的 `cover.jpg`，也绝不将显式重置墓碑误判为自定义封面。
      */
     fun isExplicitCustomCover(memo: JsonObject, hasCoverCacheCustomFile: Boolean): Boolean {
         val customAt = readMemoLong(memo, MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
         return customAt > 0L || hasCoverCacheCustomFile
+    }
+
+    /** 读取作品/篇目在本地发生过「设置封面」或「还原默认封面」的最新时间戳。 */
+    fun latestCoverMutationAt(memo: JsonObject): Long {
+        val setAt = readMemoLong(memo, MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
+        val resetAt = readMemoLong(memo, MEMO_KEY_CUSTOM_COVER_RESET_AT) ?: 0L
+        return maxOf(setAt, resetAt)
+    }
+
+    /**
+     * 判定对端封面状态相对于本机应执行的动作（使用钳位后的 LWW 时间戳 + 哈希去重）：
+     * - [RemoteCoverDecision.APPLY]：对端有更新的自定义封面（哈希或页指针）需回写；
+     * - [RemoteCoverDecision.RESET]：对端显式还原了默认封面且晚于本机自定义封面时间；
+     * - [RemoteCoverDecision.SKIP]：无变化、哈希已一致或本机更新。
+     */
+    fun resolveRemoteCoverDecision(
+        localCoverAtMs: Long,
+        localCoverHash: String?,
+        remoteCoverAtMs: Long,
+        remoteCoverHash: String?,
+        remoteHasPagePointer: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): RemoteCoverDecision {
+        val clampedRemoteTs = clampRemoteTs(remoteCoverAtMs, nowMs)
+        if (clampedRemoteTs <= 0L) return RemoteCoverDecision.SKIP
+        val cleanRemoteHash = remoteCoverHash?.trim().orEmpty()
+        val hasRemote = cleanRemoteHash.length >= 16 || remoteHasPagePointer
+        if (!hasRemote) {
+            return if (localCoverAtMs > 0L && clampedRemoteTs > localCoverAtMs) {
+                RemoteCoverDecision.RESET
+            } else {
+                RemoteCoverDecision.SKIP
+            }
+        }
+        if (cleanRemoteHash.length >= 16 && cleanRemoteHash == localCoverHash?.trim()) {
+            return RemoteCoverDecision.SKIP
+        }
+        return if (localCoverAtMs <= 0L || clampedRemoteTs > localCoverAtMs) {
+            RemoteCoverDecision.APPLY
+        } else {
+            RemoteCoverDecision.SKIP
+        }
     }
 
     /**
@@ -414,15 +465,14 @@ object MiennaSyncMapper {
         remoteHasPagePointer: Boolean,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
-        val cleanRemoteHash = remoteCoverHash?.trim().orEmpty()
-        val hasRemote = cleanRemoteHash.length >= 16 || remoteHasPagePointer
-        if (!hasRemote) return false
-        val clampedRemoteTs = clampRemoteTs(remoteCoverAtMs, nowMs)
-        if (clampedRemoteTs <= 0L) return false
-        if (cleanRemoteHash.length >= 16 && cleanRemoteHash == localCoverHash?.trim()) {
-            return false
-        }
-        return localCoverAtMs <= 0L || clampedRemoteTs > localCoverAtMs
+        return resolveRemoteCoverDecision(
+            localCoverAtMs = localCoverAtMs,
+            localCoverHash = localCoverHash,
+            remoteCoverAtMs = remoteCoverAtMs,
+            remoteCoverHash = remoteCoverHash,
+            remoteHasPagePointer = remoteHasPagePointer,
+            nowMs = nowMs,
+        ) == RemoteCoverDecision.APPLY
     }
 
     /**
@@ -436,6 +486,7 @@ object MiennaSyncMapper {
         sourcePageIndex: Long? = null,
     ): JsonObject {
         val updated = LinkedHashMap(memo)
+        updated.remove(MEMO_KEY_CUSTOM_COVER_RESET_AT)
         if (updatedAtMs > 0L) {
             updated[MEMO_KEY_CUSTOM_COVER_AT] = JsonPrimitive(updatedAtMs)
         }
@@ -455,6 +506,21 @@ object MiennaSyncMapper {
         } else {
             updated.remove(MEMO_KEY_COVER_CHAPTER_REL)
             updated.remove(MEMO_KEY_COVER_PAGE_INDEX)
+        }
+        return JsonObject(updated)
+    }
+
+    /**
+     * 记录「显式还原默认封面」墓碑到 `memo`，清空自定义封面哈希与页指针，供跨端同步还原对端封面。
+     */
+    fun withCustomCoverReset(memo: JsonObject, resetAtMs: Long): JsonObject {
+        val updated = LinkedHashMap(memo)
+        updated.remove(MEMO_KEY_CUSTOM_COVER_AT)
+        updated.remove(MEMO_KEY_CUSTOM_COVER_HASH)
+        updated.remove(MEMO_KEY_COVER_CHAPTER_REL)
+        updated.remove(MEMO_KEY_COVER_PAGE_INDEX)
+        if (resetAtMs > 0L) {
+            updated[MEMO_KEY_CUSTOM_COVER_RESET_AT] = JsonPrimitive(resetAtMs)
         }
         return JsonObject(updated)
     }

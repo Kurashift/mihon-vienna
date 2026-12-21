@@ -130,7 +130,8 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                 for (dev in roomResp.devices) {
                     if (dev.filename == selfFileName || !dev.filename.endsWith(".json.gz")) continue
                     val fp = dev.fingerprint()
-                    if (consumedMap[dev.filename] == fp) {
+                    val versionedFp = "${MiennaSyncMapper.CLOUD_DIGEST_PROTOCOL_PREFIX}$fp"
+                    if (consumedMap[dev.filename] == versionedFp) {
                         skippedUnchanged += 1
                         continue
                     }
@@ -235,7 +236,11 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                     totalCollectionsUpdated += stats.collectionsUpdated
                     totalCoversUpdated += stats.coversUpdated
                     allUnmatched.addAll(stats.unmatchedDetails)
-                    consumedMap[dev.filename] = fp
+                    if (stats.failedCoverDownloads == 0) {
+                        consumedMap[dev.filename] = versionedFp
+                    } else {
+                        skippedReasons.add("${dev.filename}: ${stats.failedCoverDownloads} 张自定义封面待补拉")
+                    }
                     mergedPeers += 1
                 }
 
@@ -251,7 +256,7 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                 }
 
                 val pulledTotal = totalWorksUpdated + totalChaptersUpdated +
-                    totalMarksUpdated + totalCollectionsUpdated
+                    totalMarksUpdated + totalCollectionsUpdated + totalCoversUpdated
                 val lastUploaded = preferences.cloudLastUploadedSha256.get().trim()
                 val selfSlotMatches = remoteSelfFp != null &&
                     lastUploaded.isNotEmpty() &&
