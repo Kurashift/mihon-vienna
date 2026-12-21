@@ -277,6 +277,14 @@ fun AppBarTitle(
     }
 }
 
+private class MenuContentSnapshot {
+    var content: (@Composable ColumnScope.(dismiss: () -> Unit) -> Unit)? = null
+}
+
+private class OverflowMenuSnapshot {
+    var actions: List<AppBar.OverflowAction> = emptyList()
+}
+
 @Composable
 fun AppBarActions(
     actions: List<AppBar.AppBarAction>,
@@ -288,6 +296,13 @@ fun AppBarActions(
             is AppBar.Action -> AppBarActionButton(action)
             is AppBar.MenuAction -> {
                 var expanded by remember(action.title) { mutableStateOf(false) }
+                // 菜单退场淡出期间冻结展开时的内容快照，避免点击项同步修改外层状态
+                // （如开始刷新、切换模式或变更启用态）导致弹出栏在收起途中缩高、删项或闪灰。
+                val contentSnapshot = remember(action.title) { MenuContentSnapshot() }
+                if (expanded) {
+                    contentSnapshot.content = action.content
+                }
+                val renderedContent = if (expanded) action.content else (contentSnapshot.content ?: action.content)
                 Box {
                     AppBarActionButton(
                         action = AppBar.Action(
@@ -303,7 +318,7 @@ fun AppBarActions(
                         onDismissRequest = { expanded = false },
                         offset = DpOffset(0.dp, 0.dp),
                     ) {
-                        action.content.invoke(this, { expanded = false })
+                        renderedContent.invoke(this, { expanded = false })
                     }
                 }
             }
@@ -312,6 +327,15 @@ fun AppBarActions(
     }
 
     val overflowActions = actions.filterIsInstance<AppBar.OverflowAction>()
+    val overflowSnapshot = remember { OverflowMenuSnapshot() }
+    if (showMenu && overflowActions.isNotEmpty()) {
+        overflowSnapshot.actions = overflowActions
+    }
+    val renderedOverflowActions = if (showMenu && overflowActions.isNotEmpty()) {
+        overflowActions
+    } else {
+        overflowSnapshot.actions.ifEmpty { overflowActions }
+    }
     if (overflowActions.isNotEmpty()) {
         Box {
             TooltipBox(
@@ -344,8 +368,8 @@ fun AppBarActions(
             val itemStyle = MaterialTheme.typography.labelLarge
             val textMeasurer = rememberTextMeasurer()
             val density = LocalDensity.current
-            val menuWidth = remember(overflowActions, itemStyle, density) {
-                val widestPx = overflowActions.maxOf { action ->
+            val menuWidth = remember(renderedOverflowActions, itemStyle, density) {
+                val widestPx = renderedOverflowActions.maxOf { action ->
                     textMeasurer.measure(
                         text = AnnotatedString(action.title),
                         style = itemStyle,
@@ -362,7 +386,7 @@ fun AppBarActions(
                 modifier = Modifier.width(menuWidth),
                 minWidth = 0.dp,
             ) {
-                overflowActions.forEach { action ->
+                renderedOverflowActions.forEach { action ->
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -371,8 +395,10 @@ fun AppBarActions(
                             )
                         },
                         onClick = {
-                            action.onClick()
-                            showMenu = false
+                            if (showMenu) {
+                                showMenu = false
+                                action.onClick()
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
