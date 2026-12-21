@@ -156,10 +156,11 @@ fun MangaInfoBox(
     sourceNameOverride: String? = null,
 ) {
     val context = LocalContext.current
-    val coverRequest = remember(context, manga, coverModelOverride, coverCacheKey) {
+    val isLocalSource = remember(manga.source) { manga.isLocal() }
+    val coverRequest = remember(context, manga, isLocalSource, coverModelOverride, coverCacheKey) {
         ImageRequest.Builder(context)
             .data(coverModelOverride ?: manga)
-            .crossfade(true)
+            .crossfade(!isLocalSource)
             .apply {
                 if (coverCacheKey != null) {
                     memoryCacheKey(coverCacheKey)
@@ -173,7 +174,6 @@ fun MangaInfoBox(
 
     Box(modifier = modifier) {
         // Backdrop
-        val isLocalSource = remember(manga.source) { manga.isLocal() }
         val backdropGradientColors = listOf(
             Color.Transparent,
             MaterialTheme.colorScheme.background,

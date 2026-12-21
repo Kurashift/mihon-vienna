@@ -56,7 +56,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -95,7 +94,6 @@ import eu.kanade.presentation.manga.components.FolderSwipeConfirmDialog
 import eu.kanade.presentation.manga.components.LocalFolderCoverDialog
 import eu.kanade.presentation.manga.components.LocalFolderInlineHeader
 import eu.kanade.presentation.manga.components.LocalFolderUiGroup
-import eu.kanade.presentation.manga.components.PickFolderCoverChapterDialog
 import eu.kanade.presentation.manga.components.MangaActionRow
 import eu.kanade.presentation.manga.components.MangaBottomActionMenu
 import eu.kanade.presentation.manga.components.MangaChapterGridItem
@@ -103,6 +101,7 @@ import eu.kanade.presentation.manga.components.MangaChapterListItem
 import eu.kanade.presentation.manga.components.MangaInfoBox
 import eu.kanade.presentation.manga.components.MangaToolbar
 import eu.kanade.presentation.manga.components.PartitionedLocalChapters
+import eu.kanade.presentation.manga.components.PickFolderCoverChapterDialog
 import eu.kanade.presentation.manga.components.ReadRangeActions
 import eu.kanade.presentation.manga.components.chapterGridDragSource
 import eu.kanade.presentation.manga.components.chapterGridSlotBounds
@@ -291,11 +290,11 @@ fun MangaScreen(
         }
     }
     val onOpenFolder: (LocalFolderUiGroup) -> Unit = { folder ->
-        onAllChapterSelected(false)
+        if (state.isAnySelected) onAllChapterSelected(false)
         activeFolderRelPath = folder.folderRelPath
     }
     val onExitFolder: () -> Unit = {
-        onAllChapterSelected(false)
+        if (state.isAnySelected) onAllChapterSelected(false)
         activeFolderRelPath = null
     }
     val effectiveNavigateUp: () -> Unit = {
@@ -659,16 +658,20 @@ private fun MangaScreenSmallImpl(
     onExitFolder: () -> Unit,
 ) {
     val context = LocalContext.current
-    val chapterListState = rememberLazyListState()
-    val atListEnd = rememberAtListEnd(chapterListState)
-    var savedTopScrollIndex by rememberSaveable(state.manga.id) { mutableIntStateOf(0) }
-    var savedTopScrollOffset by rememberSaveable(state.manga.id) { mutableIntStateOf(0) }
-    var prevFolderRelPath by rememberSaveable(state.manga.id) { mutableStateOf(activeFolder?.folderRelPath) }
-    val handleOpenFolder: (LocalFolderUiGroup) -> Unit = { folder ->
-        savedTopScrollIndex = chapterListState.firstVisibleItemIndex
-        savedTopScrollOffset = chapterListState.firstVisibleItemScrollOffset
-        onOpenFolder(folder)
+    val folderScopeKey = activeFolder?.folderRelPath
+    // 顶层列表与合集子列表各自持有独立的 LazyListState：进入合集时从 (0, 0) 首帧直出，
+    // 退出合集时无需等待 withFrameNanos 再 scrollToItem，首帧即精确落回离开前的像素位置。
+    val topListState = rememberLazyListState()
+    val folderListState = rememberSaveable(
+        state.manga.id,
+        folderScopeKey,
+        saver = LazyListState.Saver,
+    ) {
+        LazyListState(0, 0)
     }
+    val chapterListState = if (folderScopeKey != null) folderListState else topListState
+    val atListEnd = rememberAtListEnd(chapterListState)
+    val handleOpenFolder: (LocalFolderUiGroup) -> Unit = onOpenFolder
 
     val folderByRepId = remember(partitionedFolders, activeFolder) {
         if (activeFolder != null) emptyMap() else partitionedFolders.folderByRepId
@@ -734,20 +737,25 @@ private fun MangaScreenSmallImpl(
             val selectedChapterCount: Int = remember(chapters) {
                 chapters.count { it.selected }
             }
-            val isFirstItemVisible by remember {
-                derivedStateOf { chapterListState.firstVisibleItemIndex == 0 }
+            // 按层级隔离顶栏透明度动画：同层级滚动时平滑渐变，进出合集时首帧直接匹配目标列表位置，
+            // 避免合集名在顶部短暂淡出或退回深处时顶栏先透明一帧再淡入。
+            val (titleAlpha, backgroundAlpha) = key(folderScopeKey) {
+                val isFirstItemVisible by remember(chapterListState) {
+                    derivedStateOf { chapterListState.firstVisibleItemIndex == 0 }
+                }
+                val isFirstItemScrolled by remember(chapterListState) {
+                    derivedStateOf { chapterListState.firstVisibleItemScrollOffset > 0 }
+                }
+                val animatedTitleAlpha by animateFloatAsState(
+                    if (!isFirstItemVisible) 1f else 0f,
+                    label = "Top Bar Title",
+                )
+                val animatedBackgroundAlpha by animateFloatAsState(
+                    if (!isFirstItemVisible || isFirstItemScrolled) 1f else 0f,
+                    label = "Top Bar Background",
+                )
+                animatedTitleAlpha to animatedBackgroundAlpha
             }
-            val isFirstItemScrolled by remember {
-                derivedStateOf { chapterListState.firstVisibleItemScrollOffset > 0 }
-            }
-            val titleAlpha by animateFloatAsState(
-                if (!isFirstItemVisible) 1f else 0f,
-                label = "Top Bar Title",
-            )
-            val backgroundAlpha by animateFloatAsState(
-                if (!isFirstItemVisible || isFirstItemScrolled) 1f else 0f,
-                label = "Top Bar Background",
-            )
             MangaToolbar(
                 title = activeFolder?.displayTitle ?: state.manga.title,
                 hasFilters = state.filterActive,
@@ -852,23 +860,24 @@ private fun MangaScreenSmallImpl(
             end = contentPadding.calculateEndPadding(layoutDirection),
             bottom = bottomPadding,
         )
-        val chapterItems = remember { chapters.toMutableStateList() }
-        var pendingReorder by remember { mutableStateOf(false) }
-        var reorderChanged by remember { mutableStateOf(false) }
+        val chapterItems = remember(folderScopeKey) { chapters.toMutableStateList() }
+        val reorderFlags = remember(folderScopeKey) { ChapterReorderFlags() }
+        val currentChapters by rememberUpdatedState(chapters)
+        val currentFolderByRepId by rememberUpdatedState(folderByRepId)
         val commitReorder: () -> Boolean = {
-            if (!reorderChanged) {
+            if (!reorderFlags.reorderChanged) {
                 false
             } else {
-                reorderChanged = false
+                reorderFlags.reorderChanged = false
                 // 拖出去又拖回原位：净顺序和数据层一致，等于没改过。这里不能再写库——那会把
                 // 排序方式切成「手动」并重写整份 custom_order，用户选的排序就这么没了，
                 // 而屏幕上什么都没变。
-                if (chapterItems.matchesVisibleChapterOrder(chapters)) {
+                if (chapterItems.matchesVisibleChapterOrder(currentChapters)) {
                     false
                 } else {
-                    pendingReorder = true
+                    reorderFlags.pendingReorder = true
                     val expandedIds = chapterItems.flatMap { item ->
-                        folderByRepId[item.id]?.chapters?.map { it.chapter.id }
+                        currentFolderByRepId[item.id]?.chapters?.map { it.chapter.id }
                             ?: listOf(item.chapter.id)
                     }
                     onReorderChapters(expandedIds)
@@ -877,66 +886,43 @@ private fun MangaScreenSmallImpl(
             }
         }
         val reorderableState = rememberReorderableLazyListState(chapterListState, reorderScrollPadding) { from, to ->
-            val fromIndex = chapterItems.indexOfFirst { "chapter-${it.id}" == from.key }
-            val toIndex = chapterItems.indexOfFirst { "chapter-${it.id}" == to.key }
+            val fromIndex = chapterItems.indexOfFirst { chapterListItemKey(it, currentFolderByRepId) == from.key }
+            val toIndex = chapterItems.indexOfFirst { chapterListItemKey(it, currentFolderByRepId) == to.key }
             if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
                 val item = chapterItems.removeAt(fromIndex)
                 chapterItems.add(toIndex, item)
-                reorderChanged = true
+                reorderFlags.reorderChanged = true
             }
         }
-        val gridDragState = remember(chapterListState) {
+        val gridDragState = remember(chapterListState, chapterItems) {
             ChapterGridDragState(
                 listState = chapterListState,
                 items = chapterItems,
                 columns = LOCAL_CHAPTER_GRID_COLUMNS,
                 onCommit = {
-                    reorderChanged = true
+                    reorderFlags.reorderChanged = true
                     commitReorder()
                 },
             )
         }
-        LaunchedEffect(gridDragState.isDragging) {
+        LaunchedEffect(gridDragState, gridDragState.isDragging) {
             gridDragging = gridDragState.isDragging
         }
-        LaunchedEffect(activeFolder?.folderRelPath) {
-            val currentFolderRelPath = activeFolder?.folderRelPath
-            val exitingFolder = prevFolderRelPath != null && currentFolderRelPath == null
-            val enteringFolder = prevFolderRelPath == null && currentFolderRelPath != null
-            prevFolderRelPath = currentFolderRelPath
-            pendingReorder = false
-            reorderChanged = false
-            gridDragState.clearBounds()
-            syncChapterItems(chapterItems, chapters)
-            if (exitingFolder) {
-                withFrameNanos { }
-                chapterListState.scrollToItem(savedTopScrollIndex, savedTopScrollOffset)
-            } else if (enteringFolder) {
-                withFrameNanos { }
-                chapterListState.scrollToItem(0, 0)
-            }
+        LaunchedEffect(folderScopeKey) {
+            chapterDragMoved = false
         }
-        LaunchedEffect(
-            chapters,
-            state.manga.sorting,
-            state.manga.sortDescending(),
-            pendingReorder,
-            gridDragState.isDragging,
-        ) {
-            if (pendingReorder) {
-                if (state.manga.sorting == Manga.CHAPTER_SORTING_CUSTOM &&
-                    chapterItems.matchesVisibleChapterOrder(chapters)
-                ) {
-                    chapterItems.clear()
-                    chapterItems.addAll(chapters)
-                    pendingReorder = false
-                }
-                return@LaunchedEffect
-            }
-            // 网格拖拽时 reorderableState 是静止的，只看它会把拖到一半的顺序冲掉。
-            if (!reorderableState.isAnyItemDragging && !gridDragState.isDragging) {
+        // 在组合阶段就地对齐 chapterItems 与 chapters，消除 LaunchedEffect 跨帧滞后造成的
+        // 头部与列表内容错配、空态误闪和筛选/排序切帧闪烁。
+        if (reorderFlags.pendingReorder) {
+            if (state.manga.sorting == Manga.CHAPTER_SORTING_CUSTOM &&
+                chapterItems.matchesVisibleChapterOrder(chapters)
+            ) {
                 syncChapterItems(chapterItems, chapters)
+                reorderFlags.pendingReorder = false
             }
+        } else if (!reorderableState.isAnyItemDragging && !gridDragState.isDragging) {
+            // 网格拖拽时 reorderableState 是静止的，只看它会把拖到一半的顺序冲掉。
+            syncChapterItems(chapterItems, chapters)
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
@@ -949,6 +935,7 @@ private fun MangaScreenSmallImpl(
                 VerticalFastScroller(
                     listState = chapterListState,
                     proportionalThumb = true,
+                    listKey = folderScopeKey to chapterLayoutGridEnabled,
                     topContentPadding = topPadding,
                     endContentPadding = contentPadding.calculateEndPadding(layoutDirection),
                 ) {
@@ -1266,16 +1253,18 @@ fun MangaScreenLargeImpl(
     val insetPadding = WindowInsets.systemBars.only(WindowInsetsSides.Horizontal).asPaddingValues()
     var topBarHeight by remember { mutableIntStateOf(0) }
 
-    val chapterListState = rememberLazyListState()
-    val atListEnd = rememberAtListEnd(chapterListState)
-    var savedTopScrollIndex by rememberSaveable(state.manga.id) { mutableIntStateOf(0) }
-    var savedTopScrollOffset by rememberSaveable(state.manga.id) { mutableIntStateOf(0) }
-    var prevFolderRelPath by rememberSaveable(state.manga.id) { mutableStateOf(activeFolder?.folderRelPath) }
-    val handleOpenFolder: (LocalFolderUiGroup) -> Unit = { folder ->
-        savedTopScrollIndex = chapterListState.firstVisibleItemIndex
-        savedTopScrollOffset = chapterListState.firstVisibleItemScrollOffset
-        onOpenFolder(folder)
+    val folderScopeKey = activeFolder?.folderRelPath
+    val topListState = rememberLazyListState()
+    val folderListState = rememberSaveable(
+        state.manga.id,
+        folderScopeKey,
+        saver = LazyListState.Saver,
+    ) {
+        LazyListState(0, 0)
     }
+    val chapterListState = if (folderScopeKey != null) folderListState else topListState
+    val atListEnd = rememberAtListEnd(chapterListState)
+    val handleOpenFolder: (LocalFolderUiGroup) -> Unit = onOpenFolder
 
     BackHandler(enabled = isAnySelected) {
         onAllChapterSelected(false)
@@ -1383,7 +1372,7 @@ fun MangaScreenLargeImpl(
         },
         snackbarHost = { AutoDismissSnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            val isFABVisible = remember(chapters) {
+            val isFABVisible = remember(chapters, isAnySelected) {
                 chapters.isNotEmpty() && !isAnySelected
             }
             if (isFABVisible) {
@@ -1482,21 +1471,22 @@ fun MangaScreenLargeImpl(
                         top = contentPadding.calculateTopPadding(),
                         bottom = bottomPadding,
                     )
-                    val chapterItems = remember { chapters.toMutableStateList() }
-                    var pendingReorder by remember { mutableStateOf(false) }
-                    var reorderChanged by remember { mutableStateOf(false) }
+                    val chapterItems = remember(folderScopeKey) { chapters.toMutableStateList() }
+                    val reorderFlags = remember(folderScopeKey) { ChapterReorderFlags() }
+                    val currentChapters by rememberUpdatedState(chapters)
+                    val currentFolderByRepId by rememberUpdatedState(folderByRepId)
                     val commitReorder: () -> Boolean = {
-                        if (!reorderChanged) {
+                        if (!reorderFlags.reorderChanged) {
                             false
                         } else {
-                            reorderChanged = false
+                            reorderFlags.reorderChanged = false
                             // 同小屏：净顺序没变就不写库，别把排序方式顺手切成「手动」。
-                            if (chapterItems.matchesVisibleChapterOrder(chapters)) {
+                            if (chapterItems.matchesVisibleChapterOrder(currentChapters)) {
                                 false
                             } else {
-                                pendingReorder = true
+                                reorderFlags.pendingReorder = true
                                 val expandedIds = chapterItems.flatMap { item ->
-                                    folderByRepId[item.id]?.chapters?.map { it.chapter.id }
+                                    currentFolderByRepId[item.id]?.chapters?.map { it.chapter.id }
                                         ?: listOf(item.chapter.id)
                                 }
                                 onReorderChapters(expandedIds)
@@ -1506,70 +1496,50 @@ fun MangaScreenLargeImpl(
                     }
                     val reorderableState =
                         rememberReorderableLazyListState(chapterListState, chapterContentPadding) { from, to ->
-                            val fromIndex = chapterItems.indexOfFirst { "chapter-${it.id}" == from.key }
-                            val toIndex = chapterItems.indexOfFirst { "chapter-${it.id}" == to.key }
+                            val fromIndex = chapterItems.indexOfFirst {
+                                chapterListItemKey(it, currentFolderByRepId) == from.key
+                            }
+                            val toIndex = chapterItems.indexOfFirst {
+                                chapterListItemKey(it, currentFolderByRepId) == to.key
+                            }
                             if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
                                 val item = chapterItems.removeAt(fromIndex)
                                 chapterItems.add(toIndex, item)
-                                reorderChanged = true
+                                reorderFlags.reorderChanged = true
                             }
                         }
-                    val gridDragState = remember(chapterListState) {
+                    val gridDragState = remember(chapterListState, chapterItems) {
                         ChapterGridDragState(
                             listState = chapterListState,
                             items = chapterItems,
                             columns = LOCAL_CHAPTER_GRID_COLUMNS,
                             onCommit = {
-                                reorderChanged = true
+                                reorderFlags.reorderChanged = true
                                 commitReorder()
                             },
                         )
                     }
-                    LaunchedEffect(gridDragState.isDragging) {
+                    LaunchedEffect(gridDragState, gridDragState.isDragging) {
                         gridDragging = gridDragState.isDragging
                     }
-                    LaunchedEffect(activeFolder?.folderRelPath) {
-                        val currentFolderRelPath = activeFolder?.folderRelPath
-                        val exitingFolder = prevFolderRelPath != null && currentFolderRelPath == null
-                        val enteringFolder = prevFolderRelPath == null && currentFolderRelPath != null
-                        prevFolderRelPath = currentFolderRelPath
-                        pendingReorder = false
-                        reorderChanged = false
-                        gridDragState.clearBounds()
-                        syncChapterItems(chapterItems, chapters)
-                        if (exitingFolder) {
-                            withFrameNanos { }
-                            chapterListState.scrollToItem(savedTopScrollIndex, savedTopScrollOffset)
-                        } else if (enteringFolder && chapterListState.firstVisibleItemIndex > 0) {
-                            withFrameNanos { }
-                            chapterListState.scrollToItem(0, 0)
-                        }
+                    LaunchedEffect(folderScopeKey) {
+                        chapterDragMoved = false
                     }
-                    LaunchedEffect(
-                        chapters,
-                        state.manga.sorting,
-                        state.manga.sortDescending(),
-                        pendingReorder,
-                        gridDragState.isDragging,
-                    ) {
-                        if (pendingReorder) {
-                            if (state.manga.sorting == Manga.CHAPTER_SORTING_CUSTOM &&
-                                chapterItems.matchesVisibleChapterOrder(chapters)
-                            ) {
-                                chapterItems.clear()
-                                chapterItems.addAll(chapters)
-                                pendingReorder = false
-                            }
-                            return@LaunchedEffect
-                        }
-                        // 网格拖拽时 reorderableState 是静止的，只看它会把拖到一半的顺序冲掉。
-                        if (!reorderableState.isAnyItemDragging && !gridDragState.isDragging) {
+                    if (reorderFlags.pendingReorder) {
+                        if (state.manga.sorting == Manga.CHAPTER_SORTING_CUSTOM &&
+                            chapterItems.matchesVisibleChapterOrder(chapters)
+                        ) {
                             syncChapterItems(chapterItems, chapters)
+                            reorderFlags.pendingReorder = false
                         }
+                    } else if (!reorderableState.isAnyItemDragging && !gridDragState.isDragging) {
+                        // 网格拖拽时 reorderableState 是静止的，只看它会把拖到一半的顺序冲掉。
+                        syncChapterItems(chapterItems, chapters)
                     }
                     VerticalFastScroller(
                         listState = chapterListState,
                         proportionalThumb = true,
+                        listKey = folderScopeKey to chapterLayoutGridEnabled,
                         topContentPadding = contentPadding.calculateTopPadding(),
                     ) {
                         LazyColumn(
@@ -1693,14 +1663,20 @@ private fun SharedMangaBottomActionMenu(
     // row for a different set of buttons on the very frame the bar starts collapsing. That
     // is the flicker on leaving selection mode.
     val lastSelection = remember { SelectionMemory() }
-    if (selected.isNotEmpty()) lastSelection.items = selected
+    val liveRanges = remember(selected, chapterList, singleSelectedFolder) {
+        if (singleSelectedFolder == null && selected.size == 1) readRangeActions(chapterList, selected[0]) else null
+    }
+    if (selected.isNotEmpty()) {
+        lastSelection.items = selected
+        lastSelection.singleSelectedFolder = singleSelectedFolder
+        lastSelection.readRanges = liveRanges
+    }
     val actedOn = if (selected.isNotEmpty()) selected else lastSelection.items
+    val effectiveSingleFolder = if (selected.isNotEmpty()) singleSelectedFolder else lastSelection.singleSelectedFolder
     // The before/after entries follow the order the chapters are listed in, so they mean the
     // same thing in the grid and under every sort. They are a single-selection affordance: a
     // multi-selection gets none, and its read slot still opens a menu over the directions left.
-    val ranges = remember(actedOn, chapterList, singleSelectedFolder) {
-        if (singleSelectedFolder == null && actedOn.size == 1) readRangeActions(chapterList, actedOn[0]) else null
-    }
+    val ranges = if (selected.isNotEmpty()) liveRanges else lastSelection.readRanges
     MangaBottomActionMenu(
         // A chapter is on the move: the bar would cover the row being dragged over.
         visible = selected.isNotEmpty() && !suppressed,
@@ -1753,8 +1729,8 @@ private fun SharedMangaBottomActionMenu(
             goodDoujinEnabled && actedOn.fastAny { !it.chapter.url.isSingleChapterChapterUrl() }
         },
         onEditTranslatedTitleClicked = when {
-            singleSelectedFolder != null -> {
-                { onEditFolderTranslatedTitle(singleSelectedFolder) }
+            effectiveSingleFolder != null -> {
+                { onEditFolderTranslatedTitle(effectiveSingleFolder) }
             }
             goodDoujinEnabled && actedOn.size == 1 -> {
                 { onEditChapterTranslatedTitle(actedOn.single()) }
@@ -1810,7 +1786,23 @@ private fun readRangeActions(
  */
 private class SelectionMemory {
     var items: List<ChapterList.Item> = emptyList()
+    var singleSelectedFolder: LocalFolderUiGroup? = null
+    var readRanges: ReadRangeActions? = null
 }
+
+private class ChapterReorderFlags {
+    var pendingReorder: Boolean = false
+    var reorderChanged: Boolean = false
+}
+
+/**
+ * 区分合集代表卡与合集内单话的 Compose item key：合集代表条目复用首个子话的 id，
+ * 若两者共用同一 key，进出合集时会被当成同一张卡片并沿用旧已读透明度动画。
+ */
+private fun chapterListItemKey(
+    item: ChapterList.Item,
+    folderByRepId: Map<Long, LocalFolderUiGroup>,
+): String = folderByRepId[item.id]?.let { "folder-${it.folderRelPath}" } ?: "chapter-${item.id}"
 
 private fun List<ChapterList.Item>.matchesVisibleChapterOrder(
     visibleChapters: List<ChapterList.Item>,
@@ -1981,11 +1973,12 @@ private fun LazyListScope.sharedChapterItems(
     }
     items(
         items = chapters,
-        key = { item -> "chapter-${item.id}" },
+        key = { item -> chapterListItemKey(item, folderByRepId) },
         contentType = { MangaScreenItem.CHAPTER },
     ) { item ->
         val haptic = LocalHapticFeedback.current
         val folder = folderByRepId[item.id]
+        val rowKey = chapterListItemKey(item, folderByRepId)
 
         val isRead = folder?.allRead ?: item.chapter.read
         val chapterProgress = if (folder == null) item.chapter.toChapterProgressUi() else null
@@ -2029,7 +2022,7 @@ private fun LazyListScope.sharedChapterItems(
                 )
             }
         }
-        ReorderableItem(reorderableState, "chapter-${item.id}") {
+        ReorderableItem(reorderableState, rowKey) {
             var dragMoved by remember { mutableStateOf(false) }
             val selectFromLongPress = {
                 onChapterSelected(item, !item.selected, true)
@@ -2259,11 +2252,12 @@ private fun LazyListScope.sharedChapterGridItems(
                     Spacer(modifier = Modifier.weight(1f))
                     continue
                 }
-                // 格子按篇目做 key，不按位置。换位时这一格的 composable 跟着那一章一起走：
+                // 格子按篇目/合集身份做 key，不按位置。换位时这一格的 composable 跟着那一章一起走：
                 // 封面不会被当成"换了一张图"重新请求（那会闪一帧占位色），抬起状态也不会从
-                // 一张卡转交给另一张。行的 key 仍然按位置，见上面的说明。
-                key(item.id) {
-                    val folder = folderByRepId[item.id]
+                // 一张卡转交给另一张；合集卡与合集首话也各自独立，避免进出合集时复用已读淡入淡出状态。
+                // 行的 key 仍然按位置，见上面的说明。
+                val folder = folderByRepId[item.id]
+                key(folder?.folderRelPath ?: item.id) {
                     ChapterGridCard(
                         modifier = Modifier.weight(1f),
                         manga = manga,

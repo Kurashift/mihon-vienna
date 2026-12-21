@@ -1689,6 +1689,9 @@ class MangaViewModel(
 
     fun toggleAllSelection(selected: Boolean) {
         updateSuccessState { successState ->
+            if (!selected && selectedChapterIds.isEmpty() && successState.chapters.none { it.selected }) {
+                return@updateSuccessState successState
+            }
             val visibleIds = if (selected) {
                 successState.processedChapters.mapTo(hashSetOf()) { it.id }
             } else {

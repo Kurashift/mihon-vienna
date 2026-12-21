@@ -223,8 +223,9 @@ class MyListsScreen(
         val localDisplayMode = rememberLocalChapterDisplayMode()
 
         var query by remember { mutableStateOf<String?>(null) }
-        var granularityFilter by remember { mutableStateOf(WorkbenchGranularityFilter.ALL) }
-        var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+        // 按当前 Tab 键重置粒度筛选与多选，切页当帧即对齐默认态，不再经由 LaunchedEffect 滞后一帧闪烁。
+        var granularityFilter by remember(activeTab.tabKey) { mutableStateOf(WorkbenchGranularityFilter.ALL) }
+        var selectedIds by remember(activeTab.tabKey) { mutableStateOf<Set<Long>>(emptySet()) }
 
         var showManagerSheet by remember { mutableStateOf(false) }
         var showQuickCreateDialog by remember { mutableStateOf(false) }
@@ -233,12 +234,6 @@ class MyListsScreen(
         var pendingDeletionItems by remember { mutableStateOf<List<PersonalListItem>?>(null) }
         var pendingAddChaptersToLists by remember { mutableStateOf<List<Pair<Long, Long>>?>(null) }
         var expandedFolderPicker by remember { mutableStateOf<Pair<WorkbenchEntryUi, ChapterScope>?>(null) }
-
-        // 切页时自动清理选中态，避免跨清单误操作
-        LaunchedEffect(activeTab.tabKey) {
-            selectedIds = emptySet()
-            granularityFilter = WorkbenchGranularityFilter.ALL
-        }
 
         val countByTabKey = remember(allPersonalItems, goodDoujins, readEntries) {
             buildMap<String, Int> {
@@ -1290,7 +1285,13 @@ private fun collapseFolderHits(
                 mangaTitle = entry.mangaTitle,
                 chapterId = orderedChildren.first().chapterId,
                 primaryTitle = displayTitle,
-                secondaryTitle = if (useTranslated && transTitle != null && transTitle != origTitle) origTitle else null,
+                secondaryTitle = if (useTranslated && transTitle != null &&
+                    transTitle != origTitle
+                ) {
+                    origTitle
+                } else {
+                    null
+                },
                 note = group.mapNotNull { it.note.takeIf(String::isNotBlank) }.firstOrNull().orEmpty(),
                 timestamp = group.maxOf { it.timestamp },
                 coverModel = folderCoverUri ?: orderedChildren.first().coverModel,
