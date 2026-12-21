@@ -8,12 +8,14 @@ import eu.kanade.tachiyomi.data.backup.ReadingLedgerBackup
 import eu.kanade.tachiyomi.data.backup.ReadingRestoreContext
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionStore
+import eu.kanade.tachiyomi.data.backup.models.BackupLocalFolder
 import eu.kanade.tachiyomi.data.backup.models.BackupMarks
 import eu.kanade.tachiyomi.data.backup.models.BackupPersonalList
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.LocalFoldersRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MarksRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PersonalListsRestorer
@@ -60,6 +62,7 @@ class BackupRestorer(
     private val decoder: BackupDecoder = BackupDecoder(context),
     private val marksRestorer: MarksRestorer = MarksRestorer(database),
     private val personalListsRestorer: PersonalListsRestorer = PersonalListsRestorer(database),
+    private val localFoldersRestorer: LocalFoldersRestorer = LocalFoldersRestorer(),
     private val historyRepository: HistoryRepository = Injekt.get(),
 ) {
 
@@ -156,6 +159,7 @@ class BackupRestorer(
                     if (options.categories) backup.backupCategories else emptyList(),
                     backup.backupMarks,
                     backup.backupPersonalLists,
+                    backup.backupLocalFolders,
                     readingContext,
                 ).join()
             }
@@ -190,6 +194,7 @@ class BackupRestorer(
         backupCategories: List<BackupCategory>,
         backupMarks: List<BackupMarks>,
         backupPersonalLists: List<BackupPersonalList>,
+        backupLocalFolders: List<BackupLocalFolder>,
         readingContext: ReadingRestoreContext,
     ) = launch {
         var restoredCount = 0
@@ -220,6 +225,7 @@ class BackupRestorer(
         // restored once the mangas above exist again.
         personalListsRestorer(backupPersonalLists)
         marksRestorer(backupMarks, skipLegacyDefaultMarks = backupPersonalLists.isNotEmpty())
+        localFoldersRestorer(backupLocalFolders)
     }
 
     private fun CoroutineScope.restoreAppPreferences(

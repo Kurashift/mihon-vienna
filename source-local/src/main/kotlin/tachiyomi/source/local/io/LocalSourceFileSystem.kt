@@ -70,6 +70,26 @@ class LocalSourceFileSystem(
             ?.takeIf { it.isDirectory }
     }
 
+    /**
+     * Resolves a slash-delimited relative path (2-tier or 3-tier, e.g. `Series/001.cbz`) beneath [baseDir].
+     * Rejects `.` / `..` segments to prevent path traversal.
+     */
+    fun resolveRelativeFile(baseDir: UniFile, relativePath: String): UniFile? {
+        val segments = relativePath.trim().replace('\\', '/').trim('/').split('/')
+            .filter { it.isNotEmpty() }
+        if (segments.isEmpty() || segments.any { it == "." || it == ".." }) return null
+        var current: UniFile = baseDir
+        for (segment in segments) {
+            current = current.findFile(segment) ?: return null
+        }
+        return current
+    }
+
+    fun getRelativeDirectory(relativePath: String): UniFile? {
+        val base = getBaseDirectory() ?: return null
+        return resolveRelativeFile(base, relativePath)?.takeIf { it.isDirectory }
+    }
+
     fun getMangaDirectorySnapshot(name: String): DirectorySnapshot {
         val directory = getMangaDirectory(name)
             ?: return DirectorySnapshot(null, emptyList(), isAccessible = false)
@@ -136,8 +156,8 @@ class LocalSourceFileSystem(
      * entries before constructing File/UniFile objects.
      */
     private fun readDirectTree(baseDirectory: File): DirectTreeListing? {
-        val paths = runFind(baseDirectory, maxDepth = 2)
-            ?: readDirectPathsFallback(baseDirectory, maxDepth = 2)
+        val paths = runFind(baseDirectory, maxDepth = 3)
+            ?: readDirectPathsFallback(baseDirectory, maxDepth = 3)
             ?: return null
         return DirectTreeListing(
             basePath = baseDirectory.absolutePath,

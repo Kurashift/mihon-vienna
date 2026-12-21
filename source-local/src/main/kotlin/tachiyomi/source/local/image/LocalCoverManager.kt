@@ -56,4 +56,42 @@ class LocalCoverManager(
         manga.thumbnail_url = targetFile.uri.toString()
         return targetFile
     }
+
+    /** 查找三层子文件夹（`<作者>/<作品目录>`）内的外部 `cover.*` 封面图。 */
+    fun findFolderCover(folderRelPath: String): UniFile? {
+        val directory = fileSystem.getRelativeDirectory(folderRelPath) ?: return null
+        return fileSystem.getFilesInDirectory(directory)
+            .filter { it.isFile && it.nameWithoutExtension.equals("cover", ignoreCase = true) }
+            .firstOrNull { ImageUtil.isImage(it.name) { it.openInputStream() } }
+    }
+
+    /** 将自定义封面写入三层子文件夹 `<作者>/<作品目录>/cover.jpg`（先删旧 cover.* 避免 SAF 尾部残字节）。 */
+    fun updateFolderCover(folderRelPath: String, bytes: ByteArray): UniFile? {
+        if (bytes.isEmpty()) return null
+        val directory = fileSystem.getRelativeDirectory(folderRelPath) ?: return null
+        val existing = findFolderCover(folderRelPath)
+        val targetFile = if (existing != null) {
+            existing.delete()
+            directory.createFile(DEFAULT_COVER_NAME) ?: findFolderCover(folderRelPath)
+        } else {
+            directory.createFile(DEFAULT_COVER_NAME)
+        } ?: return null
+        targetFile.openOutputStream().use { output ->
+            output.write(bytes)
+        }
+        DiskUtil.createNoMediaFile(directory, context)
+        return targetFile
+    }
+
+    /** 显式还原默认封面时移除三层子文件夹内 `cover.*`。 */
+    fun deleteFolderCover(folderRelPath: String): Boolean {
+        val directory = fileSystem.getRelativeDirectory(folderRelPath) ?: return false
+        var removed = false
+        fileSystem.getFilesInDirectory(directory)
+            .filter { it.isFile && it.nameWithoutExtension.equals("cover", ignoreCase = true) }
+            .forEach { file ->
+                if (file.delete()) removed = true
+            }
+        return removed
+    }
 }

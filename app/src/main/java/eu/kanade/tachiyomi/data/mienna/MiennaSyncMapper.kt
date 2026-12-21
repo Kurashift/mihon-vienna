@@ -95,8 +95,8 @@ object MiennaSyncMapper {
     const val MEMO_KEY_COVER_PAGE_INDEX = "mienna_cover_page_index"
     const val MEMO_KEY_CHAPTER_PREFS_AT = "mienna_chapter_prefs_at"
     const val MEMO_KEY_CUSTOM_ORDER_AT = "mienna_custom_order_at"
-    /** 云中继消费指纹协议版本前缀：升级封面同步能力后自动触发一次对端包重消费以补拉历史漏拉封面。 */
-    const val CLOUD_DIGEST_PROTOCOL_PREFIX = "v2c:"
+    /** 云中继消费指纹协议版本前缀：升级三层子文件夹同步能力后自动触发一次对端包重消费。 */
+    const val CLOUD_DIGEST_PROTOCOL_PREFIX = "v2d:"
 
     private val WORK_URL_REGEX = Regex("""^/api/v1/works/(\d+)$""")
     private val CHAPTER_URL_REGEX = Regex("""^/api/v1/chapters/(\d+)$""")

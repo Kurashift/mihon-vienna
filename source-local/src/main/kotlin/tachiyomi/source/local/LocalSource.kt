@@ -1726,16 +1726,16 @@ class LocalSource(
                 // Uses the chapter metadata cache, so only the archive that actually
                 // contains a ComicInfo.xml is opened (or none, when there isn't one).
                 noXmlFile == null -> {
-                    val chapterFiles = mangaDirFiles.filter(Archive::isChapterEntry)
-                    if (chapterFiles.isEmpty()) return@withIOContext manga
-                    val entries = getChapterIndex(manga, chapterFiles)
+                    val chapterEntries = chapterEntriesOf(mangaDirFiles).entries
+                    if (chapterEntries.isEmpty()) return@withIOContext manga
+                    val entries = getChapterIndex(manga, chapterEntries)
                     val archiveWithComicInfo = entries.firstOrNull { entry ->
-                        entry.hasComicInfo && chapterFiles.any {
-                            it.name.orEmpty() == entry.name && Archive.isSupported(it)
+                        entry.hasComicInfo && chapterEntries.any {
+                            it.relName == entry.name && Archive.isSupported(it.file)
                         }
                     }
                     val copiedFile = archiveWithComicInfo?.let { entry ->
-                        val chapterFile = chapterFiles.first { it.name.orEmpty() == entry.name }
+                        val chapterFile = chapterEntries.first { it.relName == entry.name }.file
                         getComicInfoForChapter(chapterFile) f@{ stream ->
                             return@f copyComicInfoFile(stream, mangaDir)
                         }
@@ -2094,7 +2094,15 @@ class LocalSource(
                                 !lastKnownSinglePages.isConfirmedMissing(lookup)
                         else -> {
                             val candidates = chapterFileNameCandidates(name)
-                            candidates.none { it in names } && !candidates.isConfirmedMissing(lookup)
+                            if (name.contains('/')) {
+                                candidates.none { it in names } &&
+                                    candidates.any { cand ->
+                                        runCatching { fileSystem.resolveRelativeFile(directory, cand)?.exists() == true }
+                                            .getOrDefault(false)
+                                    }
+                            } else {
+                                candidates.none { it in names } && !candidates.isConfirmedMissing(lookup)
+                            }
                         }
                     }
                 }
@@ -2122,30 +2130,28 @@ class LocalSource(
         return null
     }
 
-    private fun readChapterFiles(dir: UniFile, fresh: Boolean = false): List<UniFile> {
-        return fileSystem.getDirectorySnapshot(dir, fresh = fresh).files
-            .filter { entry -> runCatching { Archive.isChapterEntry(entry) }.getOrDefault(false) }
+    private fun readChapterEntries(dir: UniFile, fresh: Boolean = false): List<LocalChapterFileEntry> {
+        return expandChapterFileEntries(fileSystem.getDirectorySnapshot(dir, fresh = fresh).files, fresh = fresh)
     }
 
-    private suspend fun readChapterFilesWithRecovery(
+    private suspend fun readChapterEntriesWithRecovery(
         dir: UniFile,
         knownChapterFileNames: Set<String>,
         initialFiles: List<UniFile>? = null,
-    ): List<UniFile> {
-        var chapterFiles = (initialFiles ?: fileSystem.getFilesInDirectory(dir))
-            .filter { entry -> runCatching { Archive.isChapterEntry(entry) }.getOrDefault(false) }
-        if (chapterFiles.isEmpty()) {
-            chapterFiles = recoverChapterFiles(dir, knownChapterFileNames)
+    ): List<LocalChapterFileEntry> {
+        var chapterEntries = expandChapterFileEntries(initialFiles ?: fileSystem.getFilesInDirectory(dir))
+        if (chapterEntries.isEmpty()) {
+            chapterEntries = recoverChapterEntries(dir, knownChapterFileNames)
         }
         for (retryDelay in EMPTY_DIRECTORY_RETRY_DELAYS) {
-            if (chapterFiles.isNotEmpty()) break
+            if (chapterEntries.isNotEmpty()) break
             delay(retryDelay)
-            chapterFiles = readChapterFiles(dir, fresh = true)
-            if (chapterFiles.isEmpty()) {
-                chapterFiles = recoverChapterFiles(dir, knownChapterFileNames)
+            chapterEntries = readChapterEntries(dir, fresh = true)
+            if (chapterEntries.isEmpty()) {
+                chapterEntries = recoverChapterEntries(dir, knownChapterFileNames)
             }
         }
-        return chapterFiles
+        return chapterEntries
     }
 
     private fun fingerprint(parts: List<String>): String {
@@ -2289,44 +2295,70 @@ class LocalSource(
     )
 
     /**
+     * A concrete local chapter entry under a manga directory, supporting both 2-tier entries
+     * (`relName = "Book.cbz"`, `folderName = null`) and 3-tier episode entries inside a work
+     * container subfolder (`relName = "SeriesDir/001.cbz"`, `folderName = "SeriesDir"`).
+     */
+    private data class LocalChapterFileEntry(
+        val relName: String,
+        val file: UniFile,
+        val folderName: String? = null,
+    )
+
+    /**
      * The chapters a manga folder holds, including the folder-level single chapter that a folder
      * of loose pages stands for.
      *
      * [singleChapterPages] is only filled when the folder has no chapter entry of its own; in the
-     * established two-level layout it stays empty and [chapterFiles] is what it always was.
+     * established two-level / three-level layout it stays empty and [entries] carries all concrete
+     * chapters (2-tier loose archives/image-dirs + 3-tier episodes inside work subfolders).
      */
     private data class ChapterEntries(
-        val chapterFiles: List<UniFile>,
+        val entries: List<LocalChapterFileEntry>,
         val singleChapterPages: List<UniFile>,
     ) {
         val isSingleChapter: Boolean
             get() = singleChapterPages.isNotEmpty()
 
+        /** Top-level work count shown on artist cards: a 3-tier multi-episode folder counts as 1 work. */
         val count: Int
-            get() = if (isSingleChapter) 1 else chapterFiles.size
+            get() = if (isSingleChapter) 1 else topLevelLocalEntryCount(chapterFileNames)
 
         val latestModified: Long
-            get() = (if (isSingleChapter) singleChapterPages else chapterFiles)
-                .maxOfOrNull { file -> runCatching { file.lastModified() }.getOrDefault(0L) } ?: 0L
+            get() = if (isSingleChapter) {
+                singleChapterPages.maxOfOrNull { file -> runCatching { file.lastModified() }.getOrDefault(0L) } ?: 0L
+            } else {
+                entries.maxOfOrNull { entry -> runCatching { entry.file.lastModified() }.getOrDefault(0L) } ?: 0L
+            }
 
         val chapterFileNames: Set<String>
             get() = if (isSingleChapter) {
                 setOf(LOCAL_SINGLE_CHAPTER_NAME)
             } else {
-                chapterFiles.mapTo(linkedSetOf()) { runCatching { it.name.orEmpty() }.getOrDefault("") }
+                entries.mapTo(linkedSetOf()) { it.relName }
             }
 
         /**
          * Whatever backs the chapters, described well enough to notice a page being added to a
-         * flat folder: its pages stand in for the chapter files a two-level folder would list.
+         * flat folder or an episode being added/updated inside a 3-tier work subfolder.
          */
         val fingerprintParts: List<String>
-            get() = (if (isSingleChapter) singleChapterPages else chapterFiles).map { file ->
-                val isDir = runCatching { file.isDirectory }.getOrDefault(false)
-                val size = if (isDir) 0L else runCatching { file.length() }.getOrDefault(0L)
-                val name = runCatching { file.name.orEmpty() }.getOrDefault("")
-                val mtime = runCatching { file.lastModified() }.getOrDefault(0L)
-                "$name|$mtime|$size"
+            get() = if (isSingleChapter) {
+                singleChapterPages.map { file ->
+                    val isDir = runCatching { file.isDirectory }.getOrDefault(false)
+                    val size = if (isDir) 0L else runCatching { file.length() }.getOrDefault(0L)
+                    val name = runCatching { file.name.orEmpty() }.getOrDefault("")
+                    val mtime = runCatching { file.lastModified() }.getOrDefault(0L)
+                    "$name|$mtime|$size"
+                }
+            } else {
+                entries.map { entry ->
+                    val file = entry.file
+                    val isDir = runCatching { file.isDirectory }.getOrDefault(false)
+                    val size = if (isDir) 0L else runCatching { file.length() }.getOrDefault(0L)
+                    val mtime = runCatching { file.lastModified() }.getOrDefault(0L)
+                    "${entry.relName}|$mtime|$size"
+                }
             }
 
         /**
@@ -2340,39 +2372,74 @@ class LocalSource(
             get() = firstPageInReadingOrder(singleChapterPages)
     }
 
-    /**
-     * Resolves one manga folder's chapters, listing the directory first so a folder of loose pages
-     * is recognized without waiting out [EMPTY_DIRECTORY_RETRY_DELAYS].
-     *
-     * The retries exist to survive a document provider that briefly answers with an empty child
-     * list. A flat folder legitimately has no chapter entry, so testing it before the retry loop
-     * is what keeps a single-chapter work from costing 1.25s on every scan; a read that really
-     * came back empty has no pages to prove it is flat and still falls through to the retries.
-     */
+    private fun expandChapterFileEntries(
+        files: List<UniFile>,
+        fresh: Boolean = false,
+    ): List<LocalChapterFileEntry> {
+        val out = ArrayList<LocalChapterFileEntry>(files.size)
+        for (entry in files) {
+            val isChapter = runCatching { Archive.isChapterEntry(entry) }.getOrDefault(false)
+            if (!isChapter) continue
+            val entryName = runCatching { entry.name.orEmpty() }.getOrDefault("")
+            if (entryName.isEmpty()) continue
+            val isDir = runCatching { entry.isDirectory }.getOrDefault(false)
+            if (!isDir) {
+                out.add(LocalChapterFileEntry(relName = entryName, file = entry, folderName = null))
+                continue
+            }
+            // Distinguish a 2-tier pure-image chapter dir from a 3-tier work container subfolder.
+            // A subfolder that contains at least one supported archive/PDF/EPUB or non-dot subdirectory
+            // is treated as a 3-tier work folder; its direct cover.* / loose files are ignored and its
+            // child chapters are emitted with relative path `<subfolder>/<child>` (capped at 3 tiers).
+            val subChildren = runCatching {
+                fileSystem.getDirectorySnapshot(entry, fresh = fresh).files
+            }.getOrDefault(emptyList())
+            val nestedChapters = subChildren.filter { child ->
+                val cname = runCatching { child.name.orEmpty() }.getOrDefault("")
+                if (cname.isEmpty() || cname.startsWith('.')) return@filter false
+                runCatching { Archive.isChapterEntry(child) }.getOrDefault(false)
+            }
+            if (nestedChapters.isNotEmpty()) {
+                for (child in nestedChapters) {
+                    val childName = runCatching { child.name.orEmpty() }.getOrDefault("")
+                    if (childName.isEmpty()) continue
+                    out.add(
+                        LocalChapterFileEntry(
+                            relName = "$entryName/$childName",
+                            file = child,
+                            folderName = entryName,
+                        ),
+                    )
+                }
+            } else {
+                out.add(LocalChapterFileEntry(relName = entryName, file = entry, folderName = null))
+            }
+        }
+        return out
+    }
+
     private suspend fun resolveChapterEntries(
         dir: UniFile,
         knownChapterFileNames: Set<String>,
         files: List<UniFile>,
     ): ChapterEntries {
         val entries = chapterEntriesOf(files)
-        if (entries.isSingleChapter || entries.chapterFiles.isNotEmpty()) return entries
+        if (entries.isSingleChapter || entries.entries.isNotEmpty()) return entries
         return ChapterEntries(
-            chapterFiles = readChapterFilesWithRecovery(dir, knownChapterFileNames, files),
+            entries = readChapterEntriesWithRecovery(dir, knownChapterFileNames, files),
             singleChapterPages = emptyList(),
         )
     }
 
     private fun chapterEntriesOf(files: List<UniFile>): ChapterEntries {
-        val chapterFiles = files.filter { entry ->
-            runCatching { Archive.isChapterEntry(entry) }.getOrDefault(false)
-        }
+        val expanded = expandChapterFileEntries(files)
         // Chapter entries win: a folder that has chapters of its own keeps the layout it has
         // always had, and any loose file next to them belongs to no chapter.
-        return if (chapterFiles.isNotEmpty()) {
-            ChapterEntries(chapterFiles = chapterFiles, singleChapterPages = emptyList())
+        return if (expanded.isNotEmpty()) {
+            ChapterEntries(entries = expanded, singleChapterPages = emptyList())
         } else {
             ChapterEntries(
-                chapterFiles = emptyList(),
+                entries = emptyList(),
                 singleChapterPages = runCatching { loosePages(files) }.getOrDefault(emptyList()),
             )
         }
@@ -2380,20 +2447,17 @@ class LocalSource(
 
     // Chapters
 
-    /**
-     * Returns the cached chapter metadata for a manga, building and persisting it on first
-     * access. As long as every chapter file is unchanged, re-opening a manga or refreshing
-     * its chapters reuses the cache instead of opening every archive again to look for
-     * metadata (ComicInfo.xml / epub metadata).
-     */
-    private suspend fun getChapterIndex(manga: SManga, chapterFiles: List<UniFile>): List<ChapterIndexEntry> {
+    private suspend fun getChapterIndex(
+        manga: SManga,
+        chapterEntries: List<LocalChapterFileEntry>,
+    ): List<ChapterIndexEntry> {
         ensureBaseDirectoryIdentity()
         val cached = chapterIndexMutex.withLock {
             ensureChapterIndexLoaded()
             cachedChapterIndex?.get(manga.url)
         }
         cached?.let { index ->
-            if (index.isValid(chapterFiles)) return index.chapters
+            if (index.isValid(chapterEntries)) return index.chapters
         }
         val buildMutex = chapterIndexBuildMutexes[
             (manga.url.hashCode() and Int.MAX_VALUE) %
@@ -2405,9 +2469,9 @@ class LocalSource(
                 cachedChapterIndex?.get(manga.url)
             }
             previous?.let { index ->
-                if (index.isValid(chapterFiles)) return@build index.chapters
+                if (index.isValid(chapterEntries)) return@build index.chapters
             }
-            val built = ChapterIndex(buildChapterIndex(manga, chapterFiles, previous))
+            val built = ChapterIndex(buildChapterIndex(manga, chapterEntries, previous))
             chapterIndexMutex.withLock {
                 val map = cachedChapterIndex.orEmpty().toMutableMap()
                 map[manga.url] = built
@@ -2436,17 +2500,17 @@ class LocalSource(
 
     private suspend fun buildChapterIndex(
         manga: SManga,
-        chapterFiles: List<UniFile>,
+        chapterEntries: List<LocalChapterFileEntry>,
         previous: ChapterIndex?,
     ): List<ChapterIndexEntry> {
         val coverLookups = Semaphore(MAX_CONCURRENT_COVER_LOOKUPS)
         val previousByName = previous?.chapters.orEmpty().associateBy(ChapterIndexEntry::name)
         return coroutineScope {
-            chapterFiles.map { chapterFile ->
+            chapterEntries.map { entry ->
                 async {
-                    val cached = previousByName[chapterFile.name.orEmpty()]
-                    cached?.takeIf { it.matches(chapterFile) }
-                        ?: coverLookups.withPermit { buildChapterEntry(manga, chapterFile) }
+                    val cached = previousByName[entry.relName]
+                    cached?.takeIf { it.matches(entry.relName, entry.file) }
+                        ?: coverLookups.withPermit { buildChapterEntry(manga, entry.file, entry.relName) }
                 }
             }.awaitAll()
         }
@@ -2504,9 +2568,13 @@ class LocalSource(
         return SafeChapterFileMeta(fileName, isDirectory, lastModified, size, baseName, isEmptyDirect)
     }
 
-    internal fun buildChapterEntry(manga: SManga, chapterFile: UniFile): ChapterIndexEntry {
+    internal fun buildChapterEntry(
+        manga: SManga,
+        chapterFile: UniFile,
+        relNameOverride: String? = null,
+    ): ChapterIndexEntry {
         val meta = readSafeChapterFileMeta(chapterFile)
-        val fileName = meta.fileName
+        val fileName = relNameOverride?.takeIf(String::isNotEmpty) ?: meta.fileName
         val lastModified = meta.lastModified
         val size = meta.size
         var displayName = meta.baseName
@@ -2617,11 +2685,11 @@ class LocalSource(
     private data class ChapterIndex(
         val chapters: List<ChapterIndexEntry>,
     ) {
-        fun isValid(chapterFiles: List<UniFile>): Boolean {
-            if (chapterFiles.size != chapters.size) return false
+        fun isValid(chapterEntries: List<LocalChapterFileEntry>): Boolean {
+            if (chapterEntries.size != chapters.size) return false
             val byName = chapters.associateBy { it.name }
-            return chapterFiles.all { file ->
-                byName[file.name.orEmpty()]?.matches(file) == true
+            return chapterEntries.all { entry ->
+                byName[entry.relName]?.matches(entry.relName, entry.file) == true
             }
         }
     }
@@ -2640,8 +2708,8 @@ class LocalSource(
         val fingerprintPart: String
             get() = "$name|$lastModified|$size"
 
-        fun matches(file: UniFile): Boolean {
-            if (name != file.name.orEmpty() || lastModified != file.lastModified()) return false
+        fun matches(relName: String, file: UniFile): Boolean {
+            if (name != relName || lastModified != file.lastModified()) return false
             return file.isDirectory || size == file.length()
         }
     }
@@ -2779,7 +2847,7 @@ class LocalSource(
         val entries = if (chapterEntries.isSingleChapter) {
             listOf(buildSingleChapterEntry(chapterEntries.singleChapterPages))
         } else {
-            getChapterIndex(manga, chapterEntries.chapterFiles)
+            getChapterIndex(manga, chapterEntries.entries)
         }
         val chapters = entries.map { entry ->
             SChapter.create().apply {
@@ -2861,13 +2929,36 @@ class LocalSource(
      * a directory URI while exact child document URIs remain readable. The persisted name index
      * gives us enough information to resolve those children without scanning or opening archives.
      */
+    private fun recoverChapterEntries(
+        directory: UniFile?,
+        knownNames: Collection<String>,
+    ): List<LocalChapterFileEntry> {
+        directory ?: return emptyList()
+        return knownNames.mapNotNull { knownName ->
+            chapterFileNameCandidates(knownName)
+                .asSequence()
+                .mapNotNull { candidate ->
+                    val file = runCatching { fileSystem.resolveRelativeFile(directory, candidate) }.getOrNull()
+                        ?: return@mapNotNull null
+                    if (runCatching { file.exists() && Archive.isChapterEntry(file) }.getOrDefault(false)) {
+                        val folderName = candidate.substringBefore('/', missingDelimiterValue = "").takeIf(String::isNotEmpty)
+                        LocalChapterFileEntry(relName = candidate, file = file, folderName = folderName)
+                    } else {
+                        null
+                    }
+                }
+                .firstOrNull()
+        }.distinctBy { it.relName }
+    }
+
     private fun recoverChapterFiles(
         directory: UniFile?,
         knownNames: Collection<String>,
     ): List<UniFile> {
         directory ?: return emptyList()
-        return knownNames.mapNotNull { knownName ->
-            chapterFileNameCandidates(knownName)
+        val topNames = knownNames.map { it.substringBefore('/') }.distinct()
+        return topNames.mapNotNull { topName ->
+            chapterFileNameCandidates(topName)
                 .asSequence()
                 .mapNotNull { candidate -> runCatching { directory.findFile(candidate) }.getOrNull() }
                 .firstOrNull { candidate ->
@@ -2929,9 +3020,9 @@ class LocalSource(
             if (isSingleChapterChapter(chapter.url)) {
                 return Format.Directory(mangaDirectory)
             }
-            val chapterName = parts.getOrNull(1)
+            val chapterRelPath = parts.getOrNull(1)
                 ?: throw Exception(context.stringResource(MR.strings.chapter_not_found))
-            return mangaDirectory.findFile(chapterName)
+            return fileSystem.resolveRelativeFile(mangaDirectory, chapterRelPath)
                 ?.let(Format.Companion::valueOf)
                 ?: throw Exception(context.stringResource(MR.strings.chapter_not_found))
         } catch (e: Format.UnknownFormatException) {
@@ -3135,10 +3226,11 @@ class LocalSource(
         const val ORDER_BY_DATE = 1
         const val ORDER_BY_CHAPTER_COUNT = 2
 
-        private const val LISTING_INDEX_VERSION = 4
+        // 5: 3-tier work container folders count as 1 top-level entry per folder on artist cards.
+        private const val LISTING_INDEX_VERSION = 5
 
-        // 5: page counts no longer include leftover thumbnail files such as `.thumb`.
-        private const val CHAPTER_INDEX_VERSION = 5
+        // 6: chapter entries support 3-tier `<subfolder>/<episode>` relative paths.
+        private const val CHAPTER_INDEX_VERSION = 6
         private const val CHAPTER_NAMES_INDEX_VERSION = 2
 
         /**
@@ -3191,12 +3283,17 @@ internal fun shouldReusePersistedListing(
     return !isAccessible || (hasEntries && isFresh)
 }
 
+internal fun topLevelLocalEntryCount(chapterFileNames: Collection<String>): Int {
+    if (chapterFileNames.isEmpty()) return 0
+    return chapterFileNames.mapTo(HashSet()) { it.substringBefore('/') }.size
+}
+
 internal fun resolvedLocalChapterCount(
     scannedChapterFiles: Set<String>?,
     measuredChapterCount: Int,
     previousConfirmedChapterCount: Int? = null,
 ): Int {
-    return scannedChapterFiles?.size
+    return scannedChapterFiles?.let(::topLevelLocalEntryCount)
         ?: measuredChapterCount.takeIf { it > 0 }
         ?: previousConfirmedChapterCount?.takeIf { it > 0 }
         ?: measuredChapterCount

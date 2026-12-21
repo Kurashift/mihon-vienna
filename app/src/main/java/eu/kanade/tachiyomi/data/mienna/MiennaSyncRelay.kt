@@ -179,6 +179,23 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                             updatedAt = w.updatedAt,
                         )
                     }
+                    val peerFolders = env.folders.mapNotNull { f ->
+                        val rel = f.relPath ?: return@mapNotNull null
+                        ServerFolderSnapshot(
+                            syncUid = f.syncUid ?: "",
+                            relPath = rel,
+                            originalTitle = rel.substringAfterLast('/'),
+                            translatedTitle = f.translatedTitle,
+                            titleUpdatedAt = f.titleUpdatedAt ?: 0L,
+                            customCoverHash = f.customCoverHash,
+                            coverSourceChapterRel = f.coverSourceChapterRel,
+                            coverSourcePageIndex = f.coverSourcePageIndex,
+                            customCoverUpdatedAt = f.customCoverUpdatedAt ?: 0L,
+                            customOrder = f.customOrder ?: 0L,
+                            customOrderUpdatedAt = f.customOrderUpdatedAt ?: 0L,
+                            updatedAt = f.updatedAt,
+                        )
+                    }
                     val peerChapters = env.chapters.mapNotNull { c ->
                         val rel = c.relPath ?: return@mapNotNull null
                         ServerChapterSnapshot(
@@ -215,6 +232,7 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                             allChapters = allChapters,
                             historyByChapterId = historyByChapterId,
                             serverWorks = peerWorks,
+                            serverFolders = peerFolders,
                             serverChapters = peerChapters,
                             serverMarks = env.marks,
                             serverCollections = env.collections,
@@ -322,6 +340,7 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                         deviceName = currentPhoneDeviceName(),
                         generatedAt = now,
                         works = outgoing.works,
+                        folders = outgoing.folders,
                         chapters = outgoing.chapters,
                         marks = outgoing.marks,
                         collections = outgoing.collections,
@@ -500,6 +519,23 @@ internal suspend fun MiennaSyncService.runRelayTransportSync(
                 updatedAt = w.updatedAt,
             )
         }
+        val peerFolders = env.folders.mapNotNull { f ->
+            val rel = f.relPath ?: return@mapNotNull null
+            ServerFolderSnapshot(
+                syncUid = f.syncUid ?: "",
+                relPath = rel,
+                originalTitle = rel.substringAfterLast('/'),
+                translatedTitle = f.translatedTitle,
+                titleUpdatedAt = f.titleUpdatedAt ?: 0L,
+                customCoverHash = f.customCoverHash,
+                coverSourceChapterRel = f.coverSourceChapterRel,
+                coverSourcePageIndex = f.coverSourcePageIndex,
+                customCoverUpdatedAt = f.customCoverUpdatedAt ?: 0L,
+                customOrder = f.customOrder ?: 0L,
+                customOrderUpdatedAt = f.customOrderUpdatedAt ?: 0L,
+                updatedAt = f.updatedAt,
+            )
+        }
         val peerChapters = env.chapters.mapNotNull { c ->
             val rel = c.relPath ?: return@mapNotNull null
             ServerChapterSnapshot(
@@ -534,6 +570,7 @@ internal suspend fun MiennaSyncService.runRelayTransportSync(
             allChapters = allChapters,
             historyByChapterId = historyByChapterId,
             serverWorks = peerWorks,
+            serverFolders = peerFolders,
             serverChapters = peerChapters,
             serverMarks = env.marks,
             serverCollections = env.collections,
@@ -582,6 +619,7 @@ internal suspend fun MiennaSyncService.runRelayTransportSync(
         deviceName = currentPhoneDeviceName(),
         generatedAt = now,
         works = outgoing.works,
+        folders = outgoing.folders,
         chapters = outgoing.chapters,
         marks = outgoing.marks,
         collections = outgoing.collections,

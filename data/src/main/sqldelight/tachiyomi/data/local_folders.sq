@@ -1,0 +1,129 @@
+CREATE TABLE local_folders(
+    _id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    manga_id INTEGER NOT NULL,
+    folder_rel_path TEXT NOT NULL UNIQUE,
+    original_title TEXT NOT NULL,
+    translated_title TEXT,
+    title_updated_at INTEGER NOT NULL DEFAULT 0,
+    custom_cover_hash TEXT,
+    cover_source_chapter_rel TEXT,
+    cover_source_page_index INTEGER,
+    custom_cover_updated_at INTEGER NOT NULL DEFAULT 0,
+    custom_order INTEGER NOT NULL DEFAULT 0,
+    custom_order_updated_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(manga_id) REFERENCES mangas(_id) ON DELETE CASCADE
+);
+
+CREATE INDEX local_folders_manga_id_index ON local_folders(manga_id);
+
+getAll:
+SELECT *
+FROM local_folders
+ORDER BY folder_rel_path ASC;
+
+getByMangaId:
+SELECT *
+FROM local_folders
+WHERE manga_id = :mangaId
+ORDER BY custom_order ASC, folder_rel_path ASC;
+
+getByRelPath:
+SELECT *
+FROM local_folders
+WHERE folder_rel_path = :folderRelPath
+LIMIT 1;
+
+watchChanges:
+SELECT count(*) || ':' || coalesce(sum(_id + updated_at + custom_order + custom_cover_updated_at + title_updated_at), 0)
+FROM local_folders;
+
+ensureFolder:
+INSERT INTO local_folders(
+    manga_id,
+    folder_rel_path,
+    original_title,
+    updated_at
+)
+VALUES (:mangaId, :folderRelPath, :originalTitle, :updatedAt)
+ON CONFLICT(folder_rel_path) DO UPDATE SET
+    manga_id = excluded.manga_id,
+    original_title = excluded.original_title;
+
+upsertFull:
+INSERT INTO local_folders(
+    manga_id,
+    folder_rel_path,
+    original_title,
+    translated_title,
+    title_updated_at,
+    custom_cover_hash,
+    cover_source_chapter_rel,
+    cover_source_page_index,
+    custom_cover_updated_at,
+    custom_order,
+    custom_order_updated_at,
+    updated_at
+)
+VALUES (
+    :mangaId,
+    :folderRelPath,
+    :originalTitle,
+    :translatedTitle,
+    :titleUpdatedAt,
+    :customCoverHash,
+    :coverSourceChapterRel,
+    :coverSourcePageIndex,
+    :customCoverUpdatedAt,
+    :customOrder,
+    :customOrderUpdatedAt,
+    :updatedAt
+)
+ON CONFLICT(folder_rel_path) DO UPDATE SET
+    manga_id = excluded.manga_id,
+    original_title = excluded.original_title,
+    translated_title = excluded.translated_title,
+    title_updated_at = excluded.title_updated_at,
+    custom_cover_hash = excluded.custom_cover_hash,
+    cover_source_chapter_rel = excluded.cover_source_chapter_rel,
+    cover_source_page_index = excluded.cover_source_page_index,
+    custom_cover_updated_at = excluded.custom_cover_updated_at,
+    custom_order = excluded.custom_order,
+    custom_order_updated_at = excluded.custom_order_updated_at,
+    updated_at = excluded.updated_at;
+
+updateTranslatedTitle:
+UPDATE local_folders
+SET translated_title = :translatedTitle,
+    title_updated_at = :updatedAt,
+    updated_at = MAX(updated_at, :updatedAt)
+WHERE folder_rel_path = :folderRelPath;
+
+updateCover:
+UPDATE local_folders
+SET custom_cover_hash = :customCoverHash,
+    cover_source_chapter_rel = :coverSourceChapterRel,
+    cover_source_page_index = :coverSourcePageIndex,
+    custom_cover_updated_at = :updatedAt,
+    updated_at = MAX(updated_at, :updatedAt)
+WHERE folder_rel_path = :folderRelPath;
+
+resetCover:
+UPDATE local_folders
+SET custom_cover_hash = NULL,
+    cover_source_chapter_rel = NULL,
+    cover_source_page_index = NULL,
+    custom_cover_updated_at = :updatedAt,
+    updated_at = MAX(updated_at, :updatedAt)
+WHERE folder_rel_path = :folderRelPath;
+
+updateCustomOrder:
+UPDATE local_folders
+SET custom_order = :customOrder,
+    custom_order_updated_at = :updatedAt,
+    updated_at = MAX(updated_at, :updatedAt)
+WHERE folder_rel_path = :folderRelPath;
+
+deleteByRelPath:
+DELETE FROM local_folders
+WHERE folder_rel_path = :folderRelPath;

@@ -6,6 +6,8 @@ import android.os.Build
 import eu.kanade.domain.manga.model.toSManga
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
+import eu.kanade.tachiyomi.data.manga.LocalFolder
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
@@ -71,6 +73,7 @@ internal suspend fun MiennaSyncService.applyIncomingState(
     allChapters: List<Chapter>,
     historyByChapterId: Map<Long, ChapterHistorySummary>,
     serverWorks: List<ServerWorkSnapshot>,
+    serverFolders: List<ServerFolderSnapshot> = emptyList(),
     serverChapters: List<ServerChapterSnapshot>,
     serverMarks: List<MarkSyncRecord>,
     serverCollections: List<CollectionSyncRecord>,
@@ -104,6 +107,11 @@ internal suspend fun MiennaSyncService.applyIncomingState(
         coverDownloader = coverDownloader,
         unmatched = unmatched,
     )
+    val folderApply = applyServerFolders(
+        mangaLookup = workApply.lookupByKey,
+        serverFolders = serverFolders,
+        coverDownloader = coverDownloader,
+    )
     val chapterApply = applyServerChapters(
         localChapters = freshChapters,
         mangaById = mangaById,
@@ -114,13 +122,14 @@ internal suspend fun MiennaSyncService.applyIncomingState(
         coverDownloader = coverDownloader,
         unmatched = unmatched,
     )
-    val worksUpdated = workApply.updatedCount
+    val worksUpdated = workApply.updatedCount + folderApply.updatedCount
     val chaptersUpdated = chapterApply.updatedCount
-    val translationsUpdated = chapterApply.translationsUpdated
+    val translationsUpdated = chapterApply.translationsUpdated + folderApply.translationsUpdated
     val matchedMangaByKey = workApply.lookupByKey
     val matchedChapterByKey = chapterApply.lookupByKey
-    val coversUpdated = workApply.coversUpdated + chapterApply.coversUpdated
-    val failedCoverDownloads = workApply.failedCoverDownloads + chapterApply.failedCoverDownloads
+    val coversUpdated = workApply.coversUpdated + folderApply.coversUpdated + chapterApply.coversUpdated
+    val failedCoverDownloads =
+        workApply.failedCoverDownloads + folderApply.failedCoverDownloads + chapterApply.failedCoverDownloads
     val marksUpdated = applyServerMarks(
         serverMarks = serverMarks,
         mangaById = mangaById,
@@ -165,6 +174,158 @@ internal suspend fun MiennaSyncService.applyIncomingState(
         coversUpdated = coversUpdated,
         failedCoverDownloads = failedCoverDownloads,
         unmatchedDetails = unmatched,
+    )
+}
+
+internal data class FolderApplyResult(
+    val updatedCount: Int,
+    val translationsUpdated: Int,
+    val coversUpdated: Int,
+    val failedCoverDownloads: Int,
+)
+
+internal suspend fun MiennaSyncService.applyServerFolders(
+    mangaLookup: Map<String, List<Manga>>,
+    serverFolders: List<ServerFolderSnapshot>,
+    coverDownloader: (String) -> ByteArray?,
+): FolderApplyResult {
+    val store = localFolderStore ?: return FolderApplyResult(0, 0, 0, 0)
+    if (serverFolders.isEmpty()) return FolderApplyResult(0, 0, 0, 0)
+
+    val now = System.currentTimeMillis()
+    val localSource = sourceManager?.get(LocalSource.ID) as? LocalSource
+    var updatedCount = 0
+    var translationsUpdated = 0
+    var coversUpdated = 0
+    var failedCoverDownloads = 0
+
+    for (sf in serverFolders) {
+        if (sf.deletedAt != null) continue
+        val normRel = MiennaSyncMapper.normalizeRelPath(sf.relPath)
+        val slashIdx = normRel.indexOf('/')
+        if (slashIdx <= 0) continue
+        val workRel = normRel.substring(0, slashIdx)
+        val folderName = normRel.substring(slashIdx + 1)
+
+        val targetManga = mangaLookup["rel:$workRel"]?.firstOrNull { it.source == LocalSource.ID }
+            ?: sf.workSyncUid.takeIf { it.isNotEmpty() }?.let { uid ->
+                mangaLookup["uid:$uid"]?.firstOrNull { it.source == LocalSource.ID }
+            }
+            ?: continue
+
+        val local = store.getByRelPath(normRel)
+        val remoteRowTs = MiennaSyncMapper.clampRemoteTs(sf.updatedAt, now)
+        val remoteTitleTs = MiennaSyncMapper.clampRemoteTs(
+            sf.titleUpdatedAt.takeIf { it > 0L } ?: remoteRowTs,
+            now,
+        )
+        val effLocalTitleTs = local?.let { if (it.titleUpdatedAt > 0L) it.titleUpdatedAt else it.updatedAt } ?: 0L
+
+        val localTrans = local?.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val remoteTrans = sf.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
+        var changed = false
+
+        val (mergedTrans, mergedTitleTs) = when {
+            localTrans == null && remoteTrans != null -> {
+                changed = true
+                translationsUpdated += 1
+                remoteTrans to maxOf(effLocalTitleTs, remoteTitleTs)
+            }
+            localTrans != null && remoteTrans != null && remoteTitleTs > effLocalTitleTs && localTrans != remoteTrans -> {
+                changed = true
+                translationsUpdated += 1
+                remoteTrans to remoteTitleTs
+            }
+            else -> localTrans to effLocalTitleTs
+        }
+
+        val remoteCoverHash = sf.customCoverHash?.trim()?.takeIf { it.isNotEmpty() }
+        val remoteCoverRel = sf.coverSourceChapterRel?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }
+        val remoteCoverPage = sf.coverSourcePageIndex?.takeIf { it >= 0L }
+        val remoteCoverTs = MiennaSyncMapper.clampRemoteTs(sf.customCoverUpdatedAt, now)
+        val hasRemoteCover = remoteCoverHash != null || (remoteCoverRel != null && remoteCoverPage != null)
+        val localCoverTs = local?.customCoverUpdatedAt ?: 0L
+
+        var mergedCoverHash = local?.customCoverHash
+        var mergedCoverRel = local?.coverSourceChapterRel
+        var mergedCoverPage = local?.coverSourcePageIndex
+        var mergedCoverTs = localCoverTs
+
+        if (hasRemoteCover && remoteCoverTs > localCoverTs) {
+            var bytes: ByteArray? = null
+            if (remoteCoverRel != null && remoteCoverPage != null && localSource != null) {
+                bytes = runCatching {
+                    localSource.extractChapterPageBytes(remoteCoverRel, remoteCoverPage.toInt())
+                }.getOrNull()
+            }
+            if (bytes == null && remoteCoverHash != null) {
+                bytes = runCatching { coverDownloader(remoteCoverHash) }.getOrNull()
+            }
+            if (bytes != null && bytes.isNotEmpty()) {
+                runCatching { localCoverManager?.updateFolderCover(normRel, bytes) }
+                mergedCoverHash = remoteCoverHash
+                mergedCoverRel = remoteCoverRel
+                mergedCoverPage = remoteCoverPage
+                mergedCoverTs = remoteCoverTs
+                changed = true
+                coversUpdated += 1
+            } else {
+                failedCoverDownloads += 1
+            }
+        } else if (!hasRemoteCover && remoteCoverTs > 0L && remoteCoverTs > localCoverTs) {
+            runCatching { localCoverManager?.deleteFolderCover(normRel) }
+            if (mergedCoverHash != null || mergedCoverRel != null || mergedCoverTs > 0L) {
+                mergedCoverHash = null
+                mergedCoverRel = null
+                mergedCoverPage = null
+                mergedCoverTs = remoteCoverTs
+                changed = true
+                coversUpdated += 1
+            }
+        }
+
+        val remoteOrderTs = MiennaSyncMapper.clampRemoteTs(sf.customOrderUpdatedAt, now)
+        val localOrder = local?.customOrder ?: 0L
+        val localOrderTs = local?.customOrderUpdatedAt ?: 0L
+        val (mergedOrder, mergedOrderTs) = when {
+            remoteOrderTs > localOrderTs -> {
+                if (sf.customOrder != localOrder) changed = true
+                sf.customOrder to remoteOrderTs
+            }
+            sf.customOrder > 0L && localOrder == 0L && localOrderTs == 0L -> {
+                changed = true
+                sf.customOrder to maxOf(remoteOrderTs, remoteRowTs)
+            }
+            else -> localOrder to localOrderTs
+        }
+
+        if (changed || local == null) {
+            store.upsertFull(
+                LocalFolder(
+                    id = local?.id ?: 0L,
+                    mangaId = targetManga.id,
+                    folderRelPath = normRel,
+                    originalTitle = sf.originalTitle.ifBlank { folderName },
+                    translatedTitle = mergedTrans,
+                    titleUpdatedAt = mergedTitleTs,
+                    customCoverHash = mergedCoverHash,
+                    coverSourceChapterRel = mergedCoverRel,
+                    coverSourcePageIndex = mergedCoverPage,
+                    customCoverUpdatedAt = mergedCoverTs,
+                    customOrder = mergedOrder,
+                    customOrderUpdatedAt = mergedOrderTs,
+                    updatedAt = maxOf(local?.updatedAt ?: 0L, remoteRowTs, mergedTitleTs, mergedCoverTs, mergedOrderTs),
+                ),
+            )
+            if (changed) updatedCount += 1
+        }
+    }
+
+    return FolderApplyResult(
+        updatedCount = updatedCount,
+        translationsUpdated = translationsUpdated,
+        coversUpdated = coversUpdated,
+        failedCoverDownloads = failedCoverDownloads,
     )
 }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Save
@@ -34,12 +35,14 @@ fun ReaderPageActionsDialog(
     onDismissRequest: () -> Unit,
     onSetAsCover: () -> Unit,
     onSetAsChapterCover: (() -> Unit)? = null,
+    onSetAsFolderCover: (() -> Unit)? = null,
     onShare: (Boolean) -> Unit,
     onSave: () -> Unit,
     onDelete: (() -> Unit)? = null,
 ) {
     var showSetCoverDialog by remember { mutableStateOf(false) }
     var showSetChapterCoverDialog by remember { mutableStateOf(false) }
+    var showSetFolderCoverDialog by remember { mutableStateOf(false) }
 
     val rowLabelStyle = MaterialTheme.typography.labelSmall
     val rowContentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
@@ -179,6 +182,18 @@ fun ReaderPageActionsDialog(
                     }
                 }
             }
+            if (onSetAsFolderCover != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall)) {
+                    ActionButton(
+                        modifier = Modifier.weight(1f),
+                        title = "设为作品文件夹封面",
+                        icon = Icons.Outlined.FolderSpecial,
+                        onClick = { showSetFolderCoverDialog = true },
+                        labelStyle = rowLabelStyle,
+                        contentPadding = rowContentPadding,
+                    )
+                }
+            }
         }
     }
 
@@ -202,6 +217,17 @@ fun ReaderPageActionsDialog(
                 onDismissRequest()
             },
             onDismiss = { showSetChapterCoverDialog = false },
+        )
+    }
+    if (showSetFolderCoverDialog) {
+        SetCoverDialog(
+            text = "将该页设为所属作品文件夹的封面？",
+            onConfirm = {
+                onSetAsFolderCover?.invoke()
+                showSetFolderCoverDialog = false
+                onDismissRequest()
+            },
+            onDismiss = { showSetFolderCoverDialog = false },
         )
     }
 }

@@ -36,6 +36,8 @@ import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
+import eu.kanade.tachiyomi.data.manga.LocalFolder
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalList
@@ -152,6 +154,7 @@ class MangaViewModel(
     private val mangaRepository: MangaRepository = Injekt.get(),
     private val personalListStore: PersonalListStore = Injekt.get(),
     private val goodDoujinStore: GoodDoujinStore = Injekt.get(),
+    private val localFolderStore: LocalFolderStore? = runCatching { Injekt.get<LocalFolderStore>() }.getOrNull(),
     private val undoPill: UndoPillService = Injekt.get(),
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     private val localRandomScope: LocalRandomScope = Injekt.get(),
@@ -297,6 +300,19 @@ class MangaViewModel(
                 }
         }
 
+        val folderStore = localFolderStore
+        if (folderStore != null) {
+            viewModelScope.launch(Dispatchers.IO + subscriberGate) {
+                folderStore.folders
+                    .pausedWhileUnsubscribed()
+                    .map { all -> all.filter { it.mangaId == mangaId } }
+                    .distinctUntilChanged()
+                    .collectLatest { folders ->
+                        updateSuccessState { it.copy(localFolders = folders) }
+                    }
+            }
+        }
+
         viewModelScope.launch(Dispatchers.IO + subscriberGate) {
             combine(
                 getMangaAndChapters.subscribe(mangaId, applyScanlatorFilter = true).distinctUntilChanged(),
@@ -310,6 +326,15 @@ class MangaViewModel(
                     _mangaMissing.emit(Unit)
                 }
                 .collectLatest { (manga, chapters) ->
+                    if (manga.isLocal() && localFolderStore != null) {
+                        runCatching {
+                            localFolderStore.ensureFoldersForChapters(
+                                mangaId = manga.id,
+                                mangaUrl = manga.url,
+                                chapterUrls = chapters.map(Chapter::url),
+                            )
+                        }
+                    }
                     updateSuccessState {
                         it.copy(
                             manga = manga,
@@ -402,6 +427,7 @@ class MangaViewModel(
                     mangaPersonalListBadges = initialLists.mangaBadges,
                     chapterPersonalLists = initialLists.chapterLists,
                     goodDoujinChapterIds = goodDoujinStore.marks.value.chapterIdsOf(mangaId),
+                    localFolders = localFolderStore?.folders?.value?.filter { it.mangaId == mangaId }.orEmpty(),
                     availableScanlators = getAvailableScanlators.await(mangaId),
                     excludedScanlators = getExcludedScanlators.await(mangaId),
                     isRefreshingData = needRefreshInfo || needRefreshChapter,
@@ -1746,6 +1772,77 @@ class MangaViewModel(
         }
     }
 
+    /** 更新三层作品子文件夹的独立中文译名（留空即恢复原目录名）。 */
+    fun updateFolderTranslatedTitle(folderRelPath: String, translatedTitle: String) {
+        val currentManga = successState?.manga ?: return
+        val store = localFolderStore ?: return
+        if (!currentManga.isLocal()) return
+        viewModelScope.launchIO {
+            store.setTranslatedTitle(
+                mangaId = currentManga.id,
+                folderRelPath = folderRelPath,
+                translatedTitle = translatedTitle,
+            )
+            runCatching {
+                Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
+                    .markLocalDirtyAndScheduleSync()
+            }
+        }
+    }
+
+    /** 从系统相册/文件选择器为三层作品子文件夹设置自定义封面（落盘 cover.jpg）。 */
+    fun updateFolderCoverFromUri(folderRelPath: String, uri: Uri) {
+        val currentManga = successState?.manga ?: return
+        val store = localFolderStore ?: return
+        if (!currentManga.isLocal()) return
+        viewModelScope.launchIO {
+            try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes == null || bytes.isEmpty()) return@launchIO
+                val coverManager = Injekt.get<tachiyomi.source.local.image.LocalCoverManager>()
+                val saved = coverManager.updateFolderCover(folderRelPath, bytes) ?: return@launchIO
+                val sha256 = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(bytes)
+                    .joinToString("") { "%02x".format(it) }
+                store.setCustomCover(
+                    mangaId = currentManga.id,
+                    folderRelPath = folderRelPath,
+                    customCoverHash = sha256,
+                    coverSourceChapterRel = null,
+                    coverSourcePageIndex = null,
+                )
+                runCatching {
+                    Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
+                        .markLocalDirtyAndScheduleSync()
+                }
+                logcat(LogPriority.DEBUG) { "Updated folder cover ${saved.uri} for $folderRelPath" }
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Failed to update folder cover for $folderRelPath" }
+            }
+        }
+    }
+
+    /** 显式还原三层作品子文件夹默认封面（删除磁盘 cover.* 并清空自定义封面元信息）。 */
+    fun resetFolderCover(folderRelPath: String) {
+        val currentManga = successState?.manga ?: return
+        val store = localFolderStore ?: return
+        if (!currentManga.isLocal()) return
+        viewModelScope.launchIO {
+            runCatching {
+                Injekt.get<tachiyomi.source.local.image.LocalCoverManager>()
+                    .deleteFolderCover(folderRelPath)
+            }
+            store.resetCustomCover(
+                mangaId = currentManga.id,
+                folderRelPath = folderRelPath,
+            )
+            runCatching {
+                Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
+                    .markLocalDirtyAndScheduleSync()
+            }
+        }
+    }
+
     sealed interface State {
         @Immutable
         data object Loading : State
@@ -1761,6 +1858,7 @@ class MangaViewModel(
             val mangaPersonalListBadges: List<Pair<PersonalList, String>> = emptyList(),
             val chapterPersonalLists: Map<Long, List<PersonalList>> = emptyMap(),
             val goodDoujinChapterIds: Set<Long>,
+            val localFolders: List<LocalFolder> = emptyList(),
             val availableScanlators: Set<String>,
             val excludedScanlators: Set<String>,
             val trackingCount: Int = 0,

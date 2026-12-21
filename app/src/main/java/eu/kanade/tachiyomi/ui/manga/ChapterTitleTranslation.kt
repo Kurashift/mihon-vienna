@@ -184,7 +184,10 @@ internal object ChapterTitleTranslationCodec {
     ): List<Chapter> {
         val currentUrls = diskFileNames.mapTo(hashSetOf()) { fileName -> "$mangaUrl/$fileName" }
         val known = dbChapters.filter { it.url in currentUrls }
-        val knownFileNames = known.mapTo(hashSetOf()) { it.url.substringAfterLast('/') }
+        val knownPrefix = "$mangaUrl/"
+        val knownFileNames = known.mapTo(hashSetOf()) {
+            if (it.url.startsWith(knownPrefix)) it.url.removePrefix(knownPrefix) else it.url.substringAfterLast('/')
+        }
         val missing = diskFileNames
             .filterNot { it in knownFileNames }
             .sortedWith { a, b -> chapterBaseName(a).compareToCaseInsensitiveNaturalOrder(chapterBaseName(b)) }
@@ -273,9 +276,14 @@ internal object ChapterTitleTranslationCodec {
                     else -> {
                         // No row yet. Only a file the scan confirmed in this very folder may be
                         // materialized, so a hand-edited template cannot invent chapters.
-                        val fileName = entry.originalUrl.substringAfterLast('/')
-                        val folder = entry.originalUrl.substringBeforeLast('/', "")
-                        val onDisk = fileName.isNotEmpty() && folder == mangaUrl && fileName in diskFileNames
+                        // 支持 2 层（Author/file.cbz）与 3 层（Author/WorkFolder/ep.cbz）相对路径。
+                        val expectedPrefix = "$mangaUrl/"
+                        val fileName = if (entry.originalUrl.startsWith(expectedPrefix)) {
+                            entry.originalUrl.removePrefix(expectedPrefix)
+                        } else {
+                            ""
+                        }
+                        val onDisk = fileName.isNotEmpty() && fileName in diskFileNames
                         if (!onDisk || !claimedPendingKeys.add("$mangaUrl/$fileName")) {
                             ignoredCount++
                             null

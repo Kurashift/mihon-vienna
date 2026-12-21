@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +49,7 @@ import eu.kanade.presentation.manga.components.DotSeparatorText
 import eu.kanade.presentation.manga.components.MangaCover
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import eu.kanade.presentation.util.formatChapterNumber
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.util.lang.toTimestampString
 import kotlinx.coroutines.launch
 import tachiyomi.domain.history.model.HistoryWithRelations
@@ -57,6 +59,8 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.selectedBackground
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.image.LocalChapterCover
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import kotlin.math.roundToInt
 
 private val HistoryItemHeight = 96.dp
@@ -180,7 +184,21 @@ fun HistoryItem(
             } else {
                 history.coverData
             }
-            val title = if (isLocal) history.chapterDisplayName else history.title
+            val localFolderStore = remember { runCatching { Injekt.get<LocalFolderStore>() }.getOrNull() }
+            val localFolders by (localFolderStore?.folders ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) })
+                .collectAsState()
+            val title = if (isLocal) {
+                val folderRel = LocalFolderStore.extractFolderRelPathFromChapterUrl(history.chapterUrl)
+                if (folderRel != null) {
+                    val folderTitle = localFolders.firstOrNull { it.folderRelPath == folderRel }?.displayTitle
+                        ?: folderRel.substringAfterLast('/')
+                    "$folderTitle · ${history.chapterDisplayName}"
+                } else {
+                    history.chapterDisplayName
+                }
+            } else {
+                history.title
+            }
             MangaCover.Book(
                 modifier = Modifier.fillMaxHeight(),
                 data = cover,

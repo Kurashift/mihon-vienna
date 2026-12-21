@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -28,12 +30,15 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.RemoveDone
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -87,6 +92,8 @@ import eu.kanade.presentation.mylists.rememberMyListExportLauncher
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
+import eu.kanade.tachiyomi.data.manga.LocalFolder
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.manga.PersonalListItem
@@ -149,6 +156,7 @@ private data class LocalReadEntry(
 private data class GoodDoujinChapterMeta(
     val cover: LocalChapterCover,
     val translatedName: String?,
+    val chapterUrl: String,
 )
 
 /**
@@ -169,6 +177,7 @@ class MyListsScreen(
 
         val personalListStore = remember { Injekt.get<PersonalListStore>() }
         val goodDoujinStore = remember { Injekt.get<GoodDoujinStore>() }
+        val localFolderStore = remember { Injekt.get<LocalFolderStore>() }
         val database = remember { Injekt.get<Database>() }
         val basePreferences = remember { Injekt.get<BasePreferences>() }
         val undoPill = remember { Injekt.get<UndoPillService>() }
@@ -179,6 +188,7 @@ class MyListsScreen(
         val customLists by personalListStore.lists.collectAsState()
         val allPersonalItems by personalListStore.items.collectAsState()
         val goodDoujins by goodDoujinStore.marks.collectAsState()
+        val localFolders by localFolderStore.folders.collectAsState()
         val readEntries by remember(database) {
             database.chaptersQueries
                 .getReadChaptersBySource(LocalSource.ID, ::mapReadLocalEntry)
@@ -222,6 +232,7 @@ class MyListsScreen(
         var editingNoteItem by remember { mutableStateOf<PersonalListItem?>(null) }
         var pendingDeletionItems by remember { mutableStateOf<List<PersonalListItem>?>(null) }
         var pendingAddChaptersToLists by remember { mutableStateOf<List<Pair<Long, Long>>?>(null) }
+        var expandedFolderPicker by remember { mutableStateOf<Pair<WorkbenchEntryUi, ChapterScope>?>(null) }
 
         // 切页时自动清理选中态，避免跨清单误操作
         LaunchedEffect(activeTab.tabKey) {
@@ -247,6 +258,7 @@ class MyListsScreen(
             goodDoujins,
             goodDoujinMetaByChapterId,
             readEntries,
+            localFolders,
             query,
             granularityFilter,
             sortMode,
@@ -258,6 +270,7 @@ class MyListsScreen(
                 goodDoujins = goodDoujins,
                 goodDoujinMetaByChapterId = goodDoujinMetaByChapterId,
                 readEntries = readEntries,
+                localFolders = localFolders,
                 query = myListSearchQuery(query),
                 granularityFilter = granularityFilter,
                 sortMode = sortMode,
@@ -592,6 +605,7 @@ class MyListsScreen(
                             goodDoujins,
                             goodDoujinMetaByChapterId,
                             readEntries,
+                            localFolders,
                             query,
                             sortMode,
                             localDisplayMode,
@@ -602,6 +616,7 @@ class MyListsScreen(
                                 goodDoujins = goodDoujins,
                                 goodDoujinMetaByChapterId = goodDoujinMetaByChapterId,
                                 readEntries = readEntries,
+                                localFolders = localFolders,
                                 query = myListSearchQuery(query),
                                 granularityFilter = WorkbenchGranularityFilter.ALL,
                                 sortMode = sortMode,
@@ -631,7 +646,9 @@ class MyListsScreen(
                         emptyRes = emptyRes,
                         contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
                         onEntryClick = { entry ->
-                            if (entry.isWorkLevel || entry.chapterId == null) {
+                            if (entry.collapsedChildren.isNotEmpty()) {
+                                expandedFolderPicker = entry to scopeForTab
+                            } else if (entry.isWorkLevel || entry.chapterId == null) {
                                 openManga(navigator, scope, context, entry.mangaId, scopeForTab)
                             } else {
                                 openChapterReader(
@@ -785,6 +802,72 @@ class MyListsScreen(
                 },
             )
         }
+
+        expandedFolderPicker?.let { (folderEntry, scopeForFolder) ->
+            AlertDialog(
+                onDismissRequest = { expandedFolderPicker = null },
+                title = {
+                    Column {
+                        Text(
+                            text = folderEntry.primaryTitle,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${folderEntry.mangaTitle} · ${folderEntry.folderBadgeText.orEmpty()}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                text = {
+                    LazyColumn {
+                        items(folderEntry.collapsedChildren, key = { it.key }) { child ->
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        text = child.primaryTitle,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                supportingContent = child.note.takeIf { it.isNotBlank() }?.let { note ->
+                                    { Text(text = note, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                },
+                                modifier = Modifier.clickable {
+                                    expandedFolderPicker = null
+                                    val cid = child.chapterId
+                                    if (cid != null) {
+                                        openChapterReader(
+                                            context = context,
+                                            scope = scope,
+                                            mangaId = child.mangaId,
+                                            chapterId = cid,
+                                            startFromBeginning = activeTab is MyListTab.ReadReview,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            expandedFolderPicker = null
+                            openManga(navigator, scope, context, folderEntry.mangaId, scopeForFolder)
+                        },
+                    ) {
+                        Text("打开作者页")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { expandedFolderPicker = null }) {
+                        Text("关闭")
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -924,6 +1007,7 @@ private fun buildEntriesForTab(
     goodDoujins: List<MangaMark>,
     goodDoujinMetaByChapterId: Map<Long, GoodDoujinChapterMeta>,
     readEntries: List<LocalReadEntry>,
+    localFolders: List<LocalFolder>,
     query: String,
     granularityFilter: WorkbenchGranularityFilter,
     sortMode: WorkbenchSortMode,
@@ -1017,6 +1101,11 @@ private fun buildEntriesForTab(
                             isWorkLevel = false,
                             isLocal = item.isLocal,
                             accentColor = accent,
+                            folderRelPath = if (item.isLocal && item.chapterUrl != null) {
+                                LocalFolderStore.extractFolderRelPathFromChapterUrl(item.chapterUrl)
+                            } else {
+                                null
+                            },
                         )
                     }
                 }
@@ -1055,6 +1144,7 @@ private fun buildEntriesForTab(
                         coverModel = meta?.cover,
                         isWorkLevel = false,
                         isLocal = true,
+                        folderRelPath = meta?.chapterUrl?.let(LocalFolderStore::extractFolderRelPathFromChapterUrl),
                     )
                 }
                 .toList()
@@ -1097,26 +1187,91 @@ private fun buildEntriesForTab(
                         ),
                         isWorkLevel = false,
                         isLocal = true,
+                        folderRelPath = LocalFolderStore.extractFolderRelPathFromChapterUrl(item.chapterUrl),
                     )
                 }
                 .toList()
         }
     }
 
+    val collapsed = collapseFolderHits(raw, localFolders, localDisplayMode)
+
     return when (sortMode) {
-        WorkbenchSortMode.RECENT -> raw.sortedByDescending { it.timestamp }
-        WorkbenchSortMode.TITLE -> raw.sortedBy { it.primaryTitle.lowercase() }
+        WorkbenchSortMode.RECENT -> collapsed.sortedByDescending { it.timestamp }
+        WorkbenchSortMode.TITLE -> collapsed.sortedBy { it.primaryTitle.lowercase() }
         WorkbenchSortMode.BY_MANGA -> {
-            val latestByManga = raw.groupBy { it.mangaId }.mapValues { (_, list) ->
+            val latestByManga = collapsed.groupBy { it.mangaId }.mapValues { (_, list) ->
                 list.maxOf { it.timestamp }
             }
-            raw.sortedWith(
+            collapsed.sortedWith(
                 compareByDescending<WorkbenchEntryUi> { latestByManga[it.mangaId] ?: 0L }
                     .thenBy { !it.isWorkLevel }
                     .thenByDescending { it.timestamp },
             )
         }
     }
+}
+
+/**
+ * 清单/珍藏/已读完列表同一三层作品文件夹命中 ≥2 话时折叠为 1 张带「命中 N 话」角标的卡片，
+ * 点开弹出选话列表；单话命中则保持直出单话卡片。
+ */
+private fun collapseFolderHits(
+    entries: List<WorkbenchEntryUi>,
+    localFolders: List<LocalFolder>,
+    localDisplayMode: Long,
+): List<WorkbenchEntryUi> {
+    if (entries.size < 2) return entries
+    val folderMetaByRel = localFolders.associateBy { it.folderRelPath }
+    val useTranslated = localDisplayMode == tachiyomi.domain.manga.model.Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
+        localDisplayMode == tachiyomi.domain.manga.model.Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
+    val coverManager = runCatching { Injekt.get<tachiyomi.source.local.image.LocalCoverManager>() }.getOrNull()
+
+    val hitsByFolder = LinkedHashMap<String, MutableList<WorkbenchEntryUi>>()
+    for (entry in entries) {
+        val rel = entry.folderRelPath
+        if (!entry.isWorkLevel && !rel.isNullOrBlank()) {
+            hitsByFolder.getOrPut(rel) { ArrayList() }.add(entry)
+        }
+    }
+    val emittedFolders = HashSet<String>()
+    val result = ArrayList<WorkbenchEntryUi>(entries.size)
+    for (entry in entries) {
+        val rel = entry.folderRelPath
+        val group = if (!entry.isWorkLevel && !rel.isNullOrBlank()) hitsByFolder[rel] else null
+        if (group == null || group.size < 2) {
+            result.add(entry)
+            continue
+        }
+        if (!emittedFolders.add(rel!!)) continue
+        val meta = folderMetaByRel[rel]
+        val origTitle = meta?.originalTitle?.takeIf { it.isNotBlank() } ?: rel.substringAfterLast('/')
+        val transTitle = meta?.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val displayTitle = if (useTranslated) transTitle ?: origTitle else origTitle
+        val folderCoverUri = runCatching { coverManager?.findFolderCover(rel)?.uri }.getOrNull()
+        val orderedChildren = group.sortedBy { it.primaryTitle.lowercase() }
+        result.add(
+            WorkbenchEntryUi(
+                key = "folder-group-${entry.mangaId}-$rel",
+                selectionId = orderedChildren.first().selectionId,
+                mangaId = entry.mangaId,
+                mangaTitle = entry.mangaTitle,
+                chapterId = orderedChildren.first().chapterId,
+                primaryTitle = displayTitle,
+                secondaryTitle = if (useTranslated && transTitle != null && transTitle != origTitle) origTitle else null,
+                note = group.mapNotNull { it.note.takeIf(String::isNotBlank) }.firstOrNull().orEmpty(),
+                timestamp = group.maxOf { it.timestamp },
+                coverModel = folderCoverUri ?: orderedChildren.first().coverModel,
+                isWorkLevel = false,
+                isLocal = true,
+                accentColor = entry.accentColor,
+                folderRelPath = rel,
+                folderBadgeText = "命中 ${group.size} 话",
+                collapsedChildren = orderedChildren,
+            ),
+        )
+    }
+    return result
 }
 
 @Composable
@@ -1141,6 +1296,7 @@ private fun rememberGoodDoujinMeta(marks: List<MangaMark>): Map<Long, GoodDoujin
                             ),
                         ),
                         translatedName = chapter.translatedName,
+                        chapterUrl = chapter.url,
                     )
                 }
         }

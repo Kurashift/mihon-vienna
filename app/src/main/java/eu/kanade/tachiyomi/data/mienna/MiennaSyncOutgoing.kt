@@ -75,6 +75,48 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         buildOutgoingWorkDelta(manga, since, coverBytesByHash)
     }
 
+    // 三层本地作品子文件夹元数据（译名、自定义封面哈希/页指针、顶层手动排序）
+    val folders = ArrayList<FolderSyncDelta>()
+    val folderStore = localFolderStore
+    if (folderStore != null) {
+        val allFolders = runCatching { folderStore.getAll() }.getOrDefault(emptyList())
+        for (folder in allFolders) {
+            if (since > 0L && folder.updatedAt <= since) continue
+            var coverHash = folder.customCoverHash?.trim()?.takeIf { it.isNotEmpty() }
+            if (coverHash != null && coverHash !in coverBytesByHash) {
+                val diskFile = runCatching { localCoverManager?.findFolderCover(folder.folderRelPath) }.getOrNull()
+                val rawBytes = diskFile?.let { f -> runCatching { f.openInputStream().use { it.readBytes() } }.getOrNull() }
+                val webp = rawBytes?.let { encodeLightweightCoverWebp(it) }
+                if (webp != null && webp.isNotEmpty()) {
+                    coverBytesByHash.putIfAbsent(coverHash, webp)
+                }
+            } else if (coverHash == null) {
+                val diskFile = runCatching { localCoverManager?.findFolderCover(folder.folderRelPath) }.getOrNull()
+                val rawBytes = diskFile?.let { f -> runCatching { f.openInputStream().use { it.readBytes() } }.getOrNull() }
+                val webp = rawBytes?.let { encodeLightweightCoverWebp(it) }
+                if (webp != null && webp.isNotEmpty()) {
+                    val h = MiennaSyncMapper.sha256Hex(webp)
+                    coverHash = h
+                    coverBytesByHash.putIfAbsent(h, webp)
+                }
+            }
+            folders.add(
+                FolderSyncDelta(
+                    relPath = folder.folderRelPath,
+                    translatedTitle = folder.translatedTitle,
+                    titleUpdatedAt = folder.titleUpdatedAt.takeIf { it > 0L },
+                    customCoverHash = coverHash,
+                    coverSourceChapterRel = folder.coverSourceChapterRel,
+                    coverSourcePageIndex = folder.coverSourcePageIndex,
+                    customCoverUpdatedAt = folder.customCoverUpdatedAt.takeIf { it > 0L },
+                    customOrder = folder.customOrder.takeIf { it > 0L },
+                    customOrderUpdatedAt = folder.customOrderUpdatedAt.takeIf { it > 0L },
+                    updatedAt = folder.updatedAt.coerceAtLeast(1L),
+                ),
+            )
+        }
+    }
+
     val chapters = ArrayList<ChapterSyncDelta>()
     val durations = ArrayList<DurationBucketSyncRecord>()
     val chapterById = HashMap<Long, Chapter>(allChapters.size)
@@ -359,6 +401,7 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
 
     return OutgoingSyncBundle(
         works = works,
+        folders = folders,
         chapters = chapters,
         marks = marks,
         collections = collections,

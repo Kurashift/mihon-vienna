@@ -121,6 +121,9 @@ data class WorkbenchEntryUi(
     val isWorkLevel: Boolean,
     val isLocal: Boolean,
     val accentColor: Color? = null,
+    val folderRelPath: String? = null,
+    val folderBadgeText: String? = null,
+    val collapsedChildren: List<WorkbenchEntryUi> = emptyList(),
 )
 
 @Composable
@@ -524,6 +527,19 @@ private fun WorkbenchListRow(
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                 }
+            } else if (!entry.folderBadgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(topStart = 4.dp, bottomEnd = 4.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    modifier = Modifier.align(Alignment.TopStart),
+                ) {
+                    Text(
+                        text = entry.folderBadgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
+                }
             }
         }
 
@@ -651,6 +667,21 @@ private fun WorkbenchGridCard(
                 ) {
                     Text(
                         text = stringResource(MR.strings.personal_list_work_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            } else if (!entry.folderBadgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp),
+                ) {
+                    Text(
+                        text = entry.folderBadgeText,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
