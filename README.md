@@ -4,6 +4,8 @@
 
 基于 [Mihon](https://github.com/mihonapp/mihon) 的个人版，应用 ID 保持 `app.mihon.dev`，覆盖安装不会丢阅读进度。源码 Apache-2.0，见 [LICENSE](LICENSE)。
 
+Windows 桌面端姊妹项目：[Mienna](https://github.com/Kurashift/Mienna-pc)（Tauri + Rust + SQLite）。2.4.5 起内置局域网互联与双向同步，入口在「设置 → 数据与存储 → 多端同步」。
+
 ## 下载
 
 [最新版 Releases](https://github.com/Kurashift/mihon-vienna/releases/latest)
@@ -20,6 +22,7 @@
 - **本地库能整库搬**：文件夹和压缩包一键导入，`根目录 / 作者 / 漫画` 这种两层结构自动建合集；篇目可以在条目之间移动，阅读进度、已读、书签、译名、自定义封面跟着走。
 - **名字能翻译**：导出 JSON 或 CSV，在电脑上翻好中文名再导回来，没有译名时显示原名。
 - **不想挑就随机**：浏览页、漫画页、阅读器手势三个入口，带 1 小时冷却，不会连着抽到同一本。
+- **电脑端能联动**：配合桌面姊妹项目 [Mienna](https://github.com/Kurashift/Mienna-pc)，可局域网直连互读，也可经云中继或 WebDAV 双向同步进度、译名、个人清单、冷却池与自定义封面。
 - **官方那套都在**：图源插件、追更、下载、备份照常能用。
 
 只想在线追漫、不碰手机里的文件，用[官方 Mihon](https://github.com/mihonapp/mihon) 就行。
