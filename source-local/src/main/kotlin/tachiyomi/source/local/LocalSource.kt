@@ -2947,6 +2947,99 @@ class LocalSource(
         return parts.size == 2 && isSingleChapterEntryName(parts[1])
     }
 
+    /**
+     * Extracts raw image bytes for a specific 0-based page from a local chapter (directory / archive / epub / pdf).
+     * Used as a zero-bandwidth fallback when syncing cover page pointers across devices.
+     */
+    fun extractChapterPageBytes(chapterUrl: String, pageIndex: Int): ByteArray? {
+        val targetIndex = pageIndex.coerceAtLeast(0)
+        return try {
+            val chapter = SChapter.create().apply { url = chapterUrl }
+            when (val format = getFormat(chapter)) {
+                is Format.Directory -> {
+                    val pages = fileSystem.getFilesInDirectory(format.file)
+                        .filter {
+                            !it.isDirectory && !isChapterCoverName(it.name.orEmpty()) &&
+                                PageImageName.isPage(it.name) {
+                                    ImageUtil.findImageType { it.openInputStream() } != null
+                                }
+                        }
+                        .sortedWith { f1, f2 ->
+                            f1.name.orEmpty().compareToCaseInsensitiveNaturalPageOrder(
+                                f2.name.orEmpty(),
+                            )
+                        }
+                    val chosen = pages.getOrNull(targetIndex) ?: pages.firstOrNull()
+                    chosen?.openInputStream()?.use { it.readBytes() }
+                }
+                is Format.Archive -> {
+                    format.file.archiveReader(context).use { reader ->
+                        val pages = reader.useEntries { entries ->
+                            entries
+                                .filter { Archive.isPageEntry(it.name, it.isFile) }
+                                .sortedWith { f1, f2 ->
+                                    f1.name.compareToCaseInsensitiveNaturalPageOrder(f2.name)
+                                }
+                                .filter { entry ->
+                                    PageImageName.isPage(entry.name) {
+                                        ImageUtil.findImageType { reader.getInputStream(entry.name)!! } != null
+                                    }
+                                }
+                                .toList()
+                        }
+                        val chosen = pages.getOrNull(targetIndex) ?: pages.firstOrNull()
+                        chosen?.let { reader.getInputStream(it.name)?.use { s -> s.readBytes() } }
+                    }
+                }
+                is Format.Epub -> {
+                    format.file.epubReader(context).use { epub ->
+                        val pages = epub.getImagesFromPages()
+                        val chosen = pages.getOrNull(targetIndex) ?: pages.firstOrNull()
+                        chosen?.let { epub.getInputStream(it)?.use { s -> s.readBytes() } }
+                    }
+                }
+                is Format.Pdf -> {
+                    format.file.pdfReader(context).use { pdf ->
+                        if (pdf.pageCount <= 0) return@use null
+                        val clamped = targetIndex.coerceIn(0, pdf.pageCount - 1)
+                        pdf.renderPageAsStream(
+                            index = clamped,
+                            maxWidth = PdfReader.COVER_MAX_SIZE,
+                            maxHeight = PdfReader.COVER_MAX_SIZE,
+                        ).use { it.readBytes() }
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            logcat(LogPriority.WARN, e) { "Error extracting page $targetIndex from local chapter $chapterUrl" }
+            null
+        }
+    }
+
+    /**
+     * Deletes the custom `cover.*` file inside a local manga folder and regenerates the default cover
+     * from its first chapter (or loose page), updating listing caches accordingly.
+     */
+    suspend fun resetMangaCoverToDefault(mangaUrl: String): String? = withIOContext {
+        coverManager.find(mangaUrl)?.delete()
+        val files = fileSystem.getFilesInMangaDirectory(mangaUrl)
+        val firstChapter = files
+            .filter(Archive::isChapterEntry)
+            .minWithOrNull { a, b ->
+                a.name.orEmpty().compareToCaseInsensitiveNaturalOrder(b.name.orEmpty())
+            }
+        val regeneratedUri = if (firstChapter != null) {
+            generateMangaCover(mangaUrl, firstChapter)
+        } else {
+            val looseCover = loosePages(files).minWithOrNull { a, b ->
+                a.name.orEmpty().compareToCaseInsensitiveNaturalPageOrder(b.name.orEmpty())
+            }
+            looseCover?.uri?.toString()
+        }
+        refreshMangaCover(mangaUrl, regeneratedUri)
+        regeneratedUri
+    }
+
     private fun updateCover(chapter: SChapter, manga: SManga): UniFile? =
         updateCover(manga) { getFormat(chapter) }
 

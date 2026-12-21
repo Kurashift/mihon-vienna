@@ -14,6 +14,10 @@ import coil3.request.ImageRequest
 import coil3.size.Size
 import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.tachiyomi.data.cache.CoverCache
+import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
+import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncMapper
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.saver.Location
@@ -37,9 +41,14 @@ import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaUpdate
+import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
+import tachiyomi.source.local.LocalSource
+import tachiyomi.source.local.isLocal
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 
 class MangaCoverViewModel(
@@ -164,8 +173,35 @@ class MangaCoverViewModel(
     fun deleteCustomCover(context: Context) {
         viewModelScope.launchIO {
             try {
+                val manga = state.value ?: getManga.await(mangaId)
+                val now = Clock.System.now().toEpochMilliseconds()
                 coverCache.deleteCustomCover(mangaId)
-                updateManga.awaitUpdateCoverLastModified(mangaId)
+                if (manga != null) {
+                    val nextMemo = MiennaSyncMapper.withCustomCoverReset(manga.memo, now)
+                    val restoredUri = if (manga.isLocal()) {
+                        (Injekt.get<SourceManager>().get(LocalSource.ID) as? LocalSource)
+                            ?.resetMangaCoverToDefault(manga.url)
+                    } else {
+                        null
+                    }
+                    updateManga.await(
+                        MangaUpdate(
+                            id = mangaId,
+                            thumbnailUrl = restoredUri,
+                            coverLastModified = now,
+                            memo = nextMemo,
+                        ),
+                    )
+                    if (restoredUri != null) {
+                        Injekt.get<MangaCoverUpdateStore>().publish(
+                            mangaId,
+                            MangaCoverUpdate(restoredUri, now),
+                        )
+                    }
+                    runCatching { Injekt.get<MiennaSyncService>().markLocalDirtyAndScheduleSync() }
+                } else {
+                    updateManga.awaitUpdateCoverLastModified(mangaId)
+                }
                 notifyCoverUpdated(context)
             } catch (e: Exception) {
                 notifyFailedCoverUpdate(context, e)
