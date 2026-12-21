@@ -373,9 +373,9 @@ class MangaScreen(
                 editTranslatedTitleChapterId = item.chapter.id
             },
             onEditFolderTranslatedTitle = viewModel::updateFolderTranslatedTitle,
-            onUpdateFolderCover = viewModel::updateFolderCoverFromUri,
-            onResetFolderCover = viewModel::resetFolderCover,
             onChapterSelected = viewModel::toggleSelection,
+            onChaptersSelected = viewModel::toggleChaptersSelection,
+            onInvertChaptersSelection = viewModel::invertChaptersSelection,
             onAllChapterSelected = viewModel::toggleAllSelection,
             onInvertSelection = viewModel::invertSelection,
         )

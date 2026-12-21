@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Save
@@ -42,7 +41,6 @@ fun ReaderPageActionsDialog(
 ) {
     var showSetCoverDialog by remember { mutableStateOf(false) }
     var showSetChapterCoverDialog by remember { mutableStateOf(false) }
-    var showSetFolderCoverDialog by remember { mutableStateOf(false) }
 
     val rowLabelStyle = MaterialTheme.typography.labelSmall
     val rowContentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
@@ -182,18 +180,6 @@ fun ReaderPageActionsDialog(
                     }
                 }
             }
-            if (onSetAsFolderCover != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall)) {
-                    ActionButton(
-                        modifier = Modifier.weight(1f),
-                        title = "设为作品文件夹封面",
-                        icon = Icons.Outlined.FolderSpecial,
-                        onClick = { showSetFolderCoverDialog = true },
-                        labelStyle = rowLabelStyle,
-                        contentPadding = rowContentPadding,
-                    )
-                }
-            }
         }
     }
 
@@ -209,26 +195,49 @@ fun ReaderPageActionsDialog(
         )
     }
     if (showSetChapterCoverDialog) {
-        SetCoverDialog(
-            text = stringResource(MR.strings.confirm_set_image_as_chapter_cover),
-            onConfirm = {
-                onSetAsChapterCover?.invoke()
-                showSetChapterCoverDialog = false
-                onDismissRequest()
-            },
-            onDismiss = { showSetChapterCoverDialog = false },
-        )
-    }
-    if (showSetFolderCoverDialog) {
-        SetCoverDialog(
-            text = "将该页设为所属作品文件夹的封面？",
-            onConfirm = {
-                onSetAsFolderCover?.invoke()
-                showSetFolderCoverDialog = false
-                onDismissRequest()
-            },
-            onDismiss = { showSetFolderCoverDialog = false },
-        )
+        if (onSetAsFolderCover != null) {
+            AlertDialog(
+                onDismissRequest = { showSetChapterCoverDialog = false },
+                title = { Text(text = "设为封面") },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                onSetAsChapterCover?.invoke()
+                                showSetChapterCoverDialog = false
+                                onDismissRequest()
+                            },
+                        ) {
+                            Text(text = "本话封面")
+                        }
+                        TextButton(
+                            onClick = {
+                                onSetAsFolderCover()
+                                showSetChapterCoverDialog = false
+                                onDismissRequest()
+                            },
+                        ) {
+                            Text(text = "合集封面")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSetChapterCoverDialog = false }) {
+                        Text(text = stringResource(MR.strings.action_cancel))
+                    }
+                },
+            )
+        } else {
+            SetCoverDialog(
+                text = stringResource(MR.strings.confirm_set_image_as_chapter_cover),
+                onConfirm = {
+                    onSetAsChapterCover?.invoke()
+                    showSetChapterCoverDialog = false
+                    onDismissRequest()
+                },
+                onDismiss = { showSetChapterCoverDialog = false },
+            )
+        }
     }
 }
 

@@ -124,7 +124,15 @@ data class WorkbenchEntryUi(
     val folderRelPath: String? = null,
     val folderBadgeText: String? = null,
     val collapsedChildren: List<WorkbenchEntryUi> = emptyList(),
-)
+) {
+    /** 折叠合集卡原子对应其下全部命中子话的 selectionId，确保长按/多选一次作用于整组。 */
+    val effectiveSelectionIds: Set<Long>
+        get() = if (collapsedChildren.isNotEmpty()) {
+            collapsedChildren.mapTo(linkedSetOf()) { it.selectionId }
+        } else {
+            setOf(selectionId)
+        }
+}
 
 @Composable
 fun WorkbenchControlBar(
@@ -311,7 +319,7 @@ fun WorkbenchEntriesContent(
     contentPadding: PaddingValues,
     onEntryClick: (WorkbenchEntryUi) -> Unit,
     onOpenManga: (Long) -> Unit,
-    onToggleSelection: (Long) -> Unit,
+    onToggleSelection: (WorkbenchEntryUi) -> Unit,
     onEditNote: ((WorkbenchEntryUi) -> Unit)? = null,
 ) {
     if (entries.isEmpty()) {
@@ -354,12 +362,12 @@ fun WorkbenchEntriesContent(
                         WorkbenchListRow(
                             entry = entry,
                             selectionMode = selectionMode,
-                            selected = entry.selectionId in selectedIds,
+                            selected = entry.effectiveSelectionIds.all { it in selectedIds },
                             showMangaSubtitle = false,
                             onClick = {
-                                if (selectionMode) onToggleSelection(entry.selectionId) else onEntryClick(entry)
+                                if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                             },
-                            onLongClick = { onToggleSelection(entry.selectionId) },
+                            onLongClick = { onToggleSelection(entry) },
                             onOpenManga = { onOpenManga(entry.mangaId) },
                             onEditNote = onEditNote?.let { cb -> { cb(entry) } },
                         )
@@ -370,12 +378,12 @@ fun WorkbenchEntriesContent(
                     WorkbenchListRow(
                         entry = entry,
                         selectionMode = selectionMode,
-                        selected = entry.selectionId in selectedIds,
+                        selected = entry.effectiveSelectionIds.all { it in selectedIds },
                         showMangaSubtitle = !entry.isWorkLevel,
                         onClick = {
-                            if (selectionMode) onToggleSelection(entry.selectionId) else onEntryClick(entry)
+                            if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                         },
-                        onLongClick = { onToggleSelection(entry.selectionId) },
+                        onLongClick = { onToggleSelection(entry) },
                         onOpenManga = { onOpenManga(entry.mangaId) },
                         onEditNote = onEditNote?.let { cb -> { cb(entry) } },
                     )
@@ -413,11 +421,11 @@ fun WorkbenchEntriesContent(
                         WorkbenchGridCard(
                             entry = entry,
                             selectionMode = selectionMode,
-                            selected = entry.selectionId in selectedIds,
+                            selected = entry.effectiveSelectionIds.all { it in selectedIds },
                             onClick = {
-                                if (selectionMode) onToggleSelection(entry.selectionId) else onEntryClick(entry)
+                                if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                             },
-                            onLongClick = { onToggleSelection(entry.selectionId) },
+                            onLongClick = { onToggleSelection(entry) },
                         )
                     }
                 }
@@ -426,11 +434,11 @@ fun WorkbenchEntriesContent(
                     WorkbenchGridCard(
                         entry = entry,
                         selectionMode = selectionMode,
-                        selected = entry.selectionId in selectedIds,
+                        selected = entry.effectiveSelectionIds.all { it in selectedIds },
                         onClick = {
-                            if (selectionMode) onToggleSelection(entry.selectionId) else onEntryClick(entry)
+                            if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                         },
-                        onLongClick = { onToggleSelection(entry.selectionId) },
+                        onLongClick = { onToggleSelection(entry) },
                     )
                 }
             }

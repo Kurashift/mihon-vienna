@@ -1,44 +1,18 @@
 package eu.kanade.presentation.manga.components
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
-import androidx.compose.material.icons.outlined.DoneAll
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Favorite
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.RemoveDone
-import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,17 +22,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import eu.kanade.presentation.components.AdaptiveSheet
 import eu.kanade.tachiyomi.data.manga.LocalFolder
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
+import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.ui.manga.ChapterList
+import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.source.local.image.LocalChapterCover
 import tachiyomi.source.local.image.LocalCoverManager
@@ -72,11 +43,14 @@ data class LocalFolderUiGroup(
     val translatedTitle: String?,
     val displayTitle: String,
     val chapters: List<ChapterList.Item>,
+    val representativeId: Long,
     val readCount: Int,
     val goodDoujinCount: Int,
+    val personalLists: List<PersonalList>,
+    val selected: Boolean,
     val hasCustomCover: Boolean,
     val coverUpdatedAt: Long,
-    val coverModel: Any?,
+    val coverModel: Any,
 ) {
     val totalCount: Int get() = chapters.size
     val allRead: Boolean get() = totalCount > 0 && readCount == totalCount
@@ -86,23 +60,33 @@ data class LocalFolderUiGroup(
 data class PartitionedLocalChapters(
     val folders: List<LocalFolderUiGroup>,
     val directChapters: List<ChapterList.Item>,
+    val topLevelItems: List<ChapterList.Item>,
+    val folderByRepId: Map<Long, LocalFolderUiGroup>,
 ) {
     val hasFolders: Boolean get() = folders.isNotEmpty()
-    val topLevelCount: Int get() = folders.size + directChapters.size
+    val topLevelCount: Int get() = topLevelItems.size
 }
 
 /**
- * 将本地作者下的章节按三层子目录聚合为「作品文件夹 + 直属单篇」；
- * 若作者下不存在任何 3 层子文件夹，直接返回空 folders，保持 100% 原路径与零额外开销。
+ * 将本地作者下的章节按三层子目录聚合为与直属单篇完全同构的顶层混排序列：
+ * - 严格保持 `chapters` 当前排序顺序（手动拖拽序 / 名称 / 导入日期 / 升降序），不再把合集单独拆到顶部留白；
+ * - 每个合集由其首个代表条目占位进入同一份 `ChapterList.Item` 列表，天然共享 3 列网格、拖拽排序、快滑手势与多选底栏；
+ * - 若作者下不存在任何 3 层子文件夹，直接原样返回 `chapters`，零额外开销。
  */
 fun partitionLocalChaptersByFolder(
     manga: Manga,
     chapters: List<ChapterList.Item>,
     localFolders: List<LocalFolder>,
     goodDoujinChapterIds: Set<Long>,
+    chapterPersonalLists: Map<Long, List<PersonalList>> = emptyMap(),
 ): PartitionedLocalChapters {
     if (!manga.isLocal() || chapters.isEmpty()) {
-        return PartitionedLocalChapters(emptyList(), chapters)
+        return PartitionedLocalChapters(
+            folders = emptyList(),
+            directChapters = chapters,
+            topLevelItems = chapters,
+            folderByRepId = emptyMap(),
+        )
     }
     val folderMetaByRel = localFolders.associateBy { it.folderRelPath }
     val grouped = LinkedHashMap<String, MutableList<ChapterList.Item>>()
@@ -117,428 +101,170 @@ fun partitionLocalChaptersByFolder(
         }
     }
     if (grouped.isEmpty()) {
-        return PartitionedLocalChapters(emptyList(), chapters)
+        return PartitionedLocalChapters(
+            folders = emptyList(),
+            directChapters = chapters,
+            topLevelItems = chapters,
+            folderByRepId = emptyMap(),
+        )
     }
 
     val useTranslated = manga.displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
         manga.displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
     val coverManager = runCatching { Injekt.get<LocalCoverManager>() }.getOrNull()
 
-    val folders = grouped.entries.map { (folderRel, items) ->
+    val groupByRel = LinkedHashMap<String, LocalFolderUiGroup>(grouped.size)
+    for ((folderRel, items) in grouped) {
         val meta = folderMetaByRel[folderRel]
         val orig = meta?.originalTitle?.takeIf { it.isNotBlank() } ?: folderRel.substringAfterLast('/')
         val trans = meta?.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
         val display = if (useTranslated) trans ?: orig else orig
-        val ordered = items.sortedBy { it.chapter.sourceOrder }
-        val firstChapter = ordered.first().chapter
+        val coverSourceChapter = items.minBy { it.chapter.sourceOrder }.chapter
         val folderCoverUri = runCatching { coverManager?.findFolderCover(folderRel)?.uri }.getOrNull()
         val coverModel: Any = folderCoverUri ?: LocalChapterCover(
-            chapterId = firstChapter.id,
-            chapterUrl = firstChapter.url,
+            chapterId = coverSourceChapter.id,
+            chapterUrl = coverSourceChapter.url,
             version = LocalChapterCover.versionOf(
-                chapterVersion = firstChapter.version,
-                dateUpload = firstChapter.dateUpload,
+                chapterVersion = coverSourceChapter.version,
+                dateUpload = coverSourceChapter.dateUpload,
             ),
         )
-        LocalFolderUiGroup(
+        val mergedPersonalLists = LinkedHashMap<Long, PersonalList>()
+        for (ep in items) {
+            chapterPersonalLists[ep.chapter.id].orEmpty().forEach { pl ->
+                mergedPersonalLists.putIfAbsent(pl.id, pl)
+            }
+        }
+        val repItem = items.first()
+        groupByRel[folderRel] = LocalFolderUiGroup(
             folderRelPath = folderRel,
             originalTitle = orig,
             translatedTitle = trans,
             displayTitle = display,
             chapters = items,
+            representativeId = repItem.id,
             readCount = items.count { it.chapter.read },
             goodDoujinCount = items.count { it.chapter.id in goodDoujinChapterIds },
+            personalLists = mergedPersonalLists.values.toList(),
+            selected = items.any { it.selected },
             hasCustomCover = folderCoverUri != null || !meta?.customCoverHash.isNullOrBlank(),
             coverUpdatedAt = meta?.customCoverUpdatedAt ?: 0L,
             coverModel = coverModel,
         )
-    }.sortedWith(
-        compareBy<LocalFolderUiGroup> { group ->
-            val order = folderMetaByRel[group.folderRelPath]?.customOrder ?: 0L
-            if (order > 0L) 0 else 1
-        }.thenBy { group ->
-            folderMetaByRel[group.folderRelPath]?.customOrder ?: Long.MAX_VALUE
-        }.thenBy { it.displayTitle.lowercase() },
-    )
+    }
 
-    return PartitionedLocalChapters(folders = folders, directChapters = direct)
+    // 按当前 chapters 的真实展示顺序混排输出，确保合集可与直属单篇无缝共行、自由拖拽换位
+    val seenFolders = HashSet<String>(groupByRel.size)
+    val topLevelItems = ArrayList<ChapterList.Item>(direct.size + groupByRel.size)
+    val orderedFolders = ArrayList<LocalFolderUiGroup>(groupByRel.size)
+    val folderByRepId = HashMap<Long, LocalFolderUiGroup>(groupByRel.size)
+
+    for (item in chapters) {
+        val folderRel = LocalFolderStore.extractFolderRelPath(manga.url, item.chapter.url)
+        if (folderRel == null) {
+            topLevelItems.add(item)
+        } else if (seenFolders.add(folderRel)) {
+            val group = groupByRel[folderRel] ?: continue
+            orderedFolders.add(group)
+            folderByRepId[group.representativeId] = group
+            val repItem = group.chapters.first()
+            topLevelItems.add(
+                if (repItem.selected == group.selected) repItem else repItem.copy(selected = group.selected),
+            )
+        }
+    }
+
+    return PartitionedLocalChapters(
+        folders = orderedFolders,
+        directChapters = direct,
+        topLevelItems = topLevelItems,
+        folderByRepId = folderByRepId,
+    )
 }
 
+/**
+ * 钻入合集后的单行融合标题栏：取代原本重复的「共 N 篇 + 粉底大卡片 + 重复作者名 + ⋮」。
+ */
 @Composable
-fun LocalFolderBreadcrumbBar(
-    mangaTitle: String,
+fun LocalFolderInlineHeader(
     folder: LocalFolderUiGroup,
+    enabled: Boolean,
     onBackToAuthor: () -> Unit,
-    onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            .clickable(enabled = enabled, onClick = onBackToAuthor)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBackToAuthor) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "返回作品列表",
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 6.dp),
-            ) {
-                Text(
-                    text = folder.displayTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "$mangaTitle · ${folder.readCount}/${folder.totalCount} 话已读",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = onOpenMenu) {
-                Icon(
-                    imageVector = Icons.Outlined.MoreVert,
-                    contentDescription = "文件夹操作",
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-fun LazyListScope.localFolderItems(
-    folders: List<LocalFolderUiGroup>,
-    gridMode: Boolean,
-    columns: Int,
-    onOpenFolder: (LocalFolderUiGroup) -> Unit,
-    onOpenFolderMenu: (LocalFolderUiGroup) -> Unit,
-) {
-    if (folders.isEmpty()) return
-    if (gridMode) {
-        val rows = folders.chunked(columns.coerceAtLeast(2))
-        items(
-            items = rows,
-            key = { row -> "folder-row-${row.first().folderRelPath}" },
-            contentType = { "local-folder-grid-row" },
-        ) { row ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                row.forEach { folder ->
-                    LocalFolderGridCard(
-                        folder = folder,
-                        onClick = { onOpenFolder(folder) },
-                        onLongClick = { onOpenFolderMenu(folder) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                repeat((columns.coerceAtLeast(2) - row.size).coerceAtLeast(0)) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    } else {
-        items(
-            items = folders,
-            key = { "folder-${it.folderRelPath}" },
-            contentType = { "local-folder-list-item" },
-        ) { folder ->
-            LocalFolderListRow(
-                folder = folder,
-                onClick = { onOpenFolder(folder) },
-                onLongClick = { onOpenFolderMenu(folder) },
-                onMoreClick = { onOpenFolderMenu(folder) },
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun LocalFolderGridCard(
-    folder: LocalFolderUiGroup,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            ),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.71f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-        ) {
-            AsyncImage(
-                model = folder.coverModel,
-                contentDescription = folder.displayTitle,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            // 左上角话数进度胶囊
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp),
-                shape = RoundedCornerShape(6.dp),
-                color = if (folder.allRead) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
-                } else {
-                    Color.Black.copy(alpha = 0.72f)
-                },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Folder,
-                        contentDescription = null,
-                        modifier = Modifier.size(12.dp),
-                        tint = if (folder.allRead) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                    )
-                    Text(
-                        text = "${folder.readCount}/${folder.totalCount} 话",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (folder.allRead) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
-                    )
-                }
-            }
-            if (folder.goodDoujinCount > 0) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp),
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFFE05D5D).copy(alpha = 0.9f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Favorite,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier
-                            .padding(4.dp)
-                            .size(12.dp),
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+            contentDescription = "返回作品列表",
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurface,
+        )
         Text(
             text = folder.displayTitle,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            maxLines = 2,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = if (folder.allRead) {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "${folder.totalCount} 话",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
         )
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * 合集卡片左右快滑防误触确认弹窗（确认后由 MangaViewModel 走原生 UndoPill 精准撤销）。
+ */
 @Composable
-private fun LocalFolderListRow(
+fun FolderSwipeConfirmDialog(
     folder: LocalFolderUiGroup,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onMoreClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .width(48.dp)
-                .height(68.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-        ) {
-            AsyncImage(
-                model = folder.coverModel,
-                contentDescription = folder.displayTitle,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = folder.displayTitle,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                color = if (folder.allRead) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "合集 · ${folder.readCount}/${folder.totalCount} 话",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                if (folder.goodDoujinCount > 0) {
-                    Text(
-                        text = "珍藏 ${folder.goodDoujinCount}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFE05D5D),
-                    )
-                }
-            }
-        }
-        IconButton(onClick = onMoreClick) {
-            Icon(
-                imageVector = Icons.Outlined.MoreVert,
-                contentDescription = "文件夹操作",
-            )
-        }
-    }
-}
-
-@Composable
-fun LocalFolderActionSheet(
-    folder: LocalFolderUiGroup,
+    action: LibraryPreferences.ChapterSwipeAction,
+    onConfirm: () -> Unit,
     onDismissRequest: () -> Unit,
-    onEditTranslatedTitle: () -> Unit,
-    onMarkAllRead: () -> Unit,
-    onMarkAllUnread: () -> Unit,
-    onToggleGoodDoujin: (Boolean) -> Unit,
-    onAddToPersonalLists: () -> Unit,
-    onPickCover: () -> Unit,
-    onResetCover: () -> Unit,
 ) {
-    AdaptiveSheet(onDismissRequest = onDismissRequest) {
-        Column(modifier = Modifier.padding(vertical = 8.dp)) {
-            Text(
-                text = folder.displayTitle,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-            )
-            ListItem(
-                headlineContent = { Text("编辑文件夹译名") },
-                supportingContent = {
-                    if (folder.translatedTitle != null) {
-                        Text(folder.originalTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                },
-                leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                modifier = Modifier.clickable {
-                    onDismissRequest()
-                    onEditTranslatedTitle()
-                },
-            )
-            if (!folder.allRead) {
-                ListItem(
-                    headlineContent = { Text("整组标为已读 (${folder.totalCount} 话)") },
-                    leadingContent = { Icon(Icons.Outlined.DoneAll, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        onDismissRequest()
-                        onMarkAllRead()
-                    },
-                )
-            }
-            if (folder.readCount > 0) {
-                ListItem(
-                    headlineContent = { Text("整组标为未读") },
-                    leadingContent = { Icon(Icons.Outlined.RemoveDone, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        onDismissRequest()
-                        onMarkAllUnread()
-                    },
-                )
-            }
-            ListItem(
-                headlineContent = {
-                    Text(if (folder.allGoodDoujin) "整组移出珍藏" else "整组加入珍藏")
-                },
-                leadingContent = {
-                    Icon(
-                        imageVector = if (folder.allGoodDoujin) Icons.Outlined.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = null,
-                    )
-                },
-                modifier = Modifier.clickable {
-                    onDismissRequest()
-                    onToggleGoodDoujin(!folder.allGoodDoujin)
-                },
-            )
-            ListItem(
-                headlineContent = { Text("整组加入个人清单") },
-                leadingContent = { Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = null) },
-                modifier = Modifier.clickable {
-                    onDismissRequest()
-                    onAddToPersonalLists()
-                },
-            )
-            ListItem(
-                headlineContent = { Text("更换文件夹封面") },
-                leadingContent = { Icon(Icons.Outlined.Image, contentDescription = null) },
-                modifier = Modifier.clickable {
-                    onDismissRequest()
-                    onPickCover()
-                },
-            )
-            if (folder.hasCustomCover) {
-                ListItem(
-                    headlineContent = { Text("还原默认封面") },
-                    leadingContent = { Icon(Icons.Outlined.RestartAlt, contentDescription = null) },
-                    modifier = Modifier.clickable {
-                        onDismissRequest()
-                        onResetCover()
-                    },
-                )
-            }
+    val title = when (action) {
+        LibraryPreferences.ChapterSwipeAction.ToggleRead -> {
+            if (folder.allRead) "整组标为未读？" else "整组标为已读？"
         }
+        LibraryPreferences.ChapterSwipeAction.AddToGoodDoujin,
+        LibraryPreferences.ChapterSwipeAction.ToggleBookmark,
+        -> {
+            if (folder.allGoodDoujin) "整组移出珍藏？" else "整组加入珍藏？"
+        }
+        else -> "确认整组操作？"
     }
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        title = { Text(text = title) },
+        text = {
+            Text(
+                text = "《${folder.displayTitle}》（共 ${folder.totalCount} 话）",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(text = "确认")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissRequest) {
+                Text(text = "取消")
+            }
+        },
+    )
 }
 
 @Composable
@@ -547,16 +273,16 @@ fun EditFolderTranslatedTitleDialog(
     onDismissRequest: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    var value by remember(folder.folderRelPath) {
+    var value by remember(folder.folderRelPath, folder.translatedTitle) {
         mutableStateOf(folder.translatedTitle.orEmpty())
     }
     AlertDialog(
         onDismissRequest = onDismissRequest,
-        title = { Text("编辑作品文件夹译名") },
+        title = { Text(text = "编辑合集译名") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "原目录名：${folder.originalTitle}",
+                    text = "原目录：${folder.originalTitle}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -565,20 +291,20 @@ fun EditFolderTranslatedTitleDialog(
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
-                    placeholder = { Text("留空则恢复原目录名") },
                     singleLine = true,
+                    placeholder = { Text("留空恢复原目录名") },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
             TextButton(onClick = { onSave(value.trim()) }) {
-                Text("保存")
+                Text(text = "保存")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismissRequest) {
-                Text("取消")
+                Text(text = "取消")
             }
         },
     )

@@ -395,8 +395,11 @@ class ChapterRepositoryImpl(
 
     override suspend fun getTranslatedNamesBySourceId(sourceId: Long): Map<String, List<String>> {
         return database.chaptersQueries
-            .getTranslatedNamesBySourceId(sourceId) { url, translatedName -> url to translatedName.trim() }
+            .getTranslatedNamesBySourceId(sourceId) { url, translatedName ->
+                url to translatedName?.trim().orEmpty()
+            }
             .awaitAsList()
+            .filter { (_, name) -> name.isNotEmpty() }
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, names) -> names.distinct() }
     }

@@ -29,8 +29,18 @@ internal fun localLibraryChapterFileNames(
     indexedModifiedAt: Long?,
     fileNames: Set<String>?,
 ): Set<String>? {
-    if (fileNames == null || chapterCount < 0 || fileNames.size.toLong() != chapterCount) return null
+    if (fileNames == null || chapterCount < 0) return null
     if (listingModifiedAt < 0 || listingModifiedAt != indexedModifiedAt) return null
-    if (fileNames.any { it.isEmpty() || '/' in it }) return null
+    if (fileNames.any { !isValidLocalChapterRelativePath(it) }) return null
+    if (topLevelLocalEntryCount(fileNames).toLong() != chapterCount) return null
     return fileNames
+}
+
+private fun isValidLocalChapterRelativePath(path: String): Boolean {
+    if (path.isEmpty()) return false
+    val slash = path.indexOf('/')
+    if (slash < 0) return true
+    // 仅允许三层封顶（`<folder>/<episode>`，至多 1 个斜杠且两段非空）
+    if (slash == 0 || slash == path.lastIndex) return false
+    return path.indexOf('/', startIndex = slash + 1) < 0
 }

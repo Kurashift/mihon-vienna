@@ -287,7 +287,7 @@ class MyListsScreen(
         }
 
         LaunchedEffect(currentEntries) {
-            val validIds = currentEntries.mapTo(hashSetOf()) { it.selectionId }
+            val validIds = currentEntries.flatMapTo(hashSetOf()) { it.effectiveSelectionIds }
             if (selectedIds.any { it !in validIds }) {
                 selectedIds = selectedIds.intersect(validIds)
             }
@@ -304,7 +304,11 @@ class MyListsScreen(
         }
 
         val exportEntries = remember(currentEntries, selectedIds) {
-            if (selectedIds.isEmpty()) currentEntries else currentEntries.filter { it.selectionId in selectedIds }
+            if (selectedIds.isEmpty()) {
+                currentEntries
+            } else {
+                currentEntries.filter { entry -> entry.effectiveSelectionIds.any { it in selectedIds } }
+            }
         }
         val exportText = buildExportText(activeTabTitle, exportEntries)
         val exportLauncher = rememberMyListExportLauncher(
@@ -323,10 +327,10 @@ class MyListsScreen(
                         selectedCount = selectedIds.size,
                         onClickUnselectAll = { selectedIds = emptySet() },
                         onClickSelectAll = {
-                            selectedIds = currentEntries.mapTo(mutableSetOf()) { it.selectionId }
+                            selectedIds = currentEntries.flatMapTo(mutableSetOf()) { it.effectiveSelectionIds }
                         },
                         onClickInvertSelection = {
-                            val all = currentEntries.mapTo(mutableSetOf()) { it.selectionId }
+                            val all = currentEntries.flatMapTo(mutableSetOf()) { it.effectiveSelectionIds }
                             selectedIds = all - selectedIds
                         },
                     )
@@ -457,8 +461,16 @@ class MyListsScreen(
                     onAddToPersonalListClicked = if (activeTab !is MyListTab.Custom) {
                         {
                             val pairs = currentEntries
+                                .flatMap { entry ->
+                                    if (entry.collapsedChildren.isNotEmpty()) {
+                                        entry.collapsedChildren
+                                    } else {
+                                        listOf(entry)
+                                    }
+                                }
                                 .filter { it.selectionId in selectedIds && it.chapterId != null }
                                 .map { it.mangaId to it.chapterId!! }
+                                .distinct()
                             if (pairs.isNotEmpty()) pendingAddChaptersToLists = pairs
                         }
                     } else {
@@ -663,10 +675,13 @@ class MyListsScreen(
                         onOpenManga = { mangaId ->
                             openManga(navigator, scope, context, mangaId, scopeForTab)
                         },
-                        onToggleSelection = { id ->
+                        onToggleSelection = { entry ->
+                            val ids = entry.effectiveSelectionIds
                             if (selectedIds.isEmpty()) query = null
-                            selectedIds = selectedIds.toMutableSet().apply {
-                                if (!add(id)) remove(id)
+                            selectedIds = if (ids.all { it in selectedIds }) {
+                                selectedIds - ids
+                            } else {
+                                selectedIds + ids
                             }
                         },
                         onEditNote = if (pageTab is MyListTab.Custom) {
@@ -1013,6 +1028,16 @@ private fun buildEntriesForTab(
     sortMode: WorkbenchSortMode,
     localDisplayMode: Long,
 ): List<WorkbenchEntryUi> {
+    val folderMetaByRel = localFolders.associateBy { it.folderRelPath }
+    fun folderMatchesQuery(folderRel: String?): Boolean {
+        if (folderRel.isNullOrBlank()) return false
+        val meta = folderMetaByRel[folderRel]
+        val orig = meta?.originalTitle ?: folderRel.substringAfterLast('/')
+        val trans = meta?.translatedTitle
+        return orig.contains(query, ignoreCase = true) ||
+            (trans != null && trans.contains(query, ignoreCase = true))
+    }
+
     val raw = when (tab) {
         is MyListTab.Custom -> {
             val accent = tab.list.color.accentColor()
@@ -1027,13 +1052,18 @@ private fun buildEntriesForTab(
                     }
                 }
                 .filter { item ->
+                    val folderRel = if (item.isLocal && item.chapterUrl != null) {
+                        LocalFolderStore.extractFolderRelPathFromChapterUrl(item.chapterUrl)
+                    } else {
+                        null
+                    }
                     query.isEmpty() || myListEntryMatchesQuery(
                         query = query,
                         mangaTitle = item.mangaTitle,
                         chapterName = item.chapterName.orEmpty(),
                         translatedName = item.chapterTranslatedName,
                         note = item.note,
-                    )
+                    ) || folderMatchesQuery(folderRel)
                 }
                 .map { item ->
                     if (item.isMangaLevel) {
@@ -1117,12 +1147,13 @@ private fun buildEntriesForTab(
                 .asSequence()
                 .filter { mark ->
                     val meta = goodDoujinMetaByChapterId[mark.chapterId]
+                    val folderRel = meta?.chapterUrl?.let(LocalFolderStore::extractFolderRelPathFromChapterUrl)
                     query.isEmpty() || myListEntryMatchesQuery(
                         query = query,
                         mangaTitle = mark.mangaTitle,
                         chapterName = mark.chapterName,
                         translatedName = meta?.translatedName,
-                    )
+                    ) || folderMatchesQuery(folderRel)
                 }
                 .map { mark ->
                     val meta = goodDoujinMetaByChapterId[mark.chapterId]
@@ -1154,12 +1185,13 @@ private fun buildEntriesForTab(
             readEntries
                 .asSequence()
                 .filter { item ->
+                    val folderRel = LocalFolderStore.extractFolderRelPathFromChapterUrl(item.chapterUrl)
                     query.isEmpty() || myListEntryMatchesQuery(
                         query = query,
                         mangaTitle = item.mangaTitle,
                         chapterName = item.chapterName,
                         translatedName = item.chapterTranslatedName,
-                    )
+                    ) || folderMatchesQuery(folderRel)
                 }
                 .map { item ->
                     val title = myListChapterTitle(

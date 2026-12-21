@@ -1129,6 +1129,26 @@ class MangaViewModel(
                             ChapterUpdate(id = id, customOrder = (index + 1).toLong())
                         },
                     )
+                    val folderStore = localFolderStore
+                    if (folderStore != null && manga.isLocal()) {
+                        val chapterById = getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = false)
+                            .associateBy { it.id }
+                        val seenFolders = LinkedHashSet<String>()
+                        var topRank = 0L
+                        val nowMs = System.currentTimeMillis()
+                        for (cid in finalIds) {
+                            val ch = chapterById[cid] ?: continue
+                            val folderRel = LocalFolderStore.extractFolderRelPath(manga.url, ch.url)
+                            if (folderRel != null) {
+                                if (seenFolders.add(folderRel)) {
+                                    topRank += 1L
+                                    folderStore.setCustomOrder(mangaId, folderRel, topRank, nowMs)
+                                }
+                            } else {
+                                topRank += 1L
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1250,9 +1270,13 @@ class MangaViewModel(
         }
         val chapterIds = chapters.mapTo(HashSet()) { it.id }
         val existing = goodDoujinStore.marks.value.filter { it.chapterId in chapterIds }
+        val existingIds = existing.mapTo(HashSet()) { it.chapterId }
+        val addedMarks = marks.filter { it.chapterId !in existingIds }
+        val changedCount = if (marked) addedMarks.size else existing.size
         viewModelScope.launch {
             goodDoujinStore.setAll(marks, marked)
             toggleAllSelection(false)
+            if (changedCount <= 0) return@launch
             undoPill.show(
                 context.stringResource(
                     if (marked) {
@@ -1260,11 +1284,11 @@ class MangaViewModel(
                     } else {
                         MR.strings.undo_good_doujins_removed
                     },
-                    marks.size,
+                    changedCount,
                 ),
             ) {
                 if (marked) {
-                    goodDoujinStore.setAll(marks, false)
+                    goodDoujinStore.setAll(addedMarks, false)
                 } else {
                     goodDoujinStore.setAll(existing, true)
                 }
@@ -1622,6 +1646,43 @@ class MangaViewModel(
                 val isSelected = chapter.id in selectedChapterIds
                 if (chapter.selected == isSelected) chapter else chapter.copy(selected = isSelected)
             }
+            successState.copy(chapters = newChapters)
+        }
+    }
+
+    fun toggleChaptersSelection(chapterIds: Collection<Long>, selected: Boolean) {
+        if (chapterIds.isEmpty()) return
+        val idSet = chapterIds.toHashSet()
+        updateSuccessState { successState ->
+            val newChapters = successState.chapters.map { chapter ->
+                if (chapter.id !in idSet) {
+                    chapter
+                } else {
+                    selectedChapterIds.addOrRemove(chapter.id, selected)
+                    if (chapter.selected == selected) chapter else chapter.copy(selected = selected)
+                }
+            }
+            selectedPositions[0] = -1
+            selectedPositions[1] = -1
+            successState.copy(chapters = newChapters)
+        }
+    }
+
+    fun invertChaptersSelection(chapterIds: Collection<Long>) {
+        if (chapterIds.isEmpty()) return
+        val idSet = chapterIds.toHashSet()
+        updateSuccessState { successState ->
+            val newChapters = successState.chapters.map { chapter ->
+                if (chapter.id !in idSet) {
+                    chapter
+                } else {
+                    val toggled = !chapter.selected
+                    selectedChapterIds.addOrRemove(chapter.id, toggled)
+                    chapter.copy(selected = toggled)
+                }
+            }
+            selectedPositions[0] = -1
+            selectedPositions[1] = -1
             successState.copy(chapters = newChapters)
         }
     }

@@ -791,7 +791,7 @@ class LocalSource(
             updateMutatedChapterNames(
                 baseUri,
                 observed.mapValues { (_, observation) ->
-                    observation.state.chapterFileNames.orEmpty().map(::chapterBaseName)
+                    expandSearchableChapterNames(observation.state.chapterFileNames.orEmpty())
                 },
             )
             val currentSync = loadSyncIndex()?.takeIf { it.baseUri == baseUri }
@@ -1353,7 +1353,7 @@ class LocalSource(
                             fileNames = folder?.chapterFileNames,
                         )
                         val names = if (indexedNames != null) {
-                            indexedNames.filterNot(::isSingleChapterEntryName).map(::chapterBaseName)
+                            expandSearchableChapterNames(indexedNames.filterNot(::isSingleChapterEntryName))
                         } else if (baseDirLastModified < 0) {
                             previous[url]
                         } else {
@@ -3231,7 +3231,8 @@ class LocalSource(
 
         // 6: chapter entries support 3-tier `<subfolder>/<episode>` relative paths.
         private const val CHAPTER_INDEX_VERSION = 6
-        private const val CHAPTER_NAMES_INDEX_VERSION = 2
+        // 3: expands 3-tier folder names cleanly for search and invalidates stale v2 caches.
+        private const val CHAPTER_NAMES_INDEX_VERSION = 3
 
         /**
          * Memo key used to carry the chapter name that matched a search query
@@ -3354,6 +3355,21 @@ fun chapterBaseName(fileName: String): String {
     } else {
         fileName
     }
+}
+
+internal fun expandSearchableChapterNames(fileNames: Collection<String>): List<String> {
+    if (fileNames.isEmpty()) return emptyList()
+    val out = LinkedHashSet<String>(fileNames.size)
+    for (raw in fileNames) {
+        val base = chapterBaseName(raw)
+        if (base.isEmpty()) continue
+        val slash = base.indexOf('/')
+        if (slash > 0) {
+            out.add(base.substring(0, slash))
+        }
+        out.add(base)
+    }
+    return out.toList()
 }
 
 private val LOCAL_CHAPTER_FILE_EXTENSIONS = listOf(
