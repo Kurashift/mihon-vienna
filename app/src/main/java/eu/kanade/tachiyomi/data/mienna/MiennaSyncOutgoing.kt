@@ -622,6 +622,7 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
         syncUid = identity.syncUid.ifEmpty { null },
         relPath = identity.relPath.ifEmpty { null },
         translatedTitle = chapter.translatedNameOrNull,
+        pageCount = chapter.totalPages.takeIf { it > 0L },
         readPage = readPageZeroBased,
         isRead = chapter.read,
         bookmark = chapter.bookmark,

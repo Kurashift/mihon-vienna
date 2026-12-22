@@ -245,7 +245,8 @@ class MiennaSyncTest {
         assertEquals(2_500_000L, rereadDecision?.historyLastReadAt)
         assertFalse(rereadDecision?.hideHistory ?: true)
 
-        // 2) 仅打开第 1 页（readPage=0，但 lastOpenedAt 较新）也应产生历史时间与 1-based 第 1 页
+        // 2) 仅打开第 1 页（readPage=0，lastReadAt=null，但 lastOpenedAt 较新）：
+        // 同步打开历史时间，但绝不强标为「在读第 1 页」（lastPageRead 保持 0 / null）
         val localUnread = LocalChapterSnapshot(
             read = false,
             lastPageRead = 0L,
@@ -267,8 +268,29 @@ class MiennaSyncTest {
             updatedAt = 3_000_000L,
         )
         val openDecision = MiennaSyncMapper.resolveChapterMerge(localUnread, serverFirstOpen)
-        assertEquals(1L, openDecision?.lastPageRead)
+        assertNull(openDecision?.lastPageRead)
         assertEquals(3_000_000L, openDecision?.historyLastReadAt)
+
+        // 2b) 纯手动标已读（lastReadAt=null, lastOpenedAt=null, updatedAt 较新）：
+        // 同步 read=true 与 markedReadAt，但绝不拿 updatedAt 伪造阅读历史（historyLastReadAt 必须为 null）
+        val serverManualRead = ServerChapterSnapshot(
+            syncUid = "ch-manual-read",
+            workSyncUid = "w-1",
+            relPath = "A/D.cbz",
+            originalTitle = "D.cbz",
+            pageCount = 20L,
+            readPage = 19L,
+            isRead = true,
+            lastReadAt = null,
+            markedReadAt = 4_000_000L,
+            lastOpenedAt = null,
+            updatedAt = 4_000_000L,
+        )
+        val manualDecision = MiennaSyncMapper.resolveChapterMerge(localUnread, serverManualRead)
+        assertEquals(true, manualDecision?.read)
+        assertEquals(20L, manualDecision?.lastPageRead)
+        assertEquals(4_000_000L, manualDecision?.markedReadAt)
+        assertNull(manualDecision?.historyLastReadAt)
 
         // 3) 远端历史隐藏墓碑晚于本地最后阅读时间，应触发 hideHistory=true 且不复活
         val serverHidden = ServerChapterSnapshot(

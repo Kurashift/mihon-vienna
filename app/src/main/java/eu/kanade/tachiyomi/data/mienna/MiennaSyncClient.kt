@@ -591,6 +591,7 @@ data class ChapterSyncDelta(
     @SerialName("content_hash") val contentHash: String? = null,
     @SerialName("rel_path") val relPath: String? = null,
     @SerialName("translated_title") val translatedTitle: String? = null,
+    @SerialName("page_count") val pageCount: Long? = null,
     @SerialName("read_page") val readPage: Long? = null,
     @SerialName("is_read") val isRead: Boolean? = null,
     val bookmark: Boolean? = null,
