@@ -207,9 +207,6 @@ class BackupCreator(
         internal val PRE_CLEAR_FILENAME_REGEX = Regex(
             """${BuildConfig.APPLICATION_ID}_pre-clear_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-\d+)?\.tachibk""",
         )
-        private val PRE_CLEAR_BACKUP_MARKER_REGEX = Regex(
-            """.+_pre-clear_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}.*\.tachibk""",
-        )
 
         fun getFilename(): String {
             val date = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.ENGLISH).format(Date())
@@ -219,12 +216,6 @@ class BackupCreator(
         fun getPreClearFilename(date: Date = Date()): String {
             val formatted = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ENGLISH).format(date)
             return "${BuildConfig.APPLICATION_ID}_pre-clear_$formatted.tachibk"
-        }
-
-        fun isPreClearBackupFilename(filename: String?): Boolean {
-            if (filename.isNullOrBlank()) return false
-            return PRE_CLEAR_FILENAME_REGEX.matches(filename) ||
-                PRE_CLEAR_BACKUP_MARKER_REGEX.matches(filename)
         }
     }
 }

@@ -2,12 +2,10 @@ package eu.kanade.tachiyomi.data.backup.restore
 
 import android.content.Context
 import android.net.Uri
-import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.backup.BackupDecoder
 import eu.kanade.tachiyomi.data.backup.BackupNotifier
 import eu.kanade.tachiyomi.data.backup.ReadingLedgerBackup
 import eu.kanade.tachiyomi.data.backup.ReadingRestoreContext
-import eu.kanade.tachiyomi.data.backup.create.BackupCreator
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupExtensionStore
 import eu.kanade.tachiyomi.data.backup.models.BackupLocalFolder
@@ -66,10 +64,6 @@ class BackupRestorer(
     private val personalListsRestorer: PersonalListsRestorer = PersonalListsRestorer(database),
     private val localFoldersRestorer: LocalFoldersRestorer = LocalFoldersRestorer(),
     private val historyRepository: HistoryRepository = Injekt.get(),
-    private val resolveBackupFilename: (Uri) -> String? = { uri ->
-        runCatching { UniFile.fromUri(context, uri)?.name }.getOrNull()
-            ?: runCatching { uri.lastPathSegment?.substringAfterLast('/') }.getOrNull()
-    },
 ) {
 
     private var restoreAmount = 0
@@ -124,11 +118,10 @@ class BackupRestorer(
         } else {
             emptyList()
         }
-        val restoreHiddenVisibility = BackupCreator.isPreClearBackupFilename(resolveBackupFilename(uri))
         if (options.history) {
             backup.readingLedger?.let {
-                readingBackup.restore(it, restoreHiddenVisibility = restoreHiddenVisibility)
-            } ?: readingBackup.importLegacy(legacyRecords, restoreHiddenVisibility = restoreHiddenVisibility)
+                readingBackup.restore(it, restoreHiddenVisibility = true)
+            } ?: readingBackup.importLegacy(legacyRecords, restoreHiddenVisibility = true)
         }
         val readingContext = readingBackup.restoreContext(seedChapterStates = !options.history)
 
@@ -179,8 +172,8 @@ class BackupRestorer(
             // Reattach restored chapters without seeding from the legacy representation.
             if (options.history) {
                 backup.readingLedger?.let {
-                    readingBackup.restore(it, restoreHiddenVisibility = restoreHiddenVisibility)
-                } ?: readingBackup.importLegacy(legacyRecords, restoreHiddenVisibility = restoreHiddenVisibility)
+                    readingBackup.restore(it, restoreHiddenVisibility = true)
+                } ?: readingBackup.importLegacy(legacyRecords, restoreHiddenVisibility = true)
             }
 
             // TODO: optionally trigger online library + tracker update
