@@ -83,6 +83,7 @@ fun ReaderAppBars(
 
     mangaTitle: String?,
     chapterTitle: String?,
+    chapterProgressText: String? = null,
     navigateUp: () -> Unit,
     goodDoujinMarked: Boolean,
     inPersonalLists: Boolean = false,
@@ -170,6 +171,7 @@ fun ReaderAppBars(
                     .background(backgroundColor),
                 mangaTitle = mangaTitle,
                 chapterTitle = chapterTitle,
+                chapterProgressText = chapterProgressText,
                 navigateUp = navigateUp,
                 goodDoujinMarked = goodDoujinMarked,
                 inPersonalLists = inPersonalLists,

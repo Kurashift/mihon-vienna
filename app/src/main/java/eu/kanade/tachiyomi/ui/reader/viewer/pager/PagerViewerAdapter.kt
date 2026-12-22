@@ -7,6 +7,8 @@ import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
+import eu.kanade.tachiyomi.ui.reader.viewer.ChapterSlot
+import eu.kanade.tachiyomi.ui.reader.viewer.ChapterStripTracker
 import eu.kanade.tachiyomi.ui.reader.viewer.calculateChapterGap
 import eu.kanade.tachiyomi.util.system.createReaderThemeContext
 import eu.kanade.tachiyomi.widget.ViewPagerAdapter
@@ -29,10 +31,20 @@ class PagerViewerAdapter(private val viewer: PagerViewer) : ViewPagerAdapter() {
      */
     private val preprocessed = PagerPageSplits()
 
+    var prevTransition: ChapterTransition.Prev? = null
+        private set
+
     var nextTransition: ChapterTransition.Next? = null
         private set
 
     var currentChapter: ReaderChapter? = null
+
+    private val stripTracker = ChapterStripTracker()
+
+    val currentStripId: Long
+        get() = stripTracker.current?.curr ?: -1L
+
+    internal fun slotOf(stripId: Long): ChapterSlot? = stripTracker.slotOf(stripId)
 
     /**
      * Context that has been wrapped to use the correct theme values based on the
@@ -45,7 +57,8 @@ class PagerViewerAdapter(private val viewer: PagerViewer) : ViewPagerAdapter() {
      * next/previous chapter to allow seamless transitions and inverting the pages if the viewer
      * has R2L direction.
      */
-    fun setChapters(chapters: ViewerChapters, forceTransition: Boolean) {
+    fun setChapters(chapters: ViewerChapters, forceTransition: Boolean, activeStripId: Long? = null) {
+        val stripIds = stripTracker.update(chapters, activeStripId)
         val newItems = mutableListOf<Any>()
 
         // Forces chapter transition if there is missing chapters
@@ -62,20 +75,23 @@ class PagerViewerAdapter(private val viewer: PagerViewer) : ViewPagerAdapter() {
         ) > 0
 
         // Add previous chapter pages and transition
-        val skipPrevPages = chapters.hasSharedAdjacentChapter
-        if (!skipPrevPages) {
-            chapters.prevChapter?.pages?.let(newItems::addAll)
+        val prevStripId = stripIds.prev
+        if (prevStripId != null) {
+            chapters.prevChapter?.pages?.mapTo(newItems) { PagerPageItem(it, prevStripId) }
         }
 
         // Skip transition page if the chapter is loaded & current page is not a transition page
-        if (
-            skipPrevPages ||
-            prevHasMissingChapters ||
-            forceTransition ||
-            chapters.prevChapter?.state !is ReaderChapter.State.Loaded
-        ) {
-            newItems.add(ChapterTransition.Prev(chapters.currChapter, chapters.prevChapter))
-        }
+        prevTransition = ChapterTransition.Prev(chapters.currChapter, chapters.prevChapter)
+            .also {
+                if (
+                    prevStripId == null ||
+                    prevHasMissingChapters ||
+                    forceTransition ||
+                    chapters.prevChapter?.state !is ReaderChapter.State.Loaded
+                ) {
+                    newItems.add(it)
+                }
+            }
 
         var insertPageLastPage: InsertPage? = null
 
@@ -95,15 +111,17 @@ class PagerViewerAdapter(private val viewer: PagerViewer) : ViewPagerAdapter() {
                     pages.add(page.index + 1, page)
                 }
 
-            newItems.addAll(pages)
+            pages.mapTo(newItems) { PagerPageItem(it, stripIds.curr) }
         }
 
         currentChapter = chapters.currChapter
 
         // Add next chapter transition and pages.
+        val nextStripId = stripIds.next
         nextTransition = ChapterTransition.Next(chapters.currChapter, chapters.nextChapter)
             .also {
                 if (
+                    nextStripId == null ||
                     nextHasMissingChapters ||
                     forceTransition ||
                     chapters.nextChapter?.state !is ReaderChapter.State.Loaded
@@ -112,12 +130,14 @@ class PagerViewerAdapter(private val viewer: PagerViewer) : ViewPagerAdapter() {
                 }
             }
 
-        chapters.nextChapter?.pages?.let(newItems::addAll)
+        if (nextStripId != null) {
+            chapters.nextChapter?.pages?.mapTo(newItems) { PagerPageItem(it, nextStripId) }
+        }
 
         val currentItem = items.getOrNull(viewer.pager.currentItem)
 
         // Resets double-page splits, else insert pages get misplaced
-        items.filterIsInstance<InsertPage>().also { items.removeAll(it) }
+        items.removeAll { (it as? PagerPageItem)?.page is InsertPage }
 
         if (viewer is R2LPagerViewer) {
             newItems.reverse()
@@ -151,7 +171,7 @@ class PagerViewerAdapter(private val viewer: PagerViewer) : ViewPagerAdapter() {
      */
     override fun createView(container: ViewGroup, position: Int): View {
         return when (val item = items[position]) {
-            is ReaderPage -> PagerPageHolder(readerThemedContext, viewer, item)
+            is PagerPageItem -> PagerPageHolder(readerThemedContext, viewer, item)
             is ChapterTransition -> PagerTransitionHolder(readerThemedContext, viewer, item)
             else -> throw NotImplementedError("Holder for ${item.javaClass} not implemented")
         }
@@ -172,13 +192,25 @@ class PagerViewerAdapter(private val viewer: PagerViewer) : ViewPagerAdapter() {
         return POSITION_NONE
     }
 
+    fun findPagePosition(page: ReaderPage, preferredStripId: Long = currentStripId): Int {
+        if (preferredStripId >= 0L) {
+            val preferred = items.indexOfFirst {
+                it is PagerPageItem && it.stripId == preferredStripId && it.page === page
+            }
+            if (preferred != -1) return preferred
+        }
+        return items.indexOfFirst { it is PagerPageItem && it.page === page }
+    }
+
     fun onPageSplit(currentPage: Any?, newPage: InsertPage) {
         if (currentPage !is ReaderPage) return
 
-        val currentIndex = items.indexOf(currentPage)
+        val currentIndex = findPagePosition(currentPage)
+        if (currentIndex == -1) return
+        val currentPageItem = items[currentIndex] as? PagerPageItem ?: return
 
         // Put aside preprocessed pages for next chapter so they don't get removed when changing chapter
-        if (currentPage.chapter.chapter.id != currentChapter?.chapter?.id) {
+        if (currentPageItem.stripId != currentStripId) {
             preprocessed.add(newPage)
             return
         }
@@ -191,28 +223,48 @@ class PagerViewerAdapter(private val viewer: PagerViewer) : ViewPagerAdapter() {
         }
 
         // It will enter a endless cycle of insert pages
-        if (viewer is R2LPagerViewer && placeAtIndex - 1 >= 0 && items[placeAtIndex - 1] is InsertPage) {
+        if (
+            viewer is R2LPagerViewer &&
+            placeAtIndex - 1 >= 0 &&
+            (items[placeAtIndex - 1] as? PagerPageItem)?.page is InsertPage
+        ) {
             return
         }
 
         // Same here it will enter a endless cycle of insert pages
-        if (items[placeAtIndex] is InsertPage) {
+        if ((items.getOrNull(placeAtIndex) as? PagerPageItem)?.page is InsertPage) {
             return
         }
 
-        items.add(placeAtIndex, newPage)
+        items.add(placeAtIndex, PagerPageItem(newPage, currentPageItem.stripId))
 
         notifyDataSetChanged()
     }
 
     fun cleanupPageSplit() {
-        val insertPages = items.filterIsInstance<InsertPage>()
-        items.removeAll(insertPages)
+        items.removeAll { (it as? PagerPageItem)?.page is InsertPage }
         notifyDataSetChanged()
     }
 
     fun refresh() {
         readerThemedContext = viewer.activity.createReaderThemeContext()
+    }
+}
+
+class PagerPageItem(
+    val page: ReaderPage,
+    val stripId: Long,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PagerPageItem) return false
+        return stripId == other.stripId && page === other.page
+    }
+
+    override fun hashCode(): Int {
+        var result = stripId.hashCode()
+        result = 31 * result + System.identityHashCode(page)
+        return result
     }
 }
 

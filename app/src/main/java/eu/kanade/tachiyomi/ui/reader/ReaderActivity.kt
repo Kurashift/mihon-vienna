@@ -72,6 +72,8 @@ import eu.kanade.domain.base.BasePreferences
 import eu.kanade.presentation.audio.AudioQuickPlaySheet
 import eu.kanade.presentation.audio.AudioReaderFloatingBar
 import eu.kanade.presentation.components.ReaderPageDeletionSnackbar
+import eu.kanade.presentation.components.TransientNoticeHost
+import eu.kanade.presentation.components.TransientNoticeState
 import eu.kanade.presentation.mylists.PersonalListPickerSheet
 import eu.kanade.presentation.mylists.PickerGranularity
 import eu.kanade.presentation.reader.DisplayRefreshHost
@@ -221,6 +223,7 @@ class ReaderActivity : BaseActivity() {
     }
 
     private val displayRefreshHost = DisplayRefreshHost()
+    private val transientNoticeState = TransientNoticeState()
 
     private val windowInsetsController by lazy { WindowInsetsControllerCompat(window, window.decorView) }
 
@@ -406,6 +409,9 @@ class ReaderActivity : BaseActivity() {
                     is ReaderViewModel.Event.PageDeletionFailed -> {
                         toast(MR.strings.reader_page_delete_failed)
                     }
+                    ReaderViewModel.Event.AllChaptersRead -> {
+                        transientNoticeState.show(stringResource(MR.strings.reader_all_chapters_read))
+                    }
                 }
             }
             .launchIn(lifecycleScope)
@@ -466,6 +472,15 @@ class ReaderActivity : BaseActivity() {
                 onSwipeDismiss = viewModel::commitPageDeletion,
                 onPressedChange = viewModel::setPageDeletionPressed,
                 modifier = Modifier.align(Alignment.BottomCenter),
+            )
+
+            TransientNoticeHost(
+                state = transientNoticeState,
+                duration = 2.seconds,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 48.dp, start = 16.dp, end = 16.dp),
             )
 
             AppBars(
@@ -947,6 +962,9 @@ class ReaderActivity : BaseActivity() {
 
             mangaTitle = state.manga?.title,
             chapterTitle = chapterTitle,
+            chapterProgressText = state.totalChaptersCount
+                .takeIf { it > 0 }
+                ?.let { "${state.readChaptersCount}/$it" },
             navigateUp = onBackPressedDispatcher::onBackPressed,
             goodDoujinMarked = state.goodDoujinMarked,
             inPersonalLists = state.inPersonalLists,
@@ -1303,8 +1321,12 @@ class ReaderActivity : BaseActivity() {
      * Called from the viewer whenever a [page] is marked as active. It updates the values of the
      * bottom menu and delegates the change to the presenter.
      */
-    fun onPageSelected(page: ReaderPage, userInitiated: Boolean = false) {
-        viewModel.onPageSelected(page, userInitiated)
+    internal fun onPageSelected(
+        page: ReaderPage,
+        userInitiated: Boolean = false,
+        entryDirectionHint: ChapterEntryDirection? = null,
+    ) {
+        viewModel.onPageSelected(page, userInitiated, entryDirectionHint)
     }
 
     /**
