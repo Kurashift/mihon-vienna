@@ -1318,6 +1318,7 @@
     <string name="personal_list_empty">This list is empty</string>
     <string name="personal_list_search_hint">Search works, chapters, or notes</string>
     <string name="personal_list_work_badge">Work</string>
+    <string name="personal_list_collection_label">Collection</string>
     <string name="personal_list_undo_removed">Removed %1$d from list</string>
     <string name="personal_list_undo_cleared">Cleared “%1$s”</string>
     <string name="personal_list_item_count">%1$d entries</string>

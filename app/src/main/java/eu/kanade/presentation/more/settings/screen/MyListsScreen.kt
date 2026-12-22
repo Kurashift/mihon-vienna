@@ -1366,7 +1366,7 @@ private fun collapseFolderHits(
                 isLocal = true,
                 accentColor = entry.accentColor,
                 folderRelPath = rel,
-                folderBadgeText = "命中 ${group.size} 话",
+                folderBadgeText = "${group.size} 话",
                 collapsedChildren = orderedChildren,
             ),
         )

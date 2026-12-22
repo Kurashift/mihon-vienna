@@ -40,7 +40,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.automirrored.outlined.ViewList
-import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FileUpload
@@ -427,6 +426,7 @@ fun WorkbenchEntriesContent(
                             onClick = {
                                 if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                             },
+                            onOpenManga = { onOpenManga(entry.mangaId) },
                             onLongClick = { onToggleSelection(entry) },
                         )
                     }
@@ -440,6 +440,7 @@ fun WorkbenchEntriesContent(
                         onClick = {
                             if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                         },
+                        onOpenManga = { onOpenManga(entry.mangaId) },
                         onLongClick = { onToggleSelection(entry) },
                     )
                 }
@@ -516,42 +517,13 @@ private fun WorkbenchListRow(
             )
         }
 
-        Box(modifier = Modifier.width(54.dp)) {
-            MyListCover(
-                model = entry.coverModel,
-                contentDescription = entry.primaryTitle,
-                modifier = Modifier.fillMaxWidth(),
-                aspectRatio = MY_LIST_COVER_ASPECT_RATIO,
-                onClick = if (!selectionMode && !entry.isWorkLevel) onOpenManga else null,
-            )
-            if (entry.isWorkLevel) {
-                Surface(
-                    shape = RoundedCornerShape(topStart = 4.dp, bottomEnd = 4.dp),
-                    color = (entry.accentColor ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.9f),
-                    modifier = Modifier.align(Alignment.TopStart),
-                ) {
-                    Text(
-                        text = stringResource(MR.strings.personal_list_work_badge),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                }
-            } else if (!entry.folderBadgeText.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(topStart = 4.dp, bottomEnd = 4.dp),
-                    color = Color.Black.copy(alpha = 0.78f),
-                    modifier = Modifier.align(Alignment.TopStart),
-                ) {
-                    Text(
-                        text = entry.folderBadgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                }
-            }
-        }
+        MyListCover(
+            model = entry.coverModel,
+            contentDescription = entry.primaryTitle,
+            modifier = Modifier.width(54.dp),
+            aspectRatio = MY_LIST_COVER_ASPECT_RATIO,
+            onClick = if (!selectionMode && !entry.isWorkLevel) onOpenManga else null,
+        )
 
         Spacer(modifier = Modifier.width(14.dp))
 
@@ -577,7 +549,16 @@ private fun WorkbenchListRow(
             }
 
             val timeText = formatListTime(entry.timestamp)
-            val metaText = if (showMangaSubtitle) "${entry.mangaTitle} · $timeText" else timeText
+            val collectionLabel = stringResource(MR.strings.personal_list_collection_label)
+            val metaText = if (entry.isWorkLevel) {
+                "$collectionLabel · $timeText"
+            } else {
+                listOfNotNull(
+                    entry.mangaTitle.takeIf { showMangaSubtitle },
+                    entry.folderBadgeText?.takeIf { it.isNotBlank() },
+                    timeText,
+                ).joinToString(" · ")
+            }
             Text(
                 text = metaText,
                 style = MaterialTheme.typography.bodySmall,
@@ -612,20 +593,6 @@ private fun WorkbenchListRow(
                 }
             }
         }
-
-        if (!selectionMode && !entry.isWorkLevel) {
-            IconButton(
-                onClick = onOpenManga,
-                modifier = Modifier.size(34.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Book,
-                    contentDescription = stringResource(MR.strings.marks_list_open_manga),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
     }
     HorizontalDivider(
         modifier = Modifier.padding(start = 84.dp, end = 16.dp),
@@ -640,14 +607,13 @@ private fun WorkbenchGridCard(
     selectionMode: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
+    onOpenManga: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val cardShape = RoundedCornerShape(8.dp)
+    val collectionLabel = stringResource(MR.strings.personal_list_collection_label)
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Box(
             modifier = Modifier
@@ -659,7 +625,8 @@ private fun WorkbenchGridCard(
                     } else {
                         Modifier
                     },
-                ),
+                )
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         ) {
             MyListCover(
                 model = entry.coverModel,
@@ -667,37 +634,6 @@ private fun WorkbenchGridCard(
                 modifier = Modifier.fillMaxWidth(),
                 aspectRatio = MY_LIST_COVER_ASPECT_RATIO,
             )
-            if (entry.isWorkLevel) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = (entry.accentColor ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.92f),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(5.dp),
-                ) {
-                    Text(
-                        text = stringResource(MR.strings.personal_list_work_badge),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
-            } else if (!entry.folderBadgeText.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color.Black.copy(alpha = 0.78f),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(5.dp),
-                ) {
-                    Text(
-                        text = entry.folderBadgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
-            }
             if (selectionMode) {
                 Box(
                     modifier = Modifier
@@ -714,27 +650,37 @@ private fun WorkbenchGridCard(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = entry.primaryTitle,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
-        val sub = when {
-            entry.note.isNotBlank() -> entry.note
-            !entry.isWorkLevel -> entry.mangaTitle
-            else -> formatListTime(entry.timestamp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .combinedClickable(
+                    onClick = if (selectionMode || entry.isWorkLevel) onClick else onOpenManga,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = 2.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = entry.primaryTitle,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val sub = when {
+                entry.note.isNotBlank() -> entry.note
+                entry.isWorkLevel -> "$collectionLabel · ${formatListTime(entry.timestamp)}"
+                !entry.folderBadgeText.isNullOrBlank() -> "${entry.mangaTitle} · ${entry.folderBadgeText}"
+                else -> entry.mangaTitle
+            }
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.dp),
+            )
         }
-        Text(
-            text = sub,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp),
-        )
     }
 }
 

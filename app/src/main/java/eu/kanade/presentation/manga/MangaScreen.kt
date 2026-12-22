@@ -538,7 +538,7 @@ fun MangaScreen(
                 mangaId = state.manga.id,
                 chapterId = single.id,
                 initialScope = PickerGranularity.CHAPTER,
-                allowScopeSwitch = true,
+                allowScopeSwitch = false,
                 onDismissRequest = { pendingChaptersForPersonalList = null },
                 onSaved = {
                     onAllChapterSelected(false)

@@ -1169,6 +1169,7 @@
     <string name="personal_list_empty">这个清单还是空的</string>
     <string name="personal_list_search_hint">搜索作品、篇目或备注</string>
     <string name="personal_list_work_badge">作品</string>
+    <string name="personal_list_collection_label">合集</string>
     <string name="personal_list_undo_removed">已从清单移出 %1$d 条</string>
     <string name="personal_list_undo_cleared">已清空「%1$s」</string>
     <string name="personal_list_item_count">%1$d 条</string>
