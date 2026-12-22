@@ -1,6 +1,7 @@
 package eu.kanade.presentation.more.settings.screen
 
 import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -81,7 +82,6 @@ import eu.kanade.presentation.mylists.WorkbenchSortMode
 import eu.kanade.presentation.mylists.WorkbenchViewMode
 import eu.kanade.presentation.mylists.accentColor
 import eu.kanade.presentation.mylists.buildMyListShareText
-import eu.kanade.presentation.mylists.formatListTime
 import eu.kanade.presentation.mylists.imageVector
 import eu.kanade.presentation.mylists.myListChapterTitle
 import eu.kanade.presentation.mylists.myListEntryMatchesQuery
@@ -121,8 +121,10 @@ import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.image.LocalChapterCover
+import tachiyomi.source.local.image.LocalCoverManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.math.abs
 
 private sealed interface MyListTab {
     val tabKey: String
@@ -234,10 +236,18 @@ class MyListsScreen(
         var pendingAddChaptersToLists by remember { mutableStateOf<List<Pair<Long, Long>>?>(null) }
         var expandedFolderPicker by remember { mutableStateOf<Pair<WorkbenchEntryUi, ChapterScope>?>(null) }
 
-        val countByTabKey = remember(allPersonalItems, goodDoujins, readEntries) {
+        val personalItemsByListId = remember(allPersonalItems) {
+            allPersonalItems.groupBy { it.listId }
+        }
+        val folderMetaByRel = remember(localFolders) {
+            localFolders.associateBy { it.folderRelPath }
+        }
+        var folderCoverUriByRel by remember { mutableStateOf<Map<String, Uri?>>(emptyMap()) }
+
+        val countByTabKey = remember(personalItemsByListId, goodDoujins, readEntries) {
             buildMap<String, Int> {
-                allPersonalItems.groupingBy { it.listId }.eachCount().forEach { (listId, count) ->
-                    put("custom-$listId", count)
+                personalItemsByListId.forEach { (listId, list) ->
+                    put("custom-$listId", list.size)
                 }
                 put(MyListTab.GoodDoujins.tabKey, goodDoujins.size)
                 put(MyListTab.ReadReview.tabKey, readEntries.size)
@@ -248,11 +258,12 @@ class MyListsScreen(
 
         val currentEntries = remember(
             activeTab,
-            allPersonalItems,
+            personalItemsByListId,
             goodDoujins,
             goodDoujinMetaByChapterId,
             readEntries,
-            localFolders,
+            folderMetaByRel,
+            folderCoverUriByRel,
             query,
             granularityFilter,
             sortMode,
@@ -260,11 +271,12 @@ class MyListsScreen(
         ) {
             buildEntriesForTab(
                 tab = activeTab,
-                allPersonalItems = allPersonalItems,
+                personalItemsByListId = personalItemsByListId,
                 goodDoujins = goodDoujins,
                 goodDoujinMetaByChapterId = goodDoujinMetaByChapterId,
                 readEntries = readEntries,
-                localFolders = localFolders,
+                folderMetaByRel = folderMetaByRel,
+                folderCoverUriByRel = folderCoverUriByRel,
                 query = myListSearchQuery(query),
                 granularityFilter = granularityFilter,
                 sortMode = sortMode,
@@ -272,9 +284,30 @@ class MyListsScreen(
             )
         }
 
-        val currentCustomItemsRaw = remember(activeTab, allPersonalItems) {
+        val pendingFolderCoverRels = remember(currentEntries, folderCoverUriByRel) {
+            currentEntries.mapNotNullTo(linkedSetOf()) { entry ->
+                val rel = entry.folderRelPath
+                if (entry.collapsedChildren.isNotEmpty() && !rel.isNullOrBlank() && rel !in folderCoverUriByRel) {
+                    rel
+                } else {
+                    null
+                }
+            }
+        }
+        LaunchedEffect(pendingFolderCoverRels) {
+            if (pendingFolderCoverRels.isEmpty()) return@LaunchedEffect
+            val resolved = withIOContext {
+                val coverManager = runCatching { Injekt.get<LocalCoverManager>() }.getOrNull()
+                pendingFolderCoverRels.associateWith { rel ->
+                    runCatching { coverManager?.findFolderCover(rel)?.uri }.getOrNull()
+                }
+            }
+            folderCoverUriByRel = folderCoverUriByRel + resolved
+        }
+
+        val currentCustomItemsRaw = remember(activeTab, personalItemsByListId) {
             if (activeTab is MyListTab.Custom) {
-                allPersonalItems.filter { it.listId == activeTab.list.id }
+                personalItemsByListId[activeTab.list.id].orEmpty()
             } else {
                 emptyList()
             }
@@ -304,14 +337,14 @@ class MyListsScreen(
                 currentEntries.filter { entry -> entry.effectiveSelectionIds.any { it in selectedIds } }
             }
         }
-        val exportText = buildExportText(activeTabTitle, exportEntries)
         val exportLauncher = rememberMyListExportLauncher(
             filename = when (activeTab) {
                 is MyListTab.Custom -> "mihon_list_${activeTab.list.id}.txt"
                 MyListTab.GoodDoujins -> "mihon_good_doujins.txt"
                 MyListTab.ReadReview -> "mihon_read_review.txt"
             },
-            text = exportText,
+            enabled = exportEntries.isNotEmpty(),
+            textProvider = { buildExportText(context, activeTabTitle, exportEntries) },
         )
 
         Scaffold(
@@ -357,7 +390,7 @@ class MyListsScreen(
                                             title = stringResource(MR.strings.export),
                                             icon = Icons.Outlined.FileUpload,
                                             onClick = exportLauncher,
-                                            enabled = exportText.isNotEmpty(),
+                                            enabled = exportEntries.isNotEmpty(),
                                         ),
                                     )
                                     if (clearEnabled) {
@@ -445,7 +478,7 @@ class MyListsScreen(
 
                 WorkbenchSelectionBottomBar(
                     visible = selectedIds.isNotEmpty(),
-                    exportEnabled = exportText.isNotEmpty(),
+                    exportEnabled = exportEntries.isNotEmpty(),
                     onExportClicked = exportLauncher,
                     onMoveClicked = if (activeTab is MyListTab.Custom && otherCustomLists.isNotEmpty()) {
                         { showMoveDialog = true }
@@ -553,7 +586,15 @@ class MyListsScreen(
                     selectedIndex = pagerState.currentPage,
                     countByTabKey = countByTabKey,
                     onSelectTab = { index ->
-                        scope.launch { pagerState.animateScrollToPage(index) }
+                        if (index != pagerState.currentPage) {
+                            scope.launch {
+                                if (abs(index - pagerState.currentPage) > 1) {
+                                    pagerState.scrollToPage(index)
+                                } else {
+                                    pagerState.animateScrollToPage(index)
+                                }
+                            }
+                        }
                     },
                     onQuickCreate = { showQuickCreateDialog = true },
                 )
@@ -607,22 +648,24 @@ class MyListsScreen(
                     } else {
                         remember(
                             pageTab,
-                            allPersonalItems,
+                            personalItemsByListId,
                             goodDoujins,
                             goodDoujinMetaByChapterId,
                             readEntries,
-                            localFolders,
+                            folderMetaByRel,
+                            folderCoverUriByRel,
                             query,
                             sortMode,
                             localDisplayMode,
                         ) {
                             buildEntriesForTab(
                                 tab = pageTab,
-                                allPersonalItems = allPersonalItems,
+                                personalItemsByListId = personalItemsByListId,
                                 goodDoujins = goodDoujins,
                                 goodDoujinMetaByChapterId = goodDoujinMetaByChapterId,
                                 readEntries = readEntries,
-                                localFolders = localFolders,
+                                folderMetaByRel = folderMetaByRel,
+                                folderCoverUriByRel = folderCoverUriByRel,
                                 query = myListSearchQuery(query),
                                 granularityFilter = WorkbenchGranularityFilter.ALL,
                                 sortMode = sortMode,
@@ -697,7 +740,13 @@ class MyListsScreen(
                 onListCreated = { created ->
                     scope.launch {
                         val targetIndex = tabs.indexOfFirst { it is MyListTab.Custom && it.list.id == created.id }
-                        if (targetIndex >= 0) pagerState.animateScrollToPage(targetIndex)
+                        if (targetIndex >= 0) {
+                            if (abs(targetIndex - pagerState.currentPage) > 1) {
+                                pagerState.scrollToPage(targetIndex)
+                            } else {
+                                pagerState.animateScrollToPage(targetIndex)
+                            }
+                        }
                     }
                 },
             )
@@ -1026,17 +1075,17 @@ private fun WorkbenchTabChip(
 
 private fun buildEntriesForTab(
     tab: MyListTab,
-    allPersonalItems: List<PersonalListItem>,
+    personalItemsByListId: Map<Long, List<PersonalListItem>>,
     goodDoujins: List<MangaMark>,
     goodDoujinMetaByChapterId: Map<Long, GoodDoujinChapterMeta>,
     readEntries: List<LocalReadEntry>,
-    localFolders: List<LocalFolder>,
+    folderMetaByRel: Map<String, LocalFolder>,
+    folderCoverUriByRel: Map<String, Uri?>,
     query: String,
     granularityFilter: WorkbenchGranularityFilter,
     sortMode: WorkbenchSortMode,
     localDisplayMode: Long,
 ): List<WorkbenchEntryUi> {
-    val folderMetaByRel = localFolders.associateBy { it.folderRelPath }
     fun folderMatchesQuery(folderRel: String?): Boolean {
         if (folderRel.isNullOrBlank()) return false
         val meta = folderMetaByRel[folderRel]
@@ -1049,9 +1098,8 @@ private fun buildEntriesForTab(
     val raw = when (tab) {
         is MyListTab.Custom -> {
             val accent = tab.list.color.accentColor()
-            allPersonalItems
+            personalItemsByListId[tab.list.id].orEmpty()
                 .asSequence()
-                .filter { it.listId == tab.list.id }
                 .filter { item ->
                     when (granularityFilter) {
                         WorkbenchGranularityFilter.ALL -> true
@@ -1234,7 +1282,7 @@ private fun buildEntriesForTab(
         }
     }
 
-    val collapsed = collapseFolderHits(raw, localFolders, localDisplayMode)
+    val collapsed = collapseFolderHits(raw, folderMetaByRel, folderCoverUriByRel, localDisplayMode)
 
     return when (sortMode) {
         WorkbenchSortMode.RECENT -> collapsed.sortedByDescending { it.timestamp }
@@ -1258,14 +1306,13 @@ private fun buildEntriesForTab(
  */
 private fun collapseFolderHits(
     entries: List<WorkbenchEntryUi>,
-    localFolders: List<LocalFolder>,
+    folderMetaByRel: Map<String, LocalFolder>,
+    folderCoverUriByRel: Map<String, Uri?>,
     localDisplayMode: Long,
 ): List<WorkbenchEntryUi> {
     if (entries.size < 2) return entries
-    val folderMetaByRel = localFolders.associateBy { it.folderRelPath }
     val useTranslated = localDisplayMode == tachiyomi.domain.manga.model.Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
         localDisplayMode == tachiyomi.domain.manga.model.Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
-    val coverManager = runCatching { Injekt.get<tachiyomi.source.local.image.LocalCoverManager>() }.getOrNull()
 
     val hitsByFolder = LinkedHashMap<String, MutableList<WorkbenchEntryUi>>()
     for (entry in entries) {
@@ -1288,7 +1335,7 @@ private fun collapseFolderHits(
         val origTitle = meta?.originalTitle?.takeIf { it.isNotBlank() } ?: rel.substringAfterLast('/')
         val transTitle = meta?.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
         val displayTitle = if (useTranslated) transTitle ?: origTitle else origTitle
-        val folderCoverUri = runCatching { coverManager?.findFolderCover(rel)?.uri }.getOrNull()
+        val folderCoverUri = folderCoverUriByRel[rel]
         val orderedChildren = group.sortedBy { it.primaryTitle.lowercase() }
         result.add(
             WorkbenchEntryUi(
@@ -1350,28 +1397,31 @@ private fun rememberGoodDoujinMeta(marks: List<MangaMark>): Map<Long, GoodDoujin
     return metaByChapterId
 }
 
-@Composable
 private fun buildExportText(
+    context: Context,
     listTitle: String,
     entries: List<WorkbenchEntryUi>,
 ): String {
     if (entries.isEmpty()) return ""
+    val workBadge = context.stringResource(MR.strings.personal_list_work_badge)
+    val dateFormat = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM)
     val groups = entries.groupBy { it.mangaId }.values.map { list ->
         MyListShareGroup(
             mangaTitle = list.first().mangaTitle,
             entries = list.map { entry ->
                 val base = if (entry.isWorkLevel) {
-                    "[${stringResource(MR.strings.personal_list_work_badge)}] ${entry.primaryTitle}"
+                    "[$workBadge] ${entry.primaryTitle}"
                 } else {
                     entry.primaryTitle
                 }
                 val withNote = if (entry.note.isNotBlank()) "$base — ${entry.note}" else base
-                "$withNote  (${formatListTime(entry.timestamp)})"
+                val timeText = if (entry.timestamp > 0L) dateFormat.format(java.util.Date(entry.timestamp)) else ""
+                if (timeText.isNotEmpty()) "$withNote  ($timeText)" else withNote
             },
         )
     }
     return buildMyListShareText(
-        header = stringResource(MR.strings.my_lists_share_header, listTitle, entries.size),
+        header = context.stringResource(MR.strings.my_lists_share_header, listTitle, entries.size),
         groups = groups,
     )
 }
