@@ -72,8 +72,12 @@ insertList:
 INSERT INTO personal_lists(slug, name, color_key, icon_key, sort_order, created_at)
 VALUES (:slug, :name, :colorKey, :iconKey, :sortOrder, :createdAt);
 
-lastInsertRowId:
-SELECT last_insert_rowid();
+-- 不能用 SELECT last_insert_rowid()：AndroidxSqliteDriver 在 WAL 读写分离连接池下
+-- 会把独立的 SELECT 派发到读连接，返回 0 导致建表后按 id 回查崩溃或静默丢数据。
+insertListReturningId:
+INSERT INTO personal_lists(slug, name, color_key, icon_key, sort_order, created_at)
+VALUES (:slug, :name, :colorKey, :iconKey, :sortOrder, :createdAt)
+RETURNING _id;
 
 updateList:
 UPDATE personal_lists

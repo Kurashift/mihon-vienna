@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.data.manga
 import app.cash.sqldelight.async.coroutines.awaitAsList
 import app.cash.sqldelight.async.coroutines.awaitAsOne
 import app.cash.sqldelight.async.coroutines.awaitAsOneOrNull
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import tachiyomi.core.common.preference.Preference
@@ -134,6 +136,7 @@ class PersonalListStore(
     private val defaultAuthorsName: String,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val deletionTombstonePreference: Preference<String>? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val tombstoneJson = Json { ignoreUnknownKeys = true }
     private val writeMutex = Mutex()
@@ -148,13 +151,18 @@ class PersonalListStore(
             ensureInitialized()
             database.personal_listsQueries
                 .watchChanges()
-                .subscribeToOne(Dispatchers.IO)
+                .subscribeToOne(ioDispatcher)
                 .collectLatest { refresh() }
         }
     }
 
+    private suspend fun <T> withWriteLock(block: suspend () -> T): T =
+        withContext(ioDispatcher) {
+            writeMutex.withLock { block() }
+        }
+
     suspend fun ensureInitialized() {
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             refreshLocked()
         }
@@ -224,23 +232,34 @@ class PersonalListStore(
         iconKey: String = PersonalListIcon.FLAG.key,
         slug: String? = null,
         createdAt: Long = System.currentTimeMillis(),
-    ): PersonalList = writeMutex.withLock {
+    ): PersonalList = withWriteLock {
         ensureInitializedLocked()
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "Personal list name cannot be empty" }
+        val normalizedColor = PersonalListColor.fromKey(colorKey).key
+        val normalizedIcon = PersonalListIcon.fromKey(iconKey).key
         val nextOrder = (readLists().maxOfOrNull { it.sortOrder } ?: -1) + 1
-        database.personal_listsQueries.insertList(
-            slug = slug,
-            name = trimmed,
-            colorKey = PersonalListColor.fromKey(colorKey).key,
-            iconKey = PersonalListIcon.fromKey(iconKey).key,
-            sortOrder = nextOrder.toLong(),
-            createdAt = createdAt,
-        )
-        val id = database.personal_listsQueries.lastInsertRowId().awaitAsOne()
+        val id = database.transactionWithResult {
+            database.personal_listsQueries.insertListReturningId(
+                slug = slug,
+                name = trimmed,
+                colorKey = normalizedColor,
+                iconKey = normalizedIcon,
+                sortOrder = nextOrder.toLong(),
+                createdAt = createdAt,
+            ).awaitAsOne()
+        }
         removeListTombstoneLocked(slug, trimmed)
         refreshLocked()
-        _lists.value.first { it.id == id }
+        _lists.value.firstOrNull { it.id == id } ?: PersonalList(
+            id = id,
+            slug = slug,
+            name = trimmed,
+            colorKey = normalizedColor,
+            iconKey = normalizedIcon,
+            sortOrder = nextOrder,
+            createdAt = createdAt,
+        )
     }
 
     suspend fun updateList(
@@ -251,7 +270,7 @@ class PersonalListStore(
     ) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             database.personal_listsQueries.updateList(
                 name = trimmed,
@@ -265,7 +284,7 @@ class PersonalListStore(
 
     suspend fun reorderLists(orderedIds: List<Long>) {
         if (orderedIds.isEmpty()) return
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             database.transaction {
                 orderedIds.forEachIndexed { index, listId ->
@@ -280,7 +299,7 @@ class PersonalListStore(
     }
 
     suspend fun deleteList(listId: Long, recordTombstone: Boolean = true) {
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             if (recordTombstone) {
                 val target = readLists().firstOrNull { it.id == listId }
@@ -303,7 +322,7 @@ class PersonalListStore(
         targetListIds: Set<Long>,
         note: String? = null,
     ) {
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             val currentByList = readItems()
                 .filter { it.mangaId == mangaId && it.chapterId == null }
@@ -351,7 +370,7 @@ class PersonalListStore(
         note: String = "",
     ) {
         if (mangaIds.isEmpty() || targetListIds.isEmpty()) return
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             val existingMap = readItems()
                 .filter { it.chapterId == null && it.mangaId in mangaIds }
@@ -388,7 +407,7 @@ class PersonalListStore(
         note: String? = null,
     ) {
         if (chapterIds.isEmpty()) return
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             val chapterIdSet = chapterIds.toHashSet()
             val existingByKey = readItems()
@@ -435,7 +454,7 @@ class PersonalListStore(
 
     suspend fun addDrafts(drafts: Collection<PersonalListItemDraft>) {
         if (drafts.isEmpty()) return
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             database.transaction {
                 drafts.forEach { draft ->
@@ -462,7 +481,7 @@ class PersonalListStore(
     }
 
     suspend fun updateItemNote(itemId: Long, note: String) {
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             database.personal_listsQueries.updateItemNote(
                 note = note.trim(),
@@ -474,7 +493,7 @@ class PersonalListStore(
 
     suspend fun removeItems(itemIds: Collection<Long>, recordTombstone: Boolean = true) {
         if (itemIds.isEmpty()) return
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             if (recordTombstone) {
                 val idSet = itemIds.toHashSet()
@@ -495,7 +514,7 @@ class PersonalListStore(
     suspend fun moveItems(items: Collection<PersonalListItem>, targetListId: Long) {
         val movable = items.filter { it.listId != targetListId }
         if (movable.isEmpty()) return
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             val now = System.currentTimeMillis()
             val listById = readLists().associateBy { it.id }
@@ -531,7 +550,7 @@ class PersonalListStore(
     }
 
     suspend fun clearList(listId: Long, recordTombstone: Boolean = true) {
-        writeMutex.withLock {
+        withWriteLock {
             ensureInitializedLocked()
             if (recordTombstone) {
                 val removed = readItems().filter { it.listId == listId }
@@ -549,7 +568,7 @@ class PersonalListStore(
     }
 
     /** 查找或重建默认「标记清单」（用于还原旧版 `BackupMarks(listType = 0)`）。 */
-    suspend fun getOrCreateDefaultMarksList(name: String = defaultMarksName): Long = writeMutex.withLock {
+    suspend fun getOrCreateDefaultMarksList(name: String = defaultMarksName): Long = withWriteLock {
         ensureInitializedLocked()
         val id = getOrCreateDefaultMarksListLocked(name)
         refreshLocked()
@@ -562,18 +581,19 @@ class PersonalListStore(
             .awaitAsOneOrNull()
         if (existing != null) return existing._id
         val minOrder = (readLists().minOfOrNull { it.sortOrder } ?: 1) - 1
-        database.personal_listsQueries.insertList(
-            slug = DEFAULT_MARKS_LIST_SLUG,
-            name = name.ifBlank { defaultMarksName },
-            colorKey = PersonalListColor.AMBER.key,
-            iconKey = PersonalListIcon.FLAG.key,
-            sortOrder = minOrder.toLong(),
-            createdAt = System.currentTimeMillis(),
-        )
-        return database.personal_listsQueries.lastInsertRowId().awaitAsOne()
+        return database.transactionWithResult {
+            database.personal_listsQueries.insertListReturningId(
+                slug = DEFAULT_MARKS_LIST_SLUG,
+                name = name.ifBlank { defaultMarksName },
+                colorKey = PersonalListColor.AMBER.key,
+                iconKey = PersonalListIcon.FLAG.key,
+                sortOrder = minOrder.toLong(),
+                createdAt = System.currentTimeMillis(),
+            ).awaitAsOne()
+        }
     }
 
-    suspend fun snapshot(): PersonalListSnapshot = writeMutex.withLock {
+    suspend fun snapshot(): PersonalListSnapshot = withWriteLock {
         ensureInitializedLocked()
         PersonalListSnapshot(
             lists = readLists(),
@@ -581,11 +601,11 @@ class PersonalListStore(
         )
     }
 
-    suspend fun exportTombstones(): PersonalListTombstoneState = writeMutex.withLock {
+    suspend fun exportTombstones(): PersonalListTombstoneState = withWriteLock {
         readTombstonesLocked()
     }
 
-    suspend fun recordExternalListDeletion(slug: String?, name: String, deletedAt: Long) = writeMutex.withLock {
+    suspend fun recordExternalListDeletion(slug: String?, name: String, deletedAt: Long) = withWriteLock {
         recordListTombstoneLocked(slug, name, deletedAt)
     }
 
@@ -595,10 +615,10 @@ class PersonalListStore(
         workRelPath: String?,
         chapterRelPath: String?,
         deletedAt: Long,
-    ) = writeMutex.withLock {
-        val pref = deletionTombstonePreference ?: return@withLock
+    ) = withWriteLock {
+        val pref = deletionTombstonePreference ?: return@withWriteLock
         val listKey = tombstoneListKey(listSlug, listName)
-        val itemKey = tombstoneItemKeyFromRel(listKey, workRelPath, chapterRelPath) ?: return@withLock
+        val itemKey = tombstoneItemKeyFromRel(listKey, workRelPath, chapterRelPath) ?: return@withWriteLock
         val state = readTombstonesLocked()
         val next = state.deletedItems.toMutableMap()
         val prev = next[itemKey] ?: 0L
@@ -608,7 +628,7 @@ class PersonalListStore(
         }
     }
 
-    suspend fun clearExternalListTombstone(slug: String?, name: String) = writeMutex.withLock {
+    suspend fun clearExternalListTombstone(slug: String?, name: String) = withWriteLock {
         removeListTombstoneLocked(slug, name)
     }
 
@@ -617,10 +637,10 @@ class PersonalListStore(
         listName: String,
         workRelPath: String?,
         chapterRelPath: String?,
-    ) = writeMutex.withLock {
-        val pref = deletionTombstonePreference ?: return@withLock
+    ) = withWriteLock {
+        val pref = deletionTombstonePreference ?: return@withWriteLock
         val listKey = tombstoneListKey(listSlug, listName)
-        val itemKey = tombstoneItemKeyFromRel(listKey, workRelPath, chapterRelPath) ?: return@withLock
+        val itemKey = tombstoneItemKeyFromRel(listKey, workRelPath, chapterRelPath) ?: return@withWriteLock
         val state = readTombstonesLocked()
         if (itemKey in state.deletedItems) {
             val next = state.deletedItems.toMutableMap()
@@ -725,7 +745,7 @@ class PersonalListStore(
     }
 
     private suspend fun refresh() {
-        writeMutex.withLock {
+        withWriteLock {
             refreshLocked()
         }
     }
