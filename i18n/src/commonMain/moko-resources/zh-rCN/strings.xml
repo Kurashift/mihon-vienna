@@ -1174,7 +1174,7 @@
     <string name="personal_list_item_count">%1$d 条</string>
     <string name="personal_list_local_filter_all">全部作品</string>
     <string name="personal_list_local_filter_none">暂无自定义清单</string>
-    <string name="personal_list_read_tab">已读完</string>
+    <string name="personal_list_read_tab">看完</string>
     <string name="personal_list_good_doujin_tab">好本子</string>
     <string name="personal_list_more_actions">更多</string>
     <string name="personal_list_move_up">上移</string>
