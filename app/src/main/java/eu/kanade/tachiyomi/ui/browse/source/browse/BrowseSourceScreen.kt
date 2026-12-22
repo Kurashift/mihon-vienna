@@ -25,7 +25,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Favorite
@@ -1807,11 +1806,13 @@ private fun LocalBrowseMode.iconVector(selected: Boolean): ImageVector = when (t
         if (selected) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
     }
     LocalBrowseMode.NOT_IN_LIBRARY -> {
-        if (selected) {
-            ImageVector.vectorResource(R.drawable.ic_collections_bookmark_off_24dp)
-        } else {
-            Icons.Outlined.CollectionsBookmark
-        }
+        ImageVector.vectorResource(
+            if (selected) {
+                R.drawable.ic_collections_bookmark_off_24dp
+            } else {
+                R.drawable.ic_collections_bookmark_24dp
+            },
+        )
     }
     LocalBrowseMode.CUSTOM -> Icons.Outlined.SortByAlpha
 }
