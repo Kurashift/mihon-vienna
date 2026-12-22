@@ -1756,4 +1756,8 @@
     <string name="export_csv_col_chapter_translated">Translated title</string>
     <string name="export_csv_col_note">Note</string>
     <string name="export_csv_col_time">Time</string>
+    <string name="action_add_to_shelf">Add to shelf</string>
+    <string name="action_select_shelf">Choose shelf</string>
+    <string name="label_default_shelf">Default shelf</string>
+    <string name="action_manage_categories">Manage</string>
 </resources>

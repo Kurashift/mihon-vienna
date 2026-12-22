@@ -70,7 +70,7 @@
     <string name="action_add_category">新增類別</string>
     <string name="action_edit_categories">編輯類別</string>
     <string name="action_rename_category">重新命名類別</string>
-    <string name="action_move_category">設定類別</string>
+    <string name="action_move_category">書櫃分類</string>
     <string name="action_edit_cover">編輯封面</string>
     <string name="action_pause">暫停</string>
     <string name="action_previous_chapter">上一篇</string>
@@ -1600,4 +1600,8 @@
     <string name="export_csv_col_chapter_translated">篇目譯名</string>
     <string name="export_csv_col_note">備註</string>
     <string name="export_csv_col_time">時間</string>
+    <string name="action_add_to_shelf">加入書櫃</string>
+    <string name="action_select_shelf">選擇書櫃</string>
+    <string name="label_default_shelf">預設書櫃</string>
+    <string name="action_manage_categories">管理分類</string>
 </resources>

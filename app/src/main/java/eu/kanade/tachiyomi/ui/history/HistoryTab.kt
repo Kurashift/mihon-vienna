@@ -106,6 +106,11 @@ data object HistoryTab : Tab {
                         viewModel.setMangasCategories(dialog.mangas, include, exclude)
                     },
                     includeDefaultCategory = true,
+                    subtitle = if (dialog.mangas.size == 1) {
+                        dialog.mangas.first().title
+                    } else {
+                        stringResource(MR.strings.label_manga_count, dialog.mangas.size)
+                    },
                     onRemoveFromLibrary = {
                         viewModel.removeMangasFromLibrary(dialog.mangas)
                     }.takeIf { dialog.hasFavorite },
