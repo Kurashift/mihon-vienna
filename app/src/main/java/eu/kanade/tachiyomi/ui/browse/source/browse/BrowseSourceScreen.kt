@@ -22,12 +22,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.BookmarkRemove
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.FormatListNumbered
@@ -81,6 +83,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -122,6 +125,7 @@ import eu.kanade.presentation.mylists.accentColor
 import eu.kanade.presentation.mylists.imageVector
 import eu.kanade.presentation.util.AssistContentScreen
 import eu.kanade.presentation.util.Screen
+import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferJob
 import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
@@ -1273,7 +1277,8 @@ private fun LocalBrowseModeButtons(
                                         modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
-                                            imageVector = activeList?.icon?.imageVector() ?: option.imageVector,
+                                            imageVector = activeList?.icon?.imageVector()
+                                                ?: option.iconVector(selected),
                                             contentDescription = activeList?.name
                                                 ?: stringResource(MR.strings.my_lists_title),
                                             modifier = Modifier.size(19.dp),
@@ -1357,7 +1362,7 @@ private fun LocalBrowseModeButtons(
                                     modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
-                                        imageVector = option.imageVector,
+                                        imageVector = option.iconVector(selected),
                                         contentDescription = stringResource(option.label),
                                         modifier = Modifier.size(19.dp),
                                     )
@@ -1794,14 +1799,22 @@ private enum class LocalBrowseMode {
     CUSTOM,
 }
 
-private val LocalBrowseMode.imageVector: ImageVector
-    get() = when (this) {
-        LocalBrowseMode.ALL -> Icons.Outlined.SelectAll
-        LocalBrowseMode.FLAGGED -> Icons.Outlined.Flag
-        LocalBrowseMode.GOOD_DOUJIN -> Icons.Outlined.Favorite
-        LocalBrowseMode.NOT_IN_LIBRARY -> Icons.Outlined.BookmarkRemove
-        LocalBrowseMode.CUSTOM -> Icons.Outlined.SortByAlpha
+@Composable
+private fun LocalBrowseMode.iconVector(selected: Boolean): ImageVector = when (this) {
+    LocalBrowseMode.ALL -> Icons.Outlined.SelectAll
+    LocalBrowseMode.FLAGGED -> Icons.Outlined.Flag
+    LocalBrowseMode.GOOD_DOUJIN -> {
+        if (selected) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
     }
+    LocalBrowseMode.NOT_IN_LIBRARY -> {
+        if (selected) {
+            ImageVector.vectorResource(R.drawable.ic_collections_bookmark_off_24dp)
+        } else {
+            Icons.Outlined.CollectionsBookmark
+        }
+    }
+    LocalBrowseMode.CUSTOM -> Icons.Outlined.SortByAlpha
+}
 
 private val LocalBrowseMode.label: StringResource
     get() = when (this) {
