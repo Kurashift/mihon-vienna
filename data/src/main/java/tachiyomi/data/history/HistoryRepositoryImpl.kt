@@ -97,7 +97,11 @@ class HistoryRepositoryImpl(
         state_version, state_actor, hidden != 0L,
     )
 
-    override suspend fun importPermanentRecords(records: List<PermanentReadingRecord>, legacyMode: Boolean) {
+    override suspend fun importPermanentRecords(
+        records: List<PermanentReadingRecord>,
+        legacyMode: Boolean,
+        restoreHiddenVisibility: Boolean,
+    ) {
         withoutReadingStateChanges {
             val workKeys = linkedMapOf<String, String>()
             // Resolve every existing work before inserting anything: input order must not split one work.
@@ -119,7 +123,11 @@ class HistoryRepositoryImpl(
                 val work = workKeys[incoming.workKey] ?: incoming.workKey
                 var merged = existing?.toPermanentRecord() ?: incoming
                 matches.drop(1).forEach { merged = merged.mergeImportedRecord(it.toPermanentRecord()) }
-                merged = merged.mergeImportedRecord(incoming, legacyMode)
+                merged = merged.mergeImportedRecord(
+                    incoming = incoming,
+                    legacyMode = legacyMode,
+                    restoreHiddenVisibility = restoreHiddenVisibility,
+                )
                 if (existing == null) {
                     database.historyQueries.insertPermanentRecord(
                         recordKey = key, workKey = work, sourceId = incoming.sourceId,

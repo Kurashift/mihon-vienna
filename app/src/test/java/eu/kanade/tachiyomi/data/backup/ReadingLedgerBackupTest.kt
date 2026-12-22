@@ -75,6 +75,18 @@ class ReadingLedgerBackupTest {
     }
 
     @Test
+    fun `restore forwards restoreHiddenVisibility flag to repository`() = runTest {
+        val repository = mockk<HistoryRepository>(relaxed = true)
+        val records = listOf(record().copy(hidden = false))
+        val backup = ReadingLedgerBackup(repository)
+        val ledger = BackupReadingLedger(1, records.map { it.toBackupReadingRecord() })
+        backup.restore(ledger, restoreHiddenVisibility = true)
+        coVerify(exactly = 1) {
+            repository.importPermanentRecords(records, legacyMode = false, restoreHiddenVisibility = true)
+        }
+    }
+
+    @Test
     fun `actual core merge keeps newer unread and repeated restore never doubles duration`() {
         val local = record().copy(completed = false, stateVersion = 7, readDuration = 2000)
         val older = record().copy(completed = true, stateVersion = 3, readDuration = 1000)
@@ -106,7 +118,7 @@ class ReadingLedgerBackupTest {
         ).forEach { ledger ->
             assertThrows<IOException> { backup.restore(ledger) }
         }
-        coVerify(exactly = 0) { repository.importPermanentRecords(any(), any()) }
+        coVerify(exactly = 0) { repository.importPermanentRecords(any(), any(), any()) }
     }
 
     @Test
