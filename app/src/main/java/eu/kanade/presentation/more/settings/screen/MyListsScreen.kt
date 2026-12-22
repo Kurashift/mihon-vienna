@@ -89,6 +89,7 @@ import eu.kanade.presentation.mylists.myListSearchQuery
 import eu.kanade.presentation.mylists.rememberLocalChapterDisplayMode
 import eu.kanade.presentation.mylists.rememberMyListExportLauncher
 import eu.kanade.presentation.util.Screen
+import eu.kanade.tachiyomi.data.export.ListExporter
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.LocalFolder
@@ -1181,6 +1182,8 @@ private fun buildEntriesForTab(
                             chapterId = item.chapterId,
                             primaryTitle = title.primary,
                             secondaryTitle = title.secondary,
+                            rawChapterName = item.chapterName,
+                            chapterTranslatedName = item.chapterTranslatedName,
                             note = item.note,
                             timestamp = item.addedAt,
                             coverModel = coverModel,
@@ -1226,6 +1229,8 @@ private fun buildEntriesForTab(
                         chapterId = mark.chapterId,
                         primaryTitle = title.primary,
                         secondaryTitle = title.secondary,
+                        rawChapterName = mark.chapterName,
+                        chapterTranslatedName = meta?.translatedName,
                         note = "",
                         timestamp = mark.markedAt,
                         coverModel = meta?.cover,
@@ -1263,6 +1268,8 @@ private fun buildEntriesForTab(
                         chapterId = item.chapterId,
                         primaryTitle = title.primary,
                         secondaryTitle = title.secondary,
+                        rawChapterName = item.chapterName,
+                        chapterTranslatedName = item.chapterTranslatedName,
                         note = "",
                         timestamp = item.finishedAt,
                         coverModel = LocalChapterCover(
@@ -1402,26 +1409,29 @@ private fun buildExportText(
     listTitle: String,
     entries: List<WorkbenchEntryUi>,
 ): String {
-    if (entries.isEmpty()) return ""
+    val flatEntries = entries.flatMap { entry ->
+        entry.collapsedChildren.ifEmpty { listOf(entry) }
+    }
+    if (flatEntries.isEmpty()) return ""
     val workBadge = context.stringResource(MR.strings.personal_list_work_badge)
-    val dateFormat = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM)
-    val groups = entries.groupBy { it.mangaId }.values.map { list ->
+    val groups = flatEntries.groupBy { it.mangaId }.values.map { list ->
         MyListShareGroup(
             mangaTitle = list.first().mangaTitle,
             entries = list.map { entry ->
                 val base = if (entry.isWorkLevel) {
                     "[$workBadge] ${entry.primaryTitle}"
                 } else {
-                    entry.primaryTitle
+                    val original = entry.rawChapterName?.takeIf { it.isNotBlank() } ?: entry.primaryTitle
+                    ListExporter.formatBilingualChapterTitle(original, entry.chapterTranslatedName)
                 }
                 val withNote = if (entry.note.isNotBlank()) "$base — ${entry.note}" else base
-                val timeText = if (entry.timestamp > 0L) dateFormat.format(java.util.Date(entry.timestamp)) else ""
+                val timeText = ListExporter.formatExportTimestamp(entry.timestamp)
                 if (timeText.isNotEmpty()) "$withNote  ($timeText)" else withNote
             },
         )
     }
     return buildMyListShareText(
-        header = context.stringResource(MR.strings.my_lists_share_header, listTitle, entries.size),
+        header = context.stringResource(MR.strings.my_lists_share_header, listTitle, flatEntries.size),
         groups = groups,
     )
 }

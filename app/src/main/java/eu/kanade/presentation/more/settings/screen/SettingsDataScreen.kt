@@ -75,7 +75,7 @@ object SettingsDataScreen : SearchableSettings {
                         onClick = { navigator.push(LocalImportScreen()) },
                     ),
                     DataExportActions.chapterTitles(),
-                    DataExportActions.libraryList(),
+                    DataExportActions.exportLists(),
                 ),
             ),
         )
