@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.local
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,7 +51,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.components.AppBar
@@ -61,7 +66,11 @@ import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferJob
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferService
 import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import logcat.LogPriority
+import tachiyomi.core.common.util.lang.withIOContext
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.repository.MangaRepository
@@ -88,55 +97,25 @@ private data class CollectionListItem(
     val exists: Boolean?,
 )
 
-// 来源文件选择状态需要撑过"选择已有合集"的 push/pop：Voyager 离开组合时只有
-// rememberSaveable 会随返回恢复，普通 remember 会被丢弃（表现为选完合集后文件被清空）。
-private val sourcePreviewListSaver = listSaver<List<LocalChapterTransferService.SourcePreview>, Any?>(
-    save = { previews ->
-        previews.flatMapTo(arrayListOf()) { preview ->
-            arrayListOf<Any?>(
-                preview.uri.toString(),
-                preview.displayName,
-                ArrayList(preview.candidateNames),
-                ArrayList(
-                    preview.groups.map { group ->
-                        arrayListOf<Any?>(
-                            group.uri.toString(),
-                            group.name,
-                            ArrayList(group.candidateNames),
-                            ArrayList(group.candidateUris.map { it.toString() }),
-                        )
-                    },
-                ),
-                preview.ignoredGroupCount,
-                preview.isDirectory,
-            )
+/**
+ * Keeps inspected import previews in memory across configuration changes, picker launches, and
+ * back-stack transitions without serializing expanded folder trees into Android's saved-state
+ * Bundle.
+ */
+internal class LocalImportViewModel : ViewModel() {
+    var sourcePreviews by mutableStateOf<List<LocalChapterTransferService.SourcePreview>>(emptyList())
+    var rejectedSources by mutableStateOf<List<LocalImportRejection>>(emptyList())
+
+    companion object {
+        val Factory = viewModelFactory {
+            initializer { LocalImportViewModel() }
         }
-    },
-    restore = { saved ->
-        saved.chunked(6).map { fields ->
-            LocalChapterTransferService.SourcePreview(
-                uri = Uri.parse(fields[0] as String),
-                displayName = fields[1] as String,
-                candidateNames = (fields[2] as List<*>).map { it as String },
-                groups = (fields[3] as List<*>).map { groupFields ->
-                    val group = groupFields as List<*>
-                    LocalChapterTransferService.SourceGroupPreview(
-                        uri = Uri.parse(group[0] as String),
-                        name = group[1] as String,
-                        candidateNames = (group[2] as List<*>).map { it as String },
-                        candidateUris = (group[3] as List<*>).map { Uri.parse(it as String) },
-                    )
-                },
-                ignoredGroupCount = fields[4] as Int,
-                // Absent only in state saved by a build before this field existed. Defaulting to
-                // false degrades that batch to the manual target, which is what every source had
-                // before the field: guessing "folder" would turn a restored file into a collection
-                // named after the file, and a name the reader never chose is worse than one they
-                // have to type.
-                isDirectory = fields.getOrNull(5) as? Boolean ?: false,
-            )
-        }
-    },
+    }
+}
+
+private val savedSourceUrisSaver = listSaver<List<String>, String>(
+    save = { packSavedSourceUris(it) },
+    restore = { it.toList() },
 )
 
 private fun LocalChapterTransferService.SourcePreview.shape() =
@@ -160,15 +139,15 @@ data class LocalImportScreen(
         val navigator = LocalNavigator.currentOrThrow
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
+        val viewModel = viewModel<LocalImportViewModel>(factory = LocalImportViewModel.Factory)
         val mangaRepository = remember { Injekt.get<MangaRepository>() }
         val transferService = remember { Injekt.get<LocalChapterTransferService>() }
         val networkToLocal = remember { Injekt.get<NetworkToLocalManga>() }
-        var sourcePreviews by rememberSaveable(stateSaver = sourcePreviewListSaver) {
-            mutableStateOf<List<LocalChapterTransferService.SourcePreview>>(emptyList())
+        var savedSourceUris by rememberSaveable(stateSaver = savedSourceUrisSaver) {
+            mutableStateOf<List<String>>(emptyList())
         }
-        var rejectedSources by remember {
-            mutableStateOf<List<LocalImportRejection>>(emptyList())
-        }
+        val sourcePreviews = viewModel.sourcePreviews
+        val rejectedSources = viewModel.rejectedSources
         var draft by rememberSaveable { mutableStateOf(LocalImportDraft()) }
         var mangas by remember { mutableStateOf<List<Manga>>(emptyList()) }
         var allLocalMangas by remember { mutableStateOf<List<Manga>>(emptyList()) }
@@ -309,38 +288,38 @@ data class LocalImportScreen(
         suspend fun startGroupedImport(
             plans: List<LocalChapterTransferService.GroupPreviewRequest>,
             options: LocalChapterTransferService.Options = LocalChapterTransferService.Options(output, deleteSource),
-        ): Boolean {
-            if (LocalChapterTransferJob.isRunning(context)) return false
+        ): Boolean = withIOContext {
+            if (LocalChapterTransferJob.isRunning(context)) return@withIOContext false
             val currentLocalMangas = mangaRepository.getLocalMangaIds().mapNotNull { id ->
-                runCatching { mangaRepository.getMangaById(id) }.getOrNull()
+                runCatching { mangaRepository.getMangaByIdOrNull(id) }.getOrNull()
             }
             val resolvedExisting = plans.map { plan ->
                 val target = resolveLocalGroupedImportTarget(plan.targetUrl, currentLocalMangas.map(Manga::url))
-                    ?: return false
+                    ?: return@withIOContext false
                 plan to target
             }
             val createdByUrl = networkToLocal(
-                resolvedExisting.mapNotNull { (plan, target) ->
+                resolvedExisting.mapNotNull { (_, target) ->
                     if (target.exists) return@mapNotNull null
                     Manga.create().copy(
                         source = LocalSource.ID,
                         url = target.url,
                         title = target.url,
                     )
-                },
+                }.distinctBy { it.url },
             ).associateBy { it.url }
             val groups = resolvedExisting.map { (plan, target) ->
                 val manga = if (target.exists) {
-                    currentLocalMangas.singleOrNull { it.url == target.url } ?: return false
+                    currentLocalMangas.singleOrNull { it.url == target.url } ?: return@withIOContext false
                 } else {
-                    createdByUrl[target.url] ?: return false
+                    createdByUrl[target.url] ?: return@withIOContext false
                 }
                 LocalChapterTransferService.GroupImport(
                     targetMangaId = manga.id,
                     uris = plan.uris,
                 )
             }
-            return LocalChapterTransferJob.startGrouped(
+            LocalChapterTransferJob.startGrouped(
                 context = context,
                 groups = groups,
                 options = options,
@@ -352,36 +331,48 @@ data class LocalImportScreen(
             inspecting = true
             scope.launch {
                 try {
-                    val knownUris = sourcePreviews.mapTo(hashSetOf()) { it.uri }
+                    val knownUris = viewModel.sourcePreviews.mapTo(hashSetOf()) { it.uri }
                     val uniqueUris = uris.distinct().filterNot { it in knownUris }
-                    uniqueUris.forEach { uri ->
-                        runCatching {
-                            context.contentResolver.takePersistableUriPermission(
-                                uri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                            )
+                    val inspected = withIOContext {
+                        uniqueUris.forEach { uri ->
+                            runCatching {
+                                context.contentResolver.takePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                )
+                            }
                         }
-                    }
-                    val inspected = uniqueUris.map { uri ->
-                        try {
-                            transferService.inspectSource(uri)
-                        } catch (e: SecurityException) {
-                            LocalChapterTransferService.SourceInspection(
-                                uri.lastPathSegment.orEmpty(),
-                                rejection = LocalChapterTransferService.SourceRejection.Unreadable,
-                            )
+                        uniqueUris.map { uri ->
+                            try {
+                                transferService.inspectSource(uri)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                logcat(LogPriority.WARN, e) { "Failed to inspect selected import source: $uri" }
+                                LocalChapterTransferService.SourceInspection(
+                                    displayName = uri.lastPathSegment.orEmpty(),
+                                    rejection = LocalChapterTransferService.SourceRejection.Unreadable,
+                                )
+                            }
                         }
                     }
                     val usable = inspected.mapNotNull { it.preview }
                     val rejected = inspected.mapNotNull { inspection ->
                         inspection.rejection?.let { rejection -> inspection.displayName to rejection }
                     }
-                    rejectedSources = localImportRejectionsAfterPick(
-                        previous = rejectedSources,
+                    viewModel.rejectedSources = localImportRejectionsAfterPick(
+                        previous = viewModel.rejectedSources,
                         picked = rejected,
                         usableSourceCount = usable.size,
                     )
-                    sourcePreviews = (sourcePreviews + usable).distinctBy { it.uri }
+                    val updated = (viewModel.sourcePreviews + usable).distinctBy { it.uri }
+                    viewModel.sourcePreviews = updated
+                    savedSourceUris = updated.map { it.uri.toString() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Failed to process selected import URIs" }
+                    context.toast(MR.strings.local_import_start_failed)
                 } finally {
                     inspecting = false
                 }
@@ -389,11 +380,28 @@ data class LocalImportScreen(
         }
 
         LaunchedEffect(Unit) {
-            allLocalMangas = mangaRepository.getLocalMangaIds().mapNotNull {
-                mangaRepository.getMangaByIdOrNull(it)
+            if (viewModel.sourcePreviews.isEmpty() && savedSourceUris.isNotEmpty()) {
+                val restoredUris = savedSourceUris.mapNotNull { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
+                if (restoredUris.isNotEmpty()) {
+                    addSelectedUris(restoredUris)
+                }
             }
-            mangas = mangaRepository.getLocalCollectionTargets(allLocalMangas)
-            libraryLoaded = true
+            try {
+                val (loadedAll, loadedTargets) = withIOContext {
+                    val localMangas = mangaRepository.getLocalMangaIds().mapNotNull {
+                        mangaRepository.getMangaByIdOrNull(it)
+                    }
+                    localMangas to mangaRepository.getLocalCollectionTargets(localMangas)
+                }
+                allLocalMangas = loadedAll
+                mangas = loadedTargets
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Failed to load local collections for import" }
+            } finally {
+                libraryLoaded = true
+            }
         }
         // OpenDocument grants persistable read access when the provider supports it, which lets
         // WorkManager continue a long import after the screen or app process is recreated.
@@ -402,6 +410,22 @@ data class LocalImportScreen(
         }
         val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             it?.let { uri -> addSelectedUris(listOf(uri)) }
+        }
+        fun launchFolderPicker() {
+            try {
+                folderPicker.launch(null)
+            } catch (e: ActivityNotFoundException) {
+                logcat(LogPriority.WARN, e) { "No activity found to open document tree" }
+                context.toast(MR.strings.file_picker_error)
+            }
+        }
+        fun launchFilePicker() {
+            try {
+                filePicker.launch(arrayOf("*/*"))
+            } catch (e: ActivityNotFoundException) {
+                logcat(LogPriority.WARN, e) { "No activity found to open documents" }
+                context.toast(MR.strings.file_picker_error)
+            }
         }
 
         val editable = !inspecting && !importing
@@ -414,13 +438,15 @@ data class LocalImportScreen(
                     val id = when (destination) {
                         LocalImportDestination.Grouped -> -1L
                         is LocalImportDestination.Existing -> destination.id
-                        is LocalImportDestination.Named -> networkToLocal(
-                            Manga.create().copy(
-                                source = LocalSource.ID,
-                                url = destination.name,
-                                title = destination.name,
-                            ),
-                        ).id
+                        is LocalImportDestination.Named -> withIOContext {
+                            networkToLocal(
+                                Manga.create().copy(
+                                    source = LocalSource.ID,
+                                    url = destination.name,
+                                    title = destination.name,
+                                ),
+                            ).id
+                        }
                     }
                     val preview = if (destination == LocalImportDestination.Grouped) {
                         transferService.previewGroupedImport(plans)
@@ -435,18 +461,21 @@ data class LocalImportScreen(
                         val started = if (destination == LocalImportDestination.Grouped) {
                             startGroupedImport(plans)
                         } else {
-                            LocalChapterTransferJob.start(
-                                context,
-                                selectedUris,
-                                id,
-                                LocalChapterTransferService.Options(output, deleteSource),
-                            )
+                            withIOContext {
+                                LocalChapterTransferJob.start(
+                                    context,
+                                    selectedUris,
+                                    id,
+                                    LocalChapterTransferService.Options(output, deleteSource),
+                                )
+                            }
                         }
                         if (started) navigator.pop() else context.toast(MR.strings.local_import_start_failed)
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
+                } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Failed to start local import" }
                     context.toast(MR.strings.local_import_start_failed)
                 } finally {
                     importing = conflictPreview != null
@@ -468,12 +497,12 @@ data class LocalImportScreen(
                         TextPreferenceWidget(
                             title = stringResource(MR.strings.local_import_select_folder),
                             icon = Icons.Outlined.FolderOpen,
-                            onPreferenceClick = if (editable) ({ folderPicker.launch(null) }) else null,
+                            onPreferenceClick = if (editable) ::launchFolderPicker else null,
                         )
                         TextPreferenceWidget(
                             title = stringResource(MR.strings.local_import_select_file),
                             icon = Icons.Outlined.InsertDriveFile,
-                            onPreferenceClick = if (editable) ({ filePicker.launch(arrayOf("*/*")) }) else null,
+                            onPreferenceClick = if (editable) ::launchFilePicker else null,
                         )
                     }
                     items(sourcePreviews, key = { it.uri.toString() }) { source ->
@@ -488,9 +517,10 @@ data class LocalImportScreen(
                                 IconButton(
                                     enabled = editable,
                                     onClick = {
-                                        val remaining = sourcePreviews - source
+                                        val remaining = viewModel.sourcePreviews - source
                                         draft = draft.afterRemoval(remaining.map { it.shape() })
-                                        sourcePreviews = remaining
+                                        viewModel.sourcePreviews = remaining
+                                        savedSourceUris = remaining.map { it.uri.toString() }
                                     },
                                 ) {
                                     Icon(
@@ -698,12 +728,15 @@ data class LocalImportScreen(
         }
         conflictPreview?.let { preview ->
             var replace by remember(preview) { mutableStateOf(false) }
+            var confirming by remember(preview) { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = {
-                    conflictPreview = null
-                    pendingGroupedPlans = emptyList()
-                    pendingTargetId = -1L
-                    importing = false
+                    if (!confirming) {
+                        conflictPreview = null
+                        pendingGroupedPlans = emptyList()
+                        pendingTargetId = -1L
+                        importing = false
+                    }
                 },
                 title = { Text(stringResource(MR.strings.local_transfer_conflict_title)) },
                 text = {
@@ -728,6 +761,7 @@ data class LocalImportScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 androidx.compose.material3.Checkbox(
                                     checked = replace,
+                                    enabled = !confirming,
                                     onCheckedChange = { replace = it },
                                 )
                                 Text(stringResource(MR.strings.local_transfer_replace))
@@ -746,33 +780,48 @@ data class LocalImportScreen(
                 },
                 confirmButton = {
                     TextButton(
+                        enabled = !confirming,
                         onClick = {
+                            confirming = true
                             scope.launch {
-                                val options = LocalChapterTransferService.Options(
-                                    folderOutput = output,
-                                    deleteSourceAfterSuccess = deleteSource,
-                                    replacements = if (replace) preview.replacements else emptyList(),
-                                    replaceConflicts = replace,
-                                )
-                                val started = if (pendingGroupedPlans.isNotEmpty()) {
-                                    startGroupedImport(pendingGroupedPlans, options)
-                                } else {
-                                    val target = pendingTargetId
-                                    target >= 0 && LocalChapterTransferJob.start(
-                                        context = context,
-                                        uris = selectedUris,
-                                        targetMangaId = target,
-                                        options = options,
+                                try {
+                                    val options = LocalChapterTransferService.Options(
+                                        folderOutput = output,
+                                        deleteSourceAfterSuccess = deleteSource,
+                                        replacements = if (replace) preview.replacements else emptyList(),
+                                        replaceConflicts = replace,
                                     )
-                                }
-                                if (started) {
-                                    conflictPreview = null
-                                    pendingTargetId = -1L
-                                    pendingGroupedPlans = emptyList()
-                                    importing = false
-                                    navigator.pop()
-                                } else {
-                                    importing = false
+                                    val started = if (pendingGroupedPlans.isNotEmpty()) {
+                                        startGroupedImport(pendingGroupedPlans, options)
+                                    } else {
+                                        val target = pendingTargetId
+                                        target >= 0 && withIOContext {
+                                            LocalChapterTransferJob.start(
+                                                context = context,
+                                                uris = selectedUris,
+                                                targetMangaId = target,
+                                                options = options,
+                                            )
+                                        }
+                                    }
+                                    if (started) {
+                                        conflictPreview = null
+                                        pendingTargetId = -1L
+                                        pendingGroupedPlans = emptyList()
+                                        importing = false
+                                        navigator.pop()
+                                    } else {
+                                        context.toast(MR.strings.local_import_start_failed)
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    logcat(LogPriority.ERROR, e) {
+                                        "Failed to start local import after conflict confirm"
+                                    }
+                                    context.toast(MR.strings.local_import_start_failed)
+                                } finally {
+                                    confirming = false
                                 }
                             }
                         },
@@ -787,6 +836,7 @@ data class LocalImportScreen(
                 },
                 dismissButton = {
                     TextButton(
+                        enabled = !confirming,
                         onClick = {
                             conflictPreview = null
                             pendingTargetId = -1L

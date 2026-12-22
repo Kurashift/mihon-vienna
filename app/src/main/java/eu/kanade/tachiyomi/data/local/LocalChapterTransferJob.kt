@@ -278,7 +278,15 @@ class LocalChapterTransferJob(
             val query = WorkQuery.Builder.fromTags(listOf(TAG))
                 .addStates(listOf(WorkInfo.State.RUNNING, WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED))
                 .build()
-            return context.workManager.getWorkInfos(query).get().isNotEmpty()
+            return runCatching {
+                context.workManager.getWorkInfos(query).get().isNotEmpty()
+            }.getOrElse { e ->
+                if (e is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                logcat(LogPriority.WARN, e) { "Failed to query local transfer job state" }
+                false
+            }
         }
 
         fun statusFlow(context: Context): Flow<Status?> =

@@ -5,6 +5,34 @@ import java.io.Serializable
 import java.text.Normalizer
 import java.util.Locale
 
+internal const val MAX_SAVED_SOURCE_URI_CHARS = 16 * 1024
+
+/**
+ * Keeps only the top-level picked URIs inside a conservative character budget for Android's
+ * saved-instance Bundle.
+ *
+ * Persisting expanded folder previews (hundreds of child names and SAF document URIs) overflows
+ * the 1 MB Binder transaction limit (`TransactionTooLargeException`) on the next `onSaveInstanceState`
+ * — even simply opening the document picker a second time. Live in-memory previews stay in
+ * [LocalImportViewModel], while this bounded list lets process-death restoration re-inspect normal
+ * picks without ever risking a Binder overflow.
+ */
+internal fun packSavedSourceUris(
+    uris: List<String>,
+    maxChars: Int = MAX_SAVED_SOURCE_URI_CHARS,
+): List<String> {
+    if (uris.isEmpty() || maxChars <= 0) return emptyList()
+    var totalChars = 0
+    val packed = ArrayList<String>(uris.size)
+    for (uri in uris) {
+        if (uri.isBlank()) continue
+        totalChars += uri.length
+        if (totalChars > maxChars) return emptyList()
+        packed += uri
+    }
+    return packed
+}
+
 internal data class LocalImportDraft(
     val typedName: String? = null,
     val pickedId: Long? = null,
