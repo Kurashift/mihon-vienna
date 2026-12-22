@@ -97,75 +97,13 @@ class BackupRestorerTest {
             uri,
             options.copy(libraryEntries = false, categories = false, appSettings = false, history = true),
         )
-        coVerify(exactly = 2) { historyRepository.importPermanentRecords(emptyList(), legacyMode = false) }
-        coVerify(exactly = 0) { historyRepository.importPermanentRecords(any(), legacyMode = true) }
+        coVerify(exactly = 2) {
+            historyRepository.importPermanentRecords(emptyList(), legacyMode = false, restoreHiddenVisibility = true)
+        }
+        coVerify(exactly = 0) { historyRepository.importPermanentRecords(any(), legacyMode = true, any()) }
         coVerify(exactly = 0) { mangaRestorer.restore(any(), any(), any()) }
         verify(exactly = 0) { decoder.decodeEntries(any()) }
     }
-
-    @Test
-    fun `restoring pre-clear backup enables hidden history visibility recovery while regular backup does not`() =
-        runTest {
-            val metadata = backup.copy(
-                backupManga = emptyList(),
-                readingLedger = eu.kanade.tachiyomi.data.backup.models.BackupReadingLedger(1),
-            )
-            every { decoder.decodeMetadata(uri, any(), any(), any()) } returns BackupDecoder.Metadata(0, metadata)
-            val historyOnly = options.copy(
-                libraryEntries = false,
-                categories = false,
-                appSettings = false,
-                history = true,
-            )
-
-            val preClearRestorer = BackupRestorer(
-                context = context,
-                notifier = notifier,
-                isSync = false,
-                database = mockk<Database>(),
-                categoriesRestorer = categoriesRestorer,
-                preferenceRestorer = preferenceRestorer,
-                extensionStoreRestorer = mockk<ExtensionStoreRestorer>(),
-                mangaRestorer = mangaRestorer,
-                decoder = decoder,
-                marksRestorer = marksRestorer,
-                personalListsRestorer = personalListsRestorer,
-                historyRepository = historyRepository,
-                resolveBackupFilename = { "app.mihon.dev_pre-clear_2026-12-22_14-30-00.tachibk" },
-            )
-            preClearRestorer.restoreFromFile(uri, historyOnly)
-            coVerify(exactly = 2) {
-                historyRepository.importPermanentRecords(
-                    emptyList(),
-                    legacyMode = false,
-                    restoreHiddenVisibility = true,
-                )
-            }
-
-            val regularRestorer = BackupRestorer(
-                context = context,
-                notifier = notifier,
-                isSync = false,
-                database = mockk<Database>(),
-                categoriesRestorer = categoriesRestorer,
-                preferenceRestorer = preferenceRestorer,
-                extensionStoreRestorer = mockk<ExtensionStoreRestorer>(),
-                mangaRestorer = mangaRestorer,
-                decoder = decoder,
-                marksRestorer = marksRestorer,
-                personalListsRestorer = personalListsRestorer,
-                historyRepository = historyRepository,
-                resolveBackupFilename = { "app.mihon.dev_2026-12-22_14-30.tachibk" },
-            )
-            regularRestorer.restoreFromFile(uri, historyOnly)
-            coVerify(exactly = 2) {
-                historyRepository.importPermanentRecords(
-                    emptyList(),
-                    legacyMode = false,
-                    restoreHiddenVisibility = false,
-                )
-            }
-        }
 
     @Test
     fun `legacy reading records restore without importing library entries`() = runTest {
@@ -175,7 +113,9 @@ class BackupRestorerTest {
             options.copy(libraryEntries = false, categories = false, appSettings = false, history = true),
         )
         val expected = backup.backupManga.flatMap { it.toLegacyReadingRecords() }
-        coVerify(exactly = 2) { historyRepository.importPermanentRecords(expected, legacyMode = true) }
+        coVerify(exactly = 2) {
+            historyRepository.importPermanentRecords(expected, legacyMode = true, restoreHiddenVisibility = true)
+        }
         coVerify(exactly = 0) { mangaRestorer.restore(any(), any(), any()) }
     }
 

@@ -49,27 +49,27 @@ class PermanentReadingRecordMergeTest {
     }
 
     @Test
-    fun `old visible backup does not undo a later history clear`() {
+    fun `default sync merge does not revive hidden history from same-timestamp remote record`() {
         val hidden = record(1, true, 50).copy(hidden = true)
         assertTrue(hidden.mergeImportedRecord(record(1, true, 50)).hidden)
         assertFalse(hidden.mergeImportedRecord(record(1, true, 60).copy(readAt = 200)).hidden)
     }
 
     @Test
-    fun `pre-clear backup restore revives matching-timestamp hidden history without overriding newer clears`() {
+    fun `manual backup restore revives matching-timestamp hidden history without overriding newer clears`() {
         val clearedLocal = record(1, true, 50).copy(hidden = true)
-        val preClearVisible = record(1, true, 50).copy(hidden = false)
+        val backupVisible = record(1, true, 50).copy(hidden = false)
 
-        val restored = clearedLocal.mergeImportedRecord(preClearVisible, restoreHiddenVisibility = true)
+        val restored = clearedLocal.mergeImportedRecord(backupVisible, restoreHiddenVisibility = true)
         assertFalse(restored.hidden)
-        assertEquals(restored, restored.mergeImportedRecord(preClearVisible, restoreHiddenVisibility = true))
+        assertEquals(restored, restored.mergeImportedRecord(backupVisible, restoreHiddenVisibility = true))
 
         // Already-hidden entry in the backup stays hidden.
         assertTrue(clearedLocal.mergeImportedRecord(clearedLocal, restoreHiddenVisibility = true).hidden)
 
-        // Newer local readAt keeps its own hidden state even when restoring a pre-clear backup.
+        // Newer local readAt keeps its own hidden state even when restoring a backup.
         val newerHiddenLocal = record(1, true, 60).copy(readAt = 200, hidden = true)
-        assertTrue(newerHiddenLocal.mergeImportedRecord(preClearVisible, restoreHiddenVisibility = true).hidden)
+        assertTrue(newerHiddenLocal.mergeImportedRecord(backupVisible, restoreHiddenVisibility = true).hidden)
     }
 
     @Test
