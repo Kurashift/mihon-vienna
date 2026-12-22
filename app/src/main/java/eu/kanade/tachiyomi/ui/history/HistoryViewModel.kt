@@ -10,6 +10,7 @@ import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.domain.track.interactor.AddTracks
 import eu.kanade.presentation.category.components.writableCategoryIds
 import eu.kanade.presentation.history.HistoryUiModel
+import eu.kanade.tachiyomi.data.backup.create.PreClearBackup
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.undo.UndoPillService
 import eu.kanade.tachiyomi.util.lang.toLocalDate
@@ -375,9 +376,13 @@ class HistoryViewModel(
     }
 
     fun removeAllHistory() {
-        viewModelScope.launchIO {
-            val undo = historyRepository.hideHistory()
-            if (undo.entries.isNotEmpty()) _events.send(Event.HistoryCleared(undo))
+        viewModelScope.launchNonCancellable {
+            withIOContext {
+                if (historyRepository.getLastHistory() == null) return@withIOContext
+                PreClearBackup.create()
+                val undo = historyRepository.hideHistory()
+                if (undo.entries.isNotEmpty()) _events.send(Event.HistoryCleared(undo))
+            }
         }
     }
 
