@@ -64,10 +64,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.manga.PersonalListColor
@@ -103,6 +108,25 @@ fun PersonalListIcon.imageVector(): ImageVector = when (this) {
 enum class PickerGranularity {
     CHAPTER,
     MANGA,
+}
+
+/**
+ * 拦截弹窗内列表触顶/触底后的垂直余量滚动与惯性，避免冒泡给外层 [ModalBottomSheet]：
+ * 键盘弹出后面板贴顶，余量冒泡会带动 sheet offset 并触发 Material 3 的动态
+ * SheetWindowInsets 重算，导致带 `weight(1f, fill = false)` 的列表高度每帧来回抖动。
+ * 顶部拖拽把手与标题区不在列表内，仍保留正常的下拉关闭手势。
+ */
+private val ConsumeSheetListVerticalScrollLeak = object : NestedScrollConnection {
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset = Offset(x = 0f, y = available.y)
+
+    override suspend fun onPostFling(
+        consumed: Velocity,
+        available: Velocity,
+    ): Velocity = Velocity(x = 0f, y = available.y)
 }
 
 /**
@@ -218,7 +242,8 @@ fun PersonalListPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(max = 260.dp),
+                    .heightIn(max = 260.dp)
+                    .nestedScroll(ConsumeSheetListVerticalScrollLeak),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 itemsIndexed(lists, key = { _, list -> list.id }) { _, list ->
@@ -406,7 +431,8 @@ fun PersonalListBatchPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(max = 260.dp),
+                    .heightIn(max = 260.dp)
+                    .nestedScroll(ConsumeSheetListVerticalScrollLeak),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 itemsIndexed(lists, key = { _, list -> list.id }) { _, list ->
@@ -733,7 +759,8 @@ fun PersonalListManagerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 360.dp),
+                        .heightIn(max = 360.dp)
+                        .nestedScroll(ConsumeSheetListVerticalScrollLeak),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     itemsIndexed(lists, key = { _, list -> list.id }) { index, list ->
