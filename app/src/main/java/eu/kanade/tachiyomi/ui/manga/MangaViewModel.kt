@@ -31,6 +31,7 @@ import eu.kanade.domain.track.service.TrackPreferences
 import eu.kanade.presentation.manga.DownloadAction
 import eu.kanade.presentation.manga.components.ChapterDownloadAction
 import eu.kanade.presentation.util.formattedMessage
+import eu.kanade.tachiyomi.data.backup.create.PreClearBackup
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
@@ -1806,9 +1807,13 @@ class MangaViewModel(
     }
 
     fun clearHistory() {
-        viewModelScope.launchIO {
-            removeHistory.await(mangaId)
-            setReadStatus.clearProgress(getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = false))
+        viewModelScope.launchNonCancellable {
+            withIOContext {
+                val chapters = getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = false)
+                PreClearBackup.create(context = context)
+                removeHistory.await(mangaId)
+                setReadStatus.clearProgress(chapters)
+            }
             viewModelScope.launch {
                 snackbarHostState.showSnackbarReplacing(
                     context.stringResource(MR.strings.clear_reading_history_completed),

@@ -27,6 +27,7 @@ import eu.kanade.domain.source.interactor.GetIncognitoState
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.domain.track.interactor.AddTracks
 import eu.kanade.presentation.category.components.writableCategoryIds
+import eu.kanade.tachiyomi.data.backup.create.PreClearBackup
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferJob
 import eu.kanade.tachiyomi.data.local.LocalDeletionReport
@@ -2285,29 +2286,35 @@ class BrowseSourceViewModel(
     }
 
     fun clearReadingHistory() {
-        viewModelScope.launchIO {
-            val local = source as? LocalSource
-            if (local == null) {
-                historyRepository.resetHistoryBySourceId(sourceId)
-                chapterRepository.setAllChaptersUnreadBySource(sourceId)
-                return@launchIO
-            }
+        viewModelScope.launchNonCancellable {
+            withIOContext {
+                val local = source as? LocalSource
+                if (local == null) {
+                    PreClearBackup.create(context = context)
+                    historyRepository.resetHistoryBySourceId(sourceId)
+                    chapterRepository.setAllChaptersUnreadBySource(sourceId)
+                    return@withIOContext
+                }
 
-            // Only clear the manga currently shown in this screen.
-            val filteredUrls = currentFilteredMangaUrls(local)
-            if (filteredUrls.isEmpty()) return@launchIO
+                // Only clear the manga currently shown in this screen.
+                val filteredUrls = currentFilteredMangaUrls(local)
+                if (filteredUrls.isEmpty()) return@withIOContext
 
-            val mangaIds = filteredUrls.mapNotNull { url ->
-                mangaRepository.getMangaByUrlAndSourceId(url, sourceId)?.id
+                val mangaIds = filteredUrls.mapNotNull { url ->
+                    mangaRepository.getMangaByUrlAndSourceId(url, sourceId)?.id
+                }
+                if (mangaIds.isEmpty()) return@withIOContext
+
+                PreClearBackup.create(context = context)
+                mangaIds.chunked(CLEAR_HISTORY_BATCH_SIZE).forEach { ids ->
+                    historyRepository.resetHistoryByMangaIds(ids)
+                    chapterRepository.setAllChaptersUnreadByMangaIds(ids)
+                }
+                // Same reason as the batch mark: the reading filter reads the progress snapshot, so
+                // clearing progress has to refresh it or the works stay in whatever list the filter
+                // put them in until the screen is left and shown again.
+                refreshVisibleSnapshots()
             }
-            mangaIds.chunked(CLEAR_HISTORY_BATCH_SIZE).forEach { ids ->
-                historyRepository.resetHistoryByMangaIds(ids)
-                chapterRepository.setAllChaptersUnreadByMangaIds(ids)
-            }
-            // Same reason as the batch mark: the reading filter reads the progress snapshot, so
-            // clearing progress has to refresh it or the works stay in whatever list the filter
-            // put them in until the screen is left and shown again.
-            refreshVisibleSnapshots()
         }
     }
 

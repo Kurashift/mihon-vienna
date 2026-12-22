@@ -68,25 +68,28 @@ class BackupCreator(
 ) {
 
     suspend fun backup(uri: Uri, options: BackupOptions): String {
-        var file: UniFile? = null
+        val file = if (isAutoBackup) {
+            val dir = UniFile.fromUri(context, uri)
+            pruneOldBackups(dir, FILENAME_REGEX, MAX_AUTO_BACKUPS)
+            dir?.createFile(getFilename())
+        } else {
+            UniFile.fromUri(context, uri)
+        }
+        val fileUri = writeBackupFile(file, options)
+        if (isAutoBackup) {
+            backupPreferences.lastAutoBackupTimestamp.set(Clock.System.now().toEpochMilliseconds())
+        }
+        return fileUri
+    }
+
+    suspend fun backupPreClear(dir: UniFile, options: BackupOptions = BackupOptions()): String {
+        pruneOldBackups(dir, PRE_CLEAR_FILENAME_REGEX, MAX_PRE_CLEAR_BACKUPS)
+        val file = createUniqueFile(dir, getPreClearFilename())
+        return writeBackupFile(file, options)
+    }
+
+    private suspend fun writeBackupFile(file: UniFile?, options: BackupOptions): String {
         try {
-            file = if (isAutoBackup) {
-                // Get dir of file and create
-                val dir = UniFile.fromUri(context, uri)
-
-                // Delete older backups
-                dir?.listFiles { _, filename -> FILENAME_REGEX.matches(filename) }
-                    .orEmpty()
-                    .sortedByDescending { it.name }
-                    .drop(MAX_AUTO_BACKUPS - 1)
-                    .forEach { it.delete() }
-
-                // Create new file to place backup
-                dir?.createFile(getFilename())
-            } else {
-                UniFile.fromUri(context, uri)
-            }
-
             if (file == null || !file.isFile) {
                 throw IllegalStateException(context.stringResource(MR.strings.create_backup_file_error))
             }
@@ -132,16 +135,34 @@ class BackupCreator(
             // Make sure it's a valid backup file
             BackupFileValidator(context).validate(fileUri) { coroutineContext.ensureActive() }
 
-            if (isAutoBackup) {
-                backupPreferences.lastAutoBackupTimestamp.set(Clock.System.now().toEpochMilliseconds())
-            }
-
             return fileUri.toString()
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e)
             file?.delete()
             throw e
         }
+    }
+
+    private fun pruneOldBackups(dir: UniFile?, regex: Regex, maxFiles: Int) {
+        dir?.listFiles { _, filename -> regex.matches(filename) }
+            .orEmpty()
+            .sortedByDescending { it.name }
+            .drop((maxFiles - 1).coerceAtLeast(0))
+            .forEach { it.delete() }
+    }
+
+    private fun createUniqueFile(dir: UniFile, baseFilename: String): UniFile? {
+        if (dir.findFile(baseFilename) == null) {
+            return dir.createFile(baseFilename)
+        }
+        val stem = baseFilename.removeSuffix(".tachibk")
+        for (index in 1..99) {
+            val candidate = "$stem-$index.tachibk"
+            if (dir.findFile(candidate) == null) {
+                return dir.createFile(candidate)
+            }
+        }
+        return dir.createFile(baseFilename)
     }
 
     private suspend fun backupCategories(options: BackupOptions): List<BackupCategory> {
@@ -179,12 +200,22 @@ class BackupCreator(
     }
 
     companion object {
-        private const val MAX_AUTO_BACKUPS: Int = 4
-        private val FILENAME_REGEX = """${BuildConfig.APPLICATION_ID}_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}.tachibk""".toRegex()
+        internal const val MAX_AUTO_BACKUPS: Int = 4
+        internal const val MAX_PRE_CLEAR_BACKUPS: Int = 5
+        internal val FILENAME_REGEX =
+            """${BuildConfig.APPLICATION_ID}_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}.tachibk""".toRegex()
+        internal val PRE_CLEAR_FILENAME_REGEX = Regex(
+            """${BuildConfig.APPLICATION_ID}_pre-clear_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-\d+)?\.tachibk""",
+        )
 
         fun getFilename(): String {
             val date = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.ENGLISH).format(Date())
             return "${BuildConfig.APPLICATION_ID}_$date.tachibk"
+        }
+
+        fun getPreClearFilename(date: Date = Date()): String {
+            val formatted = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ENGLISH).format(date)
+            return "${BuildConfig.APPLICATION_ID}_pre-clear_$formatted.tachibk"
         }
     }
 }
