@@ -1589,4 +1589,18 @@
     <string name="mienna_connect_desktop">连接 Mienna</string>
     <string name="mienna_cloud_footnote">仅同步阅读数据，不含漫画文件</string>
     <string name="mienna_lan_footnote">支持直连阅读、互传文件与同步</string>
+    <string name="export_lists_section_collections">作品库</string>
+    <string name="export_lists_deselect_all">取消全选</string>
+    <string name="export_lists_empty">暂无可导出的清单</string>
+    <string name="export_lists_button_count">导出 (%1$d)</string>
+    <string name="export_collection_work_count">%1$d 部</string>
+    <string name="export_collection_work_chapter_count">%1$d 部 · %2$d 篇</string>
+    <string name="export_collection_header_with_chapters">%1$s：共 %2$d 部 · %3$d 篇</string>
+    <string name="export_collection_header_works_only">%1$s：共 %2$d 部</string>
+    <string name="export_csv_col_list">清单</string>
+    <string name="export_csv_col_work">作品</string>
+    <string name="export_csv_col_chapter_original">篇目原名</string>
+    <string name="export_csv_col_chapter_translated">篇目译名</string>
+    <string name="export_csv_col_note">备注</string>
+    <string name="export_csv_col_time">时间</string>
 </resources>

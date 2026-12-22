@@ -115,6 +115,8 @@ data class WorkbenchEntryUi(
     val chapterId: Long?,
     val primaryTitle: String,
     val secondaryTitle: String?,
+    val rawChapterName: String? = null,
+    val chapterTranslatedName: String? = null,
     val note: String,
     val timestamp: Long,
     val coverModel: Any?,
