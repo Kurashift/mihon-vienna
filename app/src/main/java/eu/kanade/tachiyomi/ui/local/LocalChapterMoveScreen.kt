@@ -32,7 +32,12 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferJob
+import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import logcat.LogPriority
+import tachiyomi.core.common.util.lang.withIOContext
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.manga.model.Manga
@@ -60,23 +65,46 @@ data class LocalChapterMoveScreen(
         val transferStatus by remember(context) { LocalChapterTransferJob.statusFlow(context) }
             .collectAsStateWithLifecycle(initialValue = null)
         LaunchedEffect(Unit) {
-            val localMangas = mangaRepository.getLocalMangaIds().mapNotNull {
-                mangaRepository.getMangaByIdOrNull(it)
+            try {
+                val (loadedTargets, loadedChapters) = withIOContext {
+                    val localMangas = mangaRepository.getLocalMangaIds().mapNotNull {
+                        mangaRepository.getMangaByIdOrNull(it)
+                    }
+                    val targets = mangaRepository.getLocalCollectionTargets(localMangas, excludedId = sourceMangaId)
+                    val selected = chapterIds.mapNotNull { chapterRepository.getChapterById(it) }
+                    targets to selected
+                }
+                mangas = loadedTargets
+                chapters = loadedChapters
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Failed to load local chapter move targets" }
             }
-            mangas = mangaRepository.getLocalCollectionTargets(localMangas, excludedId = sourceMangaId)
-            chapters = chapterIds.mapNotNull { chapterRepository.getChapterById(it) }
         }
-        fun enqueueMove() {
+        suspend fun enqueueMove() {
             moving = true
-            if (LocalChapterTransferJob.startMove(
-                    context = context,
-                    chapterIds = chapterIds,
-                    targetMangaId = targetId,
-                )
-            ) {
-                navigator.pop()
+            try {
+                val started = withIOContext {
+                    LocalChapterTransferJob.startMove(
+                        context = context,
+                        chapterIds = chapterIds,
+                        targetMangaId = targetId,
+                    )
+                }
+                if (started) {
+                    navigator.pop()
+                } else {
+                    context.toast(MR.strings.local_import_start_failed)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Failed to start local chapter move" }
+                context.toast(MR.strings.local_import_start_failed)
+            } finally {
+                moving = false
             }
-            moving = false
         }
         Scaffold(
             topBar = { AppBar(title = stringResource(MR.strings.action_move_to), navigateUp = navigator::pop) },

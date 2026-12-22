@@ -272,4 +272,30 @@ class LocalGroupedImportPlanningTest {
 
         assertEquals(own, afterMixedPick)
     }
+
+    @Test
+    fun `saved source uris keep top-level picks within the bundle budget`() {
+        val uris = listOf(
+            "content://com.android.externalstorage.documents/tree/primary%3AMangaA",
+            " ",
+            "content://com.android.externalstorage.documents/tree/primary%3AMangaB",
+        )
+
+        assertEquals(
+            listOf(
+                "content://com.android.externalstorage.documents/tree/primary%3AMangaA",
+                "content://com.android.externalstorage.documents/tree/primary%3AMangaB",
+            ),
+            packSavedSourceUris(uris),
+        )
+    }
+
+    @Test
+    fun `saved source uris drop oversized batches instead of overflowing saved state`() {
+        val uris = List(200) { index ->
+            "content://com.android.externalstorage.documents/document/primary%3ADownloads%2Fchapter_$index.cbz"
+        }
+
+        assertEquals(emptyList<String>(), packSavedSourceUris(uris, maxChars = 1024))
+    }
 }
