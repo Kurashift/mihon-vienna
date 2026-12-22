@@ -1021,7 +1021,7 @@ class ReaderActivity : BaseActivity() {
                     } else {
                         PickerGranularity.MANGA
                     },
-                    allowScopeSwitch = currentChapterId != null,
+                    allowScopeSwitch = false,
                     onDismissRequest = { showPersonalListSheet = false },
                     onSaved = { toast(MR.strings.personal_list_updated) },
                 )

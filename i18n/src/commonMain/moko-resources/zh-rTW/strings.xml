@@ -1336,6 +1336,7 @@
     <string name="personal_list_empty">這個清單還是空的</string>
     <string name="personal_list_search_hint">搜尋作品、篇目或備註</string>
     <string name="personal_list_work_badge">作品</string>
+    <string name="personal_list_collection_label">合集</string>
     <string name="personal_list_undo_removed">已從清單移出 %1$d 筆</string>
     <string name="personal_list_undo_cleared">已清空「%1$s」</string>
     <string name="personal_list_item_count">%1$d 筆</string>
