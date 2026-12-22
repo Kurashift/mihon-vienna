@@ -6,10 +6,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -25,8 +29,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.unit.dp
 import eu.kanade.core.preference.asToggleableState
 import eu.kanade.presentation.category.visualName
+import eu.kanade.tachiyomi.R
 import tachiyomi.core.common.preference.CheckboxState
 import tachiyomi.domain.category.model.Category
 import tachiyomi.i18n.MR
@@ -162,6 +170,7 @@ fun ChangeCategoryDialog(
     onEditCategories: () -> Unit,
     onConfirm: (List<Long>, List<Long>) -> Unit,
     includeDefaultCategory: Boolean = false,
+    onRemoveFromLibrary: (() -> Unit)? = null,
 ) {
     if (initialSelection.isEmpty()) {
         AlertDialog(
@@ -192,10 +201,8 @@ fun ChangeCategoryDialog(
     val uncheckedIds = selection
         .filter { it is CheckboxState.State.None || it is CheckboxState.TriState.None }
         .map { it.value.id }
-    // Nothing picked is not a decision this picker can carry out: a work belongs to a shelf or to
-    // none, and "none" is what the library's own button does, not something a filing dialog should
-    // reach. The confirm stays disabled rather than quietly leaving the works unfiled.
     val hasPick = !selectionPicksNothing(selection)
+    val removeByUncheck = !hasPick && onRemoveFromLibrary != null
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
@@ -211,13 +218,26 @@ fun ChangeCategoryDialog(
                     Text(text = stringResource(MR.strings.action_cancel))
                 }
                 tachiyomi.presentation.core.components.material.TextButton(
-                    enabled = hasPick,
+                    enabled = hasPick || removeByUncheck,
                     onClick = {
                         onDismissRequest()
-                        onConfirm(checkedIds, uncheckedIds)
+                        if (removeByUncheck) {
+                            onRemoveFromLibrary()
+                        } else {
+                            onConfirm(checkedIds, uncheckedIds)
+                        }
                     },
                 ) {
-                    Text(text = stringResource(MR.strings.action_ok))
+                    Text(
+                        text = stringResource(
+                            if (removeByUncheck) MR.strings.action_remove_from_library else MR.strings.action_ok,
+                        ),
+                        color = if (removeByUncheck) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
                 }
             }
         },
@@ -268,6 +288,33 @@ fun ChangeCategoryDialog(
                         }
                     }
                     CategoryRow(checkbox = checkbox, onChange = onChange)
+                }
+                if (onRemoveFromLibrary != null) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = MaterialTheme.padding.extraSmall),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onDismissRequest()
+                                onRemoveFromLibrary()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = ImageVector.vectorResource(R.drawable.ic_collections_bookmark_off_24dp),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = stringResource(MR.strings.action_remove_from_library),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         },

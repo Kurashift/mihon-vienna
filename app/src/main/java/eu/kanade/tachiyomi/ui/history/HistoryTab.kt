@@ -97,24 +97,18 @@ data object HistoryTab : Tab {
                     onMigrate = { viewModel.showMigrateDialog(dialog.manga, it) },
                 )
             }
-            is HistoryViewModel.Dialog.ChangeCategory -> {
-                ChangeCategoryDialog(
-                    initialSelection = dialog.initialSelection,
-                    onDismissRequest = onDismissRequest,
-                    onEditCategories = { navigator.push(CategoryScreen()) },
-                    onConfirm = { include, _ ->
-                        viewModel.addMangaToLibraryInCategories(dialog.manga, include)
-                    },
-                )
-            }
             is HistoryViewModel.Dialog.ChangeCategoryBatch -> {
                 ChangeCategoryDialog(
                     initialSelection = dialog.initialSelection,
                     onDismissRequest = onDismissRequest,
                     onEditCategories = { navigator.push(CategoryScreen()) },
-                    onConfirm = { include, _ ->
-                        viewModel.addSelectionToLibraryInCategories(include)
+                    onConfirm = { include, exclude ->
+                        viewModel.setMangasCategories(dialog.mangas, include, exclude)
                     },
+                    includeDefaultCategory = true,
+                    onRemoveFromLibrary = {
+                        viewModel.removeMangasFromLibrary(dialog.mangas)
+                    }.takeIf { dialog.hasFavorite },
                 )
             }
             is HistoryViewModel.Dialog.Migrate -> {

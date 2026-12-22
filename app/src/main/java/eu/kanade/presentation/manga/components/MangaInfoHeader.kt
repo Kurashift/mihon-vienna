@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.AttachMoney
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Pause
@@ -86,6 +85,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -285,7 +285,7 @@ private fun libraryButtonTitle(favorite: Boolean): String = if (favorite) {
 private fun libraryButtonIcon(favorite: Boolean): ImageVector = if (favorite) {
     Icons.Filled.CollectionsBookmark
 } else {
-    Icons.Outlined.CollectionsBookmark
+    ImageVector.vectorResource(R.drawable.ic_collections_bookmark_24dp)
 }
 
 @Composable

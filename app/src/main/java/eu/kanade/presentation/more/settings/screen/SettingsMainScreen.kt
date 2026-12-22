@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ChromeReaderMode
 import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.GetApp
 import androidx.compose.material.icons.outlined.Palette
@@ -30,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -41,6 +41,7 @@ import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.more.settings.widget.TextPreferenceWidget
 import eu.kanade.presentation.util.LocalBackPress
 import eu.kanade.presentation.util.Screen
+import eu.kanade.tachiyomi.R
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
@@ -149,7 +150,7 @@ object SettingsMainScreen : Screen() {
                             TextPreferenceWidget(
                                 modifier = modifier,
                                 title = stringResource(item.titleRes),
-                                icon = item.icon,
+                                icon = item.icon(),
                                 onPreferenceClick = { navigator.navigate(item.screen, twoPane) },
                             )
                         }
@@ -165,18 +166,22 @@ object SettingsMainScreen : Screen() {
 
     private data class Item(
         val titleRes: StringResource,
-        val icon: ImageVector,
+        val icon: @Composable () -> ImageVector,
         val screen: VoyagerScreen,
     )
 
     private val entries = listOf(
-        Item(MR.strings.pref_category_appearance, Icons.Outlined.Palette, SettingsAppearanceScreen),
-        Item(MR.strings.pref_category_reader, Icons.AutoMirrored.Outlined.ChromeReaderMode, SettingsReaderScreen()),
-        Item(MR.strings.pref_category_library, Icons.Outlined.CollectionsBookmark, SettingsLibraryScreen),
-        Item(MR.strings.pref_category_downloads, Icons.Outlined.GetApp, SettingsDownloadScreen),
-        Item(MR.strings.browse, Icons.Outlined.Explore, SettingsBrowseScreen),
-        Item(MR.strings.pref_category_tracking, Icons.Outlined.Sync, SettingsTrackingScreen),
-        Item(MR.strings.pref_category_security, Icons.Outlined.Security, SettingsSecurityScreen),
-        Item(MR.strings.pref_category_advanced, Icons.Outlined.Code, SettingsAdvancedScreen),
+        Item(MR.strings.pref_category_appearance, { Icons.Outlined.Palette }, SettingsAppearanceScreen),
+        Item(MR.strings.pref_category_reader, { Icons.AutoMirrored.Outlined.ChromeReaderMode }, SettingsReaderScreen()),
+        Item(
+            MR.strings.pref_category_library,
+            { ImageVector.vectorResource(R.drawable.ic_collections_bookmark_24dp) },
+            SettingsLibraryScreen,
+        ),
+        Item(MR.strings.pref_category_downloads, { Icons.Outlined.GetApp }, SettingsDownloadScreen),
+        Item(MR.strings.browse, { Icons.Outlined.Explore }, SettingsBrowseScreen),
+        Item(MR.strings.pref_category_tracking, { Icons.Outlined.Sync }, SettingsTrackingScreen),
+        Item(MR.strings.pref_category_security, { Icons.Outlined.Security }, SettingsSecurityScreen),
+        Item(MR.strings.pref_category_advanced, { Icons.Outlined.Code }, SettingsAdvancedScreen),
     )
 }

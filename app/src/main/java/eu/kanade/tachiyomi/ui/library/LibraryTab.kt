@@ -157,15 +157,13 @@ data object LibraryTab : Tab {
                 LibraryBottomActionMenu(
                     visible = state.selectionMode,
                     onChangeCategoryClicked = viewModel::openChangeCategoryDialog,
-                    onRemoveFromLibraryClicked = viewModel::removeFromLibrary,
                     onMarkAsReadClicked = { viewModel.markReadSelection(true) },
                     onMarkAsUnreadClicked = { viewModel.markReadSelection(false) },
                     onDownloadClicked = viewModel::performDownloadAction
                         .takeIf { rowDownloadAvailable },
                     // Downloaded chapters are files on the device, so this erase is painted like
                     // the others and named for what it clears. It is only offered when the
-                    // selection actually holds downloads, and it no longer stands in for taking
-                    // works off the shelf: that is the row's own button next to the picker.
+                    // selection actually holds downloads.
                     onDeleteClicked = viewModel::openDeleteMangaDialog
                         .takeIf { rowHasDownloads },
                     onMigrateClicked = {
@@ -260,10 +258,8 @@ data object LibraryTab : Tab {
                         viewModel.clearSelection()
                         viewModel.setMangaCategories(dialog.manga, include, exclude)
                     },
-                    // The default shelf is a row rather than an invisible fallback. Picking only
-                    // it files the works there; taking them off the shelf is the row's own button,
-                    // so the picker stays a picker and does not double as a second remove path.
                     includeDefaultCategory = true,
+                    onRemoveFromLibrary = viewModel::removeFromLibrary,
                 )
             }
             is LibraryViewModel.Dialog.DeleteManga -> {

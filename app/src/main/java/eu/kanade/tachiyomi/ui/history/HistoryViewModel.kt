@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.history
 
+import android.content.Context
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.viewModelScope
@@ -7,8 +8,12 @@ import eu.kanade.core.util.insertSeparators
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.domain.track.interactor.AddTracks
+import eu.kanade.presentation.category.components.writableCategoryIds
 import eu.kanade.presentation.history.HistoryUiModel
+import eu.kanade.tachiyomi.data.cache.CoverCache
+import eu.kanade.tachiyomi.data.undo.UndoPillService
 import eu.kanade.tachiyomi.util.lang.toLocalDate
+import eu.kanade.tachiyomi.util.removeCovers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -23,8 +28,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import logcat.LogPriority
 import mihon.core.viewmodel.StateViewModel
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.CheckboxState
-import tachiyomi.core.common.preference.mapAsCheckboxState
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.lang.launchNonCancellable
 import tachiyomi.core.common.util.lang.withIOContext
@@ -43,15 +48,21 @@ import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetDuplicateLibraryManga
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaWithChapterCount
 import tachiyomi.domain.manga.model.shouldDisplayChapterNumber
+import tachiyomi.domain.manga.model.toMangaUpdate
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.i18n.MR
+import tachiyomi.source.local.LocalSource
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
 class HistoryViewModel(
+    private val context: Context = Injekt.get(),
     private val addTracks: AddTracks = Injekt.get(),
     private val basePreferences: BasePreferences = Injekt.get(),
+    private val coverCache: CoverCache = Injekt.get(),
     private val getCategories: GetCategories = Injekt.get(),
     private val getChapter: GetChapter = Injekt.get(),
     private val getDuplicateLibraryManga: GetDuplicateLibraryManga = Injekt.get(),
@@ -61,6 +72,7 @@ class HistoryViewModel(
     private val libraryPreferences: LibraryPreferences = Injekt.get(),
     private val setMangaCategories: SetMangaCategories = Injekt.get(),
     private val sourceManager: SourceManager = Injekt.get(),
+    private val undoPill: UndoPillService = Injekt.get(),
     private val updateManga: UpdateManga = Injekt.get(),
     val snackbarHostState: SnackbarHostState = SnackbarHostState(),
 ) : StateViewModel<HistoryViewModel.State>(State()) {
@@ -203,12 +215,12 @@ class HistoryViewModel(
      */
     fun addSelectionToLibrary() {
         viewModelScope.launchIO {
-            val mangas = selectedMangas().filterNot { it.favorite }
+            val mangas = selectedMangas()
             if (mangas.isEmpty()) {
                 clearSelection()
                 return@launchIO
             }
-            if (mangas.size == 1) {
+            if (mangas.size == 1 && !mangas.first().favorite) {
                 val manga = mangas.first()
                 val duplicates = getDuplicateLibraryManga(manga)
                 if (duplicates.isNotEmpty()) {
@@ -216,65 +228,119 @@ class HistoryViewModel(
                     return@launchIO
                 }
             }
-            decideCategoryAndAdd(mangas)
+            openCategoryDialog(mangas)
         }
     }
 
-    /** 重复弹窗确认后，对单部作品继续走默认分类判断。 */
+    /** 重复弹窗确认后，直接打开分类选择弹窗供用户挑选书架。 */
     fun addFavorite(manga: Manga) {
-        decideCategoryAndAdd(listOf(manga))
+        viewModelScope.launchIO {
+            openCategoryDialog(listOf(manga))
+        }
     }
 
     fun showMigrateDialog(target: Manga, current: Manga) {
         mutableState.update { it.copy(dialog = Dialog.Migrate(target = target, current = current)) }
     }
 
-    private fun decideCategoryAndAdd(mangas: List<Manga>) {
-        viewModelScope.launchIO {
-            val categories = getCategories()
-            val defaultCategoryId = libraryPreferences.defaultCategory.get().toLong()
-            val defaultCategory = categories.find { it.id == defaultCategoryId }
-            when {
-                // 设置了默认分类：全部直接进默认分类
-                defaultCategory != null -> addToLibrary(mangas, listOf(defaultCategory.id))
-
-                // 自动「默认」或没有分类：不归入任何分类
-                defaultCategoryId == 0L || categories.isEmpty() -> addToLibrary(mangas, emptyList())
-
-                // 需要挑选分类：单部弹该作品的分类选择，批量弹一次共用选择
-                mangas.size == 1 -> setDialog(
-                    Dialog.ChangeCategory(mangas.first(), categories.mapAsCheckboxState { false }),
-                )
-                else -> setDialog(Dialog.ChangeCategoryBatch(categories.mapAsCheckboxState { false }))
+    private suspend fun openCategoryDialog(mangas: List<Manga>) {
+        val categories = getCategories.await()
+        val perManga = mangas.associateWith { manga ->
+            if (manga.favorite) {
+                true to getCategories.await(manga.id).map { it.id }.toSet()
+            } else {
+                false to emptySet()
             }
         }
-    }
-
-    /** 分类弹窗（单部）确认。 */
-    fun addMangaToLibraryInCategories(manga: Manga, categoryIds: List<Long>) {
-        addToLibrary(listOf(manga), categoryIds)
-    }
-
-    /** 分类弹窗（批量）确认：对当前选中背后的作品统一应用所选分类。 */
-    fun addSelectionToLibraryInCategories(categoryIds: List<Long>) {
-        viewModelScope.launchIO {
-            val mangas = selectedMangas().filterNot { it.favorite }
-            if (mangas.isEmpty()) {
-                clearSelection()
-                return@launchIO
+        val hasFavorite = perManga.values.any { (favorite, _) -> favorite }
+        val initialSelection = categories.map { category ->
+            val holders = if (category.isSystemCategory) {
+                perManga.values.count { (favorite, cats) -> favorite && cats.isEmpty() }
+            } else {
+                perManga.values.count { (favorite, cats) -> favorite && category.id in cats }
             }
-            addToLibrary(mangas, categoryIds)
+            when (holders) {
+                0 -> CheckboxState.State.None(category)
+                perManga.size -> CheckboxState.State.Checked(category)
+                else -> CheckboxState.TriState.Exclude(category)
+            }
         }
+        setDialog(
+            Dialog.ChangeCategoryBatch(
+                mangas = mangas,
+                initialSelection = initialSelection,
+                hasFavorite = hasFavorite,
+            ),
+        )
     }
 
-    private fun addToLibrary(mangas: List<Manga>, categoryIds: List<Long>) {
+    /** 分类弹窗确认：按勾选增删分类，并将未入书架的作品一并加入书架。 */
+    fun setMangasCategories(mangas: List<Manga>, include: List<Long>, exclude: List<Long>) {
+        if (mangas.isEmpty()) {
+            clearSelection()
+            return
+        }
+        val writable = writableCategoryIds(include)
         viewModelScope.launchNonCancellable {
             mangas.forEach { manga ->
-                updateManga.awaitUpdateFavorite(manga.id, true)
+                val categoryIds = if (manga.favorite) {
+                    getCategories.await(manga.id)
+                        .map { it.id }
+                        .subtract(exclude.toSet())
+                        .plus(writable)
+                        .toList()
+                } else {
+                    writable
+                }
                 setMangaCategories.await(manga.id, categoryIds)
-                addTracks.bindEnhancedTrackers(manga, sourceManager.getOrStub(manga.source))
+                if (!manga.favorite) {
+                    if (manga.source == LocalSource.ID) {
+                        updateManga.await(
+                            manga.copy(favorite = true).toMangaUpdate().copy(dateAdded = null),
+                        )
+                    } else {
+                        updateManga.awaitUpdateFavorite(manga.id, true)
+                    }
+                    addTracks.bindEnhancedTrackers(manga, sourceManager.getOrStub(manga.source))
+                }
             }
             clearSelection()
+        }
+    }
+
+    /** 将选中的已在书架作品移出书架，并提供撤销条恢复原分类与加入时间。 */
+    fun removeMangasFromLibrary(mangas: List<Manga>) {
+        val favorited = mangas.filter { it.favorite }
+        clearSelection()
+        if (favorited.isEmpty()) return
+        viewModelScope.launchNonCancellable {
+            val dateAddedById = favorited.associate { it.id to it.dateAdded }
+            val categoryIdsById = favorited.associate { it.id to getCategories.await(it.id).map { c -> c.id } }
+            updateManga.awaitAll(
+                favorited.map {
+                    it.removeCovers(coverCache)
+                    MangaUpdate(
+                        id = it.id,
+                        favorite = false,
+                        dateAdded = if (it.source == LocalSource.ID) null else 0,
+                    )
+                },
+            )
+            favorited.forEach { setMangaCategories.await(it.id, emptyList()) }
+
+            val restore: suspend () -> Unit = {
+                updateManga.awaitAll(
+                    favorited.map {
+                        MangaUpdate(
+                            id = it.id,
+                            favorite = true,
+                            dateAdded = dateAddedById[it.id].takeIf { _ -> it.source != LocalSource.ID },
+                        )
+                    },
+                )
+                favorited.forEach { setMangaCategories.await(it.id, categoryIdsById[it.id].orEmpty()) }
+            }
+            undoPill.show(context.stringResource(MR.strings.undo_removed_from_library, favorited.size), restore)
         }
     }
 
@@ -288,11 +354,6 @@ class HistoryViewModel(
             .map { it.item.mangaId }
             .distinct()
         return mangaIds.mapNotNull { getManga.await(it) }
-    }
-
-    /** 用户自建分类，不含系统分类。 */
-    private suspend fun getCategories(): List<Category> {
-        return getCategories.await().filterNot { it.isSystemCategory }
     }
 
     fun deleteSelection() {
@@ -348,11 +409,11 @@ class HistoryViewModel(
 
     sealed interface Dialog {
         data class DuplicateManga(val manga: Manga, val duplicates: List<MangaWithChapterCount>) : Dialog
-        data class ChangeCategory(
-            val manga: Manga,
+        data class ChangeCategoryBatch(
+            val mangas: List<Manga>,
             val initialSelection: List<CheckboxState<Category>>,
+            val hasFavorite: Boolean = false,
         ) : Dialog
-        data class ChangeCategoryBatch(val initialSelection: List<CheckboxState<Category>>) : Dialog
         data class Migrate(val target: Manga, val current: Manga) : Dialog
     }
 

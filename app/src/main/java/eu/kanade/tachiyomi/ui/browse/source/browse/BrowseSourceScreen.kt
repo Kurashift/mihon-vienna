@@ -1023,9 +1023,8 @@ data class BrowseSourceScreen(
                     onConfirm = { include, exclude ->
                         viewModel.setSelectedMangaCategories(include, exclude)
                     },
-                    // The local library's picker offers the default shelf, which the other
-                    // callers hide because they only ever move between named categories.
                     includeDefaultCategory = true,
+                    onRemoveFromLibrary = viewModel::removeSelectedFromLibrary.takeIf { dialog.hasFavorite },
                 )
             }
 
