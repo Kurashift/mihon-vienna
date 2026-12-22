@@ -386,8 +386,14 @@ fun MangaActionRow(
         }
     }
 
-    Column(modifier = modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp)) {
-        Row {
+    val compactListButtonTitle = if (inPersonalLists) {
+        "${stringResource(MR.strings.personal_list_action_short)} (${personalListBadges.size})"
+    } else {
+        stringResource(MR.strings.personal_list_action_short)
+    }
+
+    Column(modifier = modifier.padding(top = 8.dp)) {
+        Row(modifier = Modifier.padding(horizontal = 4.dp)) {
             MangaActionButton(
                 title = libraryButtonTitle(favorite),
                 icon = libraryButtonIcon(favorite),
@@ -397,7 +403,7 @@ fun MangaActionRow(
             )
             if (onPersonalListsClicked != null) {
                 MangaActionButton(
-                    title = listButtonTitle,
+                    title = compactListButtonTitle,
                     icon = listButtonIcon,
                     color = if (inPersonalLists) MaterialTheme.colorScheme.primary else defaultActionButtonColor,
                     onClick = onPersonalListsClicked,
@@ -449,7 +455,7 @@ fun MangaActionRow(
             PersonalListBadgeRow(
                 badges = personalListBadges,
                 onClick = onPersonalListsClicked,
-                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                modifier = Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 2.dp),
             )
         }
     }
@@ -467,6 +473,8 @@ private fun RowScope.MangaActionButton(
         onClick = onClick,
         modifier = Modifier.weight(1f),
         onLongClick = onLongClick,
+        // Tighter horizontal padding reclaims space eaten by M3's 12dp default across 5 equal slots.
+        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 8.dp),
     ) {
         MangaActionButtonContent(title = title, icon = icon, color = color)
     }
@@ -488,9 +496,10 @@ private fun MangaActionButtonContent(
         Spacer(Modifier.height(2.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = color,
-            maxLines = 1,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
