@@ -56,6 +56,23 @@ class PermanentReadingRecordMergeTest {
     }
 
     @Test
+    fun `pre-clear backup restore revives matching-timestamp hidden history without overriding newer clears`() {
+        val clearedLocal = record(1, true, 50).copy(hidden = true)
+        val preClearVisible = record(1, true, 50).copy(hidden = false)
+
+        val restored = clearedLocal.mergeImportedRecord(preClearVisible, restoreHiddenVisibility = true)
+        assertFalse(restored.hidden)
+        assertEquals(restored, restored.mergeImportedRecord(preClearVisible, restoreHiddenVisibility = true))
+
+        // Already-hidden entry in the backup stays hidden.
+        assertTrue(clearedLocal.mergeImportedRecord(clearedLocal, restoreHiddenVisibility = true).hidden)
+
+        // Newer local readAt keeps its own hidden state even when restoring a pre-clear backup.
+        val newerHiddenLocal = record(1, true, 60).copy(readAt = 200, hidden = true)
+        assertTrue(newerHiddenLocal.mergeImportedRecord(preClearVisible, restoreHiddenVisibility = true).hidden)
+    }
+
+    @Test
     fun `manual completion followed by unread does not invent reading activity`() {
         val manual = record(1, true, 0).copy(hasReadActivity = false)
         val unread = manual.mergeImportedRecord(record(2, false, 0).copy(hasReadActivity = false))

@@ -41,6 +41,7 @@ data class ReadingRecordLocator(val sourceId: Long, val mangaUrl: String, val ch
 fun PermanentReadingRecord.mergeImportedRecord(
     incoming: PermanentReadingRecord,
     legacyMode: Boolean = false,
+    restoreHiddenVisibility: Boolean = false,
 ): PermanentReadingRecord {
     val newerState = if (legacyMode) {
         stateVersion == 0L
@@ -55,7 +56,12 @@ fun PermanentReadingRecord.mergeImportedRecord(
         completed = if (newerState) incoming.completed else completed,
         stateVersion = if (newerState) incoming.stateVersion else stateVersion,
         stateActor = if (newerState) incoming.stateActor else stateActor,
-        hidden = if (readAt >= incoming.readAt) hidden else incoming.hidden,
+        hidden = when {
+            readAt > incoming.readAt -> hidden
+            incoming.readAt > readAt -> incoming.hidden
+            restoreHiddenVisibility -> hidden && incoming.hidden
+            else -> hidden
+        },
         recordAliases = (recordAliases + incoming.recordAliases + incoming.recordKey).distinct().filter {
             it !=
                 recordKey

@@ -12,7 +12,11 @@ interface HistoryRepository {
 
     suspend fun exportPermanentRecords(): List<PermanentReadingRecord>
 
-    suspend fun importPermanentRecords(records: List<PermanentReadingRecord>, legacyMode: Boolean = false)
+    suspend fun importPermanentRecords(
+        records: List<PermanentReadingRecord>,
+        legacyMode: Boolean = false,
+        restoreHiddenVisibility: Boolean = false,
+    )
 
     fun subscribeReadingOverview(): Flow<ReadingOverview>
 

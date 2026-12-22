@@ -14,13 +14,23 @@ class ReadingLedgerBackup(private val repository: HistoryRepository) {
         records = repository.exportPermanentRecords().map { it.toBackupReadingRecord() },
     )
 
-    suspend fun restore(ledger: BackupReadingLedger) {
+    suspend fun restore(ledger: BackupReadingLedger, restoreHiddenVisibility: Boolean = false) {
         ledger.validate()
-        repository.importPermanentRecords(ledger.records.map { it.toPermanentRecord() })
+        repository.importPermanentRecords(
+            records = ledger.records.map { it.toPermanentRecord() },
+            restoreHiddenVisibility = restoreHiddenVisibility,
+        )
     }
 
-    suspend fun importLegacy(records: List<PermanentReadingRecord>) {
-        repository.importPermanentRecords(records, legacyMode = true)
+    suspend fun importLegacy(
+        records: List<PermanentReadingRecord>,
+        restoreHiddenVisibility: Boolean = false,
+    ) {
+        repository.importPermanentRecords(
+            records = records,
+            legacyMode = true,
+            restoreHiddenVisibility = restoreHiddenVisibility,
+        )
     }
 
     suspend fun restoreContext(seedChapterStates: Boolean = false): ReadingRestoreContext = ReadingRestoreContext(
