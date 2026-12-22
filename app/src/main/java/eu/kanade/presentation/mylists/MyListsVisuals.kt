@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -218,25 +219,33 @@ fun buildMyListShareText(
 // region 导出文件
 
 /**
- * 三个清单统一的导出入口：弹出系统保存框，把拼好的文本写成 .txt 文件，而不是
+ * 三个清单统一的导出入口：弹出系统保存框，把按需生成的文本写成 .txt 文件，而不是
  * 直接走「分享」把纯文本交给其它应用。返回一个可直接挂到右上角按钮上的点击回调。
  *
  * @param filename 建议的文件名，需带 .txt 后缀。用户在保存框里仍可改名。
- * @param text 要写进文件的内容。为空时回调不会启动保存框，与按钮的禁用态保持一致。
+ * @param enabled 是否有可导出的条目；为 false 时不会启动保存框。
+ * @param textProvider 用户选定保存位置后在 IO 线程惰性生成导出文本，避免每次重组提前拼接整表。
  */
 @Composable
 fun rememberMyListExportLauncher(
     filename: String,
-    text: String,
+    enabled: Boolean,
+    textProvider: () -> String,
 ): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val latestTextProvider by rememberUpdatedState(textProvider)
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
-            runCatching { writeMyListExportFile(context, uri, text) }
+            runCatching {
+                val text = withContext(Dispatchers.IO) { latestTextProvider() }
+                if (text.isNotEmpty()) {
+                    writeMyListExportFile(context, uri, text)
+                }
+            }
                 .onSuccess { context.toast(MR.strings.library_exported) }
                 .onFailure { error ->
                     logcat(LogPriority.ERROR, error)
@@ -244,7 +253,7 @@ fun rememberMyListExportLauncher(
                 }
         }
     }
-    return { if (text.isNotEmpty()) launcher.launch(filename) }
+    return { if (enabled) launcher.launch(filename) }
 }
 
 private suspend fun writeMyListExportFile(context: Context, uri: Uri, text: String) {
