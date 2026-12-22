@@ -96,8 +96,8 @@ object MiennaSyncMapper {
     const val MEMO_KEY_CHAPTER_PREFS_AT = "mienna_chapter_prefs_at"
     const val MEMO_KEY_CUSTOM_ORDER_AT = "mienna_custom_order_at"
 
-    /** 云中继消费指纹协议版本前缀：升级三层子文件夹同步能力后自动触发一次对端包重消费。 */
-    const val CLOUD_DIGEST_PROTOCOL_PREFIX = "v2d:"
+    /** 云中继消费指纹协议版本前缀：升级精准历史口径与 pageCount 透传后自动触发一次对端包重消费。 */
+    const val CLOUD_DIGEST_PROTOCOL_PREFIX = "v2e:"
 
     private val WORK_URL_REGEX = Regex("""^/api/v1/works/(\d+)$""")
     private val CHAPTER_URL_REGEX = Regex("""^/api/v1/chapters/(\d+)$""")
@@ -164,9 +164,9 @@ object MiennaSyncMapper {
         if (serverIsRead) {
             return if (effectiveTotal > 0L) effectiveTotal else (serverReadPage + 1L).coerceAtLeast(1L)
         }
-        val hasProgress = serverReadPage > 0L ||
-            (serverLastReadAt != null && serverLastReadAt > 0L) ||
-            (serverLastOpenedAt != null && serverLastOpenedAt > 0L)
+        // 仅在真正翻页或存在有效阅读进度时才映射为 1-based 页码；
+        // 仅有打开时间戳（readPage == 0 && lastReadAt == null）绝不强标为「在读第 1 页」。
+        val hasProgress = serverReadPage > 0L || (serverLastReadAt != null && serverLastReadAt > 0L)
         if (!hasProgress) return 0L
         val converted = (serverReadPage + 1L).coerceAtLeast(1L)
         return if (effectiveTotal > 0L) converted.coerceAtMost(effectiveTotal) else converted
@@ -243,12 +243,15 @@ object MiennaSyncMapper {
             if (serverLastPage1Based != local.lastPageRead) {
                 nextLastPageRead = serverLastPage1Based
             }
-            val readTimestamp = serverActivityAt.takeIf { it > 0L } ?: server.updatedAt
-            if (readTimestamp > 0L) {
-                nextMarkedReadAt = (server.markedReadAt ?: readTimestamp).coerceAtLeast(1L)
-                if (!remoteHistoryHidden && readTimestamp > local.lastReadAtMs) {
-                    nextHistoryLastReadAt = readTimestamp
-                }
+            val markedTs = (server.markedReadAt ?: serverActivityAt.takeIf { it > 0L } ?: serverUpdatedAt)
+                .coerceAtLeast(0L)
+            if (markedTs > 0L) {
+                nextMarkedReadAt = markedTs
+            }
+            // 仅当对端确实有真实阅读/打开时间（serverActivityAt > 0）时才写入手机阅读历史；
+            // 纯手动标已读（lastReadAt == null && lastOpenedAt == null）绝不拿 updatedAt 伪造阅读历史！
+            if (serverActivityAt > 0L && !remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+                nextHistoryLastReadAt = serverActivityAt
             }
         } else if (server.isRead && local.read) {
             // 已读重看：远端有更新的阅读/打开时间且未被隐藏，同步刷新手机端历史排序时间
