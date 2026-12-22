@@ -217,6 +217,7 @@ fun PersonalListPickerSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .heightIn(max = 260.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -404,6 +405,7 @@ fun PersonalListBatchPickerSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f, fill = false)
                     .heightIn(max = 260.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -730,6 +732,7 @@ fun PersonalListManagerSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
