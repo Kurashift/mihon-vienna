@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -22,16 +23,18 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.ZeroCornerSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkRemove
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DoneAll
@@ -39,7 +42,6 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RemoveDone
 import androidx.compose.material.icons.outlined.SwapCalls
@@ -48,6 +50,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -63,13 +66,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import dev.icerock.moko.resources.StringResource
-import eu.kanade.presentation.components.DownloadDropdownMenu
-import eu.kanade.presentation.components.DropdownMenu
+import eu.kanade.presentation.components.DownloadDropdownMenuItems
 import eu.kanade.presentation.manga.DownloadAction
 import eu.kanade.tachiyomi.R
 import kotlinx.coroutines.Job
@@ -174,7 +183,7 @@ fun MangaBottomActionMenu(
                     confirmAction = ChapterBottomAction.MARK,
                     onLongClickItem = onLongClickItem,
                     groupTitle = stringResource(MR.strings.action_mark_group),
-                    groupIcon = Icons.Outlined.Flag,
+                    groupIcon = ImageVector.vectorResource(R.drawable.ic_flag_edit_24dp),
                 )
                 ReadStatusGroup(
                     // The self toggle and the before/after shortcuts all act on the same read
@@ -322,9 +331,6 @@ fun LibraryBottomActionMenu(
     onMigrateClicked: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onPersonalListsClicked: (() -> Unit)? = null,
-    // Only the shelf offers this: taking a work off the shelf is the shelf's own decision, while a
-    // source listing has no shelf membership to drop.
-    onRemoveFromLibraryClicked: (() -> Unit)? = null,
     // What the trailing erase button erases. Callers whose delete removes files name them so the
     // button cannot be mistaken for dropping a list entry; the plain default keeps the upstream
     // look for callers that have nothing more specific to say.
@@ -366,10 +372,10 @@ fun LibraryBottomActionMenu(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 Button(
-                    // The shelf is what this action edits, so it carries the library's own mark
-                    // rather than the plain label tag that the chapter menus use.
+                    // The shelf is what this action edits, so it wears the solid-bookmark shelf
+                    // paired with the shared bottom-right edit pencil badge.
                     title = stringResource(MR.strings.action_move_category),
-                    icon = Icons.Outlined.CollectionsBookmark,
+                    icon = ImageVector.vectorResource(R.drawable.ic_collections_bookmark_edit_24dp),
                     toConfirm = confirm[0],
                     onLongClick = { onLongClickItem(0) },
                     onClick = onChangeCategoryClicked,
@@ -394,10 +400,9 @@ fun LibraryBottomActionMenu(
                     onLongClick = { onLongClickItem(1) },
                     onClick = { readExpanded = !readExpanded },
                 ) {
-                    DropdownMenu(
+                    BottomBarDropdownMenu(
                         expanded = readExpanded,
                         onDismissRequest = { readExpanded = false },
-                        offset = BottomBarMenuDpOffset,
                     ) {
                         DropdownMenuItem(
                             text = { Text(stringResource(MR.strings.action_mark_as_read)) },
@@ -426,26 +431,16 @@ fun LibraryBottomActionMenu(
                         onLongClick = { onLongClickItem(2) },
                         onClick = { downloadExpanded = !downloadExpanded },
                     ) {
-                        DownloadDropdownMenu(
+                        BottomBarDropdownMenu(
                             expanded = downloadExpanded,
                             onDismissRequest = { downloadExpanded = false },
-                            onDownloadClicked = onDownloadClicked,
-                            offset = BottomBarMenuDpOffset,
-                        )
+                        ) {
+                            DownloadDropdownMenuItems(
+                                onDismissRequest = { downloadExpanded = false },
+                                onDownloadClicked = onDownloadClicked,
+                            )
+                        }
                     }
-                }
-                if (onRemoveFromLibraryClicked != null) {
-                    // Reads as the shelf picker's counterpart and wears the crossed-out bookmark
-                    // the "not in library" filter uses: the picker files a work, this takes it off.
-                    // It trails the download action rather than leading the row, so the button
-                    // that drops works from the shelf is not the one sitting first under the thumb.
-                    Button(
-                        title = stringResource(MR.strings.action_remove_from_library),
-                        icon = Icons.Outlined.BookmarkRemove,
-                        toConfirm = confirm[5],
-                        onLongClick = { onLongClickItem(5) },
-                        onClick = onRemoveFromLibraryClicked,
-                    )
                 }
                 if (!itemOverflow) {
                     if (onMigrateClicked != null) {
@@ -491,10 +486,9 @@ fun LibraryBottomActionMenu(
                         onLongClick = {},
                         onClick = { overflowMenuOpen = true },
                     ) {
-                        DropdownMenu(
+                        BottomBarDropdownMenu(
                             expanded = overflowMenuOpen,
                             onDismissRequest = { overflowMenuOpen = false },
-                            offset = BottomBarMenuDpOffset,
                         ) {
                             if (onMigrateClicked != null) {
                                 DropdownMenuItem(
@@ -516,7 +510,73 @@ fun LibraryBottomActionMenu(
     }
 }
 
-private val BottomBarMenuDpOffset = DpOffset(0.dp, 0.dp)
+/**
+ * 紧贴底栏上沿弹出的菜单。Material3 默认 [DropdownMenu] 强制带 48.dp 垂直边距，
+ * 放在屏幕底部的多选操作栏里会把菜单顶离底栏形成明显镂空间隔；这里直接以底栏上沿
+ * （按钮顶边再上移 8.dp 外边距）为菜单底边锚点，使 5 处底栏菜单统一紧贴底栏。
+ */
+@Composable
+private fun BottomBarDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!expanded) return
+    val density = LocalDensity.current
+    val positionProvider = remember(density) {
+        val barTopPaddingPx = with(density) { 8.dp.roundToPx() }
+        val horizontalMarginPx = with(density) { 8.dp.roundToPx() }
+        val topMarginPx = with(density) { 16.dp.roundToPx() }
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val maxX = (windowSize.width - popupContentSize.width - horizontalMarginPx).coerceAtLeast(0)
+                val preferredX = if (layoutDirection == LayoutDirection.Ltr) {
+                    if (anchorBounds.left + popupContentSize.width <= windowSize.width - horizontalMarginPx) {
+                        anchorBounds.left
+                    } else {
+                        anchorBounds.right - popupContentSize.width
+                    }
+                } else {
+                    if (anchorBounds.right - popupContentSize.width >= horizontalMarginPx) {
+                        anchorBounds.right - popupContentSize.width
+                    } else {
+                        anchorBounds.left
+                    }
+                }
+                val x = preferredX.coerceIn(horizontalMarginPx.coerceAtMost(maxX), maxX)
+                val barTopY = anchorBounds.top - barTopPaddingPx
+                val y = (barTopY - popupContentSize.height).coerceAtLeast(topMarginPx)
+                return IntOffset(x, y)
+            }
+        }
+    }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Surface(
+            shape = MenuDefaults.shape,
+            color = MenuDefaults.containerColor,
+            tonalElevation = MenuDefaults.TonalElevation,
+            shadowElevation = MenuDefaults.ShadowElevation,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(IntrinsicSize.Max)
+                    .sizeIn(minWidth = 112.dp, maxWidth = 220.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 8.dp),
+                content = content,
+            )
+        }
+    }
+}
 
 // Slots that a long press can label. Actions sharing a slot share one entry.
 private data class BottomBarAction(
@@ -584,10 +644,9 @@ private fun RowScope.ActionGroup(
         onLongClick = { onLongClickItem(confirmAction) },
         onClick = { expanded = true },
     ) {
-        DropdownMenu(
+        BottomBarDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            offset = BottomBarMenuDpOffset,
         ) {
             actions.forEach { action ->
                 DropdownMenuItem(
@@ -655,10 +714,9 @@ private fun RowScope.ReadStatusGroup(
         onLongClick = { onLongClickItem(confirmAction) },
         onClick = { expanded = true },
     ) {
-        DropdownMenu(
+        BottomBarDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            offset = BottomBarMenuDpOffset,
         ) {
             selfs.forEach { self ->
                 DropdownMenuItem(

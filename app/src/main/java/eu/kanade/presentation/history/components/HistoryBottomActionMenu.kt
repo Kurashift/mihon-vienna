@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -37,8 +36,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import eu.kanade.tachiyomi.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -88,8 +89,8 @@ fun HistoryBottomActionMenu(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 Button(
-                    title = stringResource(MR.strings.add_to_library),
-                    icon = Icons.Outlined.CollectionsBookmark,
+                    title = stringResource(MR.strings.action_move_category),
+                    icon = ImageVector.vectorResource(R.drawable.ic_collections_bookmark_edit_24dp),
                     toConfirm = confirm[0],
                     onLongClick = { onLongClickItem(0) },
                     onClick = onAddToLibraryClicked,

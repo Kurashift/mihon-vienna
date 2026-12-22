@@ -39,6 +39,7 @@ import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.manga.PersonalListItem
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
+import eu.kanade.tachiyomi.data.undo.UndoPillService
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.ui.manga.RandomGoodDoujinResult
@@ -80,6 +81,7 @@ import logcat.LogPriority
 import mihon.core.viewmodel.StateViewModel
 import mihon.domain.manga.model.toDomainManga
 import mihon.domain.source.interactor.UpdateMangaFromRemote
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.CheckboxState
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
@@ -103,12 +105,14 @@ import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaProgress
 import tachiyomi.domain.manga.model.MangaProgressByMangaId
+import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaWithChapterCount
 import tachiyomi.domain.manga.model.toMangaUpdate
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.interactor.GetRemoteManga
 import tachiyomi.domain.source.repository.SourcePagingSource
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.i18n.MR
 import tachiyomi.source.local.LocalListingSnapshot
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.chapterBaseName
@@ -149,6 +153,7 @@ class BrowseSourceViewModel(
     private val basePreferences: BasePreferences = Injekt.get(),
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     val mangaCoverUpdateStore: MangaCoverUpdateStore = Injekt.get(),
+    private val undoPill: UndoPillService = Injekt.get(),
 ) : StateViewModel<BrowseSourceViewModel.State>(State(Listing.valueOf(listingQuery))) {
 
     companion object {
@@ -2040,23 +2045,20 @@ class BrowseSourceViewModel(
             val categories = getSelectableCategories(includeDefault = source is LocalSource)
             val perManga = selected.associateWith { mangaId ->
                 val manga = runCatching { mangaRepository.getMangaByIdOrNull(mangaId) }.getOrNull()
-                // A work that is not in the library holds no shelves. Rows left behind by an
-                // older build's unfavorite must not come back here as pre-checked picks.
                 if (manga?.favorite == true) {
-                    getCategories.await(mangaId).map { it.id }.toSet()
+                    true to getCategories.await(mangaId).map { it.id }.toSet()
                 } else {
-                    emptySet()
+                    false to emptySet()
                 }
             }
-            // Every category the selection already shares is checked; the ones only some of them
-            // hold show as mixed, exactly like the upstream library's batch picker.
+            val hasFavorite = perManga.values.any { (favorite, _) -> favorite }
+            // Only works already in the library hold shelves: non-favorites must not pre-check the
+            // default shelf just because they have no category rows.
             val initialSelection = categories.map { category ->
                 val holders = if (category.isSystemCategory) {
-                    // The default shelf holds exactly the works with no category row at all, so
-                    // it is not "the works holding category 0" - that id is never in the table.
-                    perManga.values.count { it.isEmpty() }
+                    perManga.values.count { (favorite, cats) -> favorite && cats.isEmpty() }
                 } else {
-                    perManga.values.count { category.id in it }
+                    perManga.values.count { (favorite, cats) -> favorite && category.id in cats }
                 }
                 when (holders) {
                     0 -> CheckboxState.State.None(category)
@@ -2064,7 +2066,7 @@ class BrowseSourceViewModel(
                     else -> CheckboxState.TriState.Exclude(category)
                 }
             }
-            setDialog(Dialog.ChangeSelectionCategory(initialSelection))
+            setDialog(Dialog.ChangeSelectionCategory(initialSelection, hasFavorite = hasFavorite))
         }
     }
 
@@ -2126,6 +2128,56 @@ class BrowseSourceViewModel(
             favoriteUrlsInternal.update { it + selectedUrls }
             invalidatePagingSources()
             clearSelection()
+        }
+    }
+
+    /** Removes every currently selected favorite work from the library with an undo pill. */
+    fun removeSelectedFromLibrary() {
+        val selected = selectionInternal.value
+        if (selected.isEmpty()) return
+        clearSelection()
+        viewModelScope.launchNonCancellable {
+            val favorited = selected.mapNotNull { mangaId ->
+                runCatching { mangaRepository.getMangaByIdOrNull(mangaId) }.getOrNull()
+            }.filter { it.favorite }
+            if (favorited.isEmpty()) return@launchNonCancellable
+
+            val dateAddedById = favorited.associate { it.id to it.dateAdded }
+            val categoryIdsById = favorited.associate { it.id to getCategories.await(it.id).map { c -> c.id } }
+            val removedIds = favorited.map { it.id }.toSet()
+            val removedUrls = favorited.map { it.url }.toSet()
+
+            updateManga.awaitAll(
+                favorited.map {
+                    it.removeCovers(coverCache)
+                    MangaUpdate(
+                        id = it.id,
+                        favorite = false,
+                        dateAdded = if (it.source == LocalSource.ID) null else 0,
+                    )
+                },
+            )
+            favorited.forEach { setMangaCategories.await(it.id, emptyList()) }
+            favoriteIdsInternal.update { it - removedIds }
+            favoriteUrlsInternal.update { it - removedUrls }
+            invalidatePagingSources()
+
+            val restore: suspend () -> Unit = {
+                updateManga.awaitAll(
+                    favorited.map {
+                        MangaUpdate(
+                            id = it.id,
+                            favorite = true,
+                            dateAdded = dateAddedById[it.id].takeIf { _ -> it.source != LocalSource.ID },
+                        )
+                    },
+                )
+                favorited.forEach { setMangaCategories.await(it.id, categoryIdsById[it.id].orEmpty()) }
+                favoriteIdsInternal.update { it + removedIds }
+                favoriteUrlsInternal.update { it + removedUrls }
+                invalidatePagingSources()
+            }
+            undoPill.show(context.stringResource(MR.strings.undo_removed_from_library, favorited.size), restore)
         }
     }
 
@@ -2673,6 +2725,7 @@ class BrowseSourceViewModel(
         ) : Dialog
         data class ChangeSelectionCategory(
             val initialSelection: List<CheckboxState<Category>>,
+            val hasFavorite: Boolean = false,
         ) : Dialog
         data class DeleteSelection(val titles: List<String>) : Dialog
         data class Migrate(val target: Manga, val current: Manga) : Dialog

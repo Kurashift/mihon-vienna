@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Folder
@@ -49,12 +48,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.manga.LocalLibraryChapterTitleTranslationsHost
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.mylists.accentColor
 import eu.kanade.presentation.mylists.imageVector
+import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.export.ExportListTarget
 import eu.kanade.tachiyomi.data.export.ExportOverview
 import eu.kanade.tachiyomi.data.export.ListExportFormat
@@ -443,7 +444,7 @@ private fun buildCollectionRows(
                     } else {
                         stringResource(MR.strings.export_collection_work_count, overview.libraryShelfWorkCount)
                     },
-                    icon = Icons.Outlined.CollectionsBookmark,
+                    icon = ImageVector.vectorResource(R.drawable.ic_collections_bookmark_24dp),
                     accent = secondaryColor,
                 ),
             )

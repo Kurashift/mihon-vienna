@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Outlined flag shifted up 1.5dp so the full pennant clears the bottom-right 8x8 edit badge. -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M14.4,4.5 L14,2.5 H5 V19.5 H7 V12.5 H12.6 L13,14.5 H20 V4.5 H14.4 Z M18,12.5 H14.6 L14.2,10.5 H7 V4.5 H12.4 L12.8,6.5 H18 V12.5 Z" />
+    <!-- Pencil badge shared with ic_done_edit_24dp (x 14-22, y 14-22). -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M15.2,21.1L17.68,20.04L16.26,18.63Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M18.17,19.54L21,16.72L19.58,15.3L16.76,18.13Z" />
+</vector>

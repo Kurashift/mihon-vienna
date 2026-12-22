@@ -47,7 +47,7 @@ fun DownloadDropdownMenu(
 }
 
 @Composable
-private fun DownloadDropdownMenuItems(
+internal fun DownloadDropdownMenuItems(
     onDismissRequest: () -> Unit,
     onDownloadClicked: (DownloadAction) -> Unit,
 ) {

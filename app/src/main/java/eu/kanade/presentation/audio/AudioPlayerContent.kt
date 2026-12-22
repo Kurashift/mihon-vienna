@@ -35,10 +35,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.outlined.Bedtime
-import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Forward10
 import androidx.compose.material.icons.outlined.FullscreenExit
@@ -271,7 +271,7 @@ fun AudioPlayerContent(
                             IconButton(onClick = onToggleFavorite) {
                                 Icon(
                                     imageVector = if (isFavorite) {
-                                        Icons.Outlined.Favorite
+                                        Icons.Filled.Favorite
                                     } else {
                                         Icons.Outlined.FavoriteBorder
                                     },

@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Solid-bookmark shelf matching anim_library_enter, trimmed cleanly around the bottom-right 8x8 edit badge. -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M20,2 H8 C6.9,2 6,2.9 6,4 V16 C6,17.1 6.9,18 8,18 H13.8 V16 H8 V4 H13 V13 L16,10.75 L19,13 V4 H20 V13.8 H22 V4 C22,2.9 21.1,2 20,2 Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M4,6 H2 V20 C2,21.1 2.9,22 4,22 H13.6 V20 H4 V6 Z" />
+    <!-- Pencil badge shared with ic_done_edit_24dp (x 14-22, y 14-22). -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M15.2,21.1L17.68,20.04L16.26,18.63Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M18.17,19.54L21,16.72L19.58,15.3L16.76,18.13Z" />
+</vector>
