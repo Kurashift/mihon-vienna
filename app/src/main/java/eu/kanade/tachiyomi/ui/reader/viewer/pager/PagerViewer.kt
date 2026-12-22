@@ -11,11 +11,13 @@ import androidx.core.view.isVisible
 import androidx.viewpager.widget.ViewPager
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.ui.reader.ChapterEntryDirection
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
+import eu.kanade.tachiyomi.ui.reader.viewer.ChapterSlot
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import kotlinx.coroutines.MainScope
@@ -73,6 +75,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
                     setChaptersInternal(viewerChapters)
                     awaitingIdleViewerChapters = null
                     if (viewerChapters.currChapter.pages?.size == 1) {
+                        adapter.prevTransition?.to?.let(activity::requestPreloadChapter)
                         adapter.nextTransition?.to?.let(activity::requestPreloadChapter)
                     }
                 }
@@ -132,15 +135,15 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         pager.longTapListener = f@{
             if (activity.viewModel.state.value.menuVisible || config.longTapEnabled) {
                 val item = adapter.items.getOrNull(pager.currentItem)
-                if (item is ReaderPage) {
-                    activity.onPageLongTap(item)
+                if (item is PagerPageItem) {
+                    activity.onPageLongTap(item.page)
                     return@f true
                 }
             }
             false
         }
         pager.isCurrentPageZoomed = {
-            (currentPage as? ReaderPage)?.let(::getPageHolder)?.isZoomed ?: false
+            (currentPage as? PagerPageItem)?.let(::getPageHolder)?.isZoomed ?: false
         }
         pager.verticalSwipeListener = { upSwipe ->
             activity.onVerticalSwipe(upSwipe)
@@ -186,87 +189,112 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
     /**
      * Returns the PagerPageHolder for the provided page
      */
-    private fun getPageHolder(page: ReaderPage): PagerPageHolder? =
+    private fun getPageHolder(pageItem: PagerPageItem): PagerPageHolder? =
         pager.children
             .filterIsInstance(PagerPageHolder::class.java)
-            .firstOrNull { it.item == page }
+            .firstOrNull { it.item == pageItem }
 
     /**
-     * Called when a new page (either a [ReaderPage] or [ChapterTransition]) is marked as active
+     * Called when a new page (either a [PagerPageItem] or [ChapterTransition]) is marked as active
      */
     private fun onPageChange(position: Int) {
-        val page = adapter.items.getOrNull(position)
-        if (page != null && currentPage != page) {
+        val item = adapter.items.getOrNull(position)
+        if (item != null && currentPage != item) {
             val userInitiated = currentPage != null
-            val allowPreload = checkAllowPreload(page as? ReaderPage)
+            val allowPreload = checkAllowPreload(item as? PagerPageItem)
+            val prevPageItem = currentPage as? PagerPageItem
             val forward = when {
-                currentPage is ReaderPage && page is ReaderPage -> {
-                    // if both pages have the same number, it's a split page with an InsertPage
-                    if (page.number == (currentPage as ReaderPage).number) {
-                        // the InsertPage is always the second in the reading direction
-                        page is InsertPage
-                    } else {
-                        page.number > (currentPage as ReaderPage).number
+                prevPageItem != null && item is PagerPageItem -> {
+                    val prevPage = prevPageItem.page
+                    val nextPage = item.page
+                    when {
+                        prevPageItem.stripId != item.stripId ->
+                            adapter.slotOf(item.stripId) != ChapterSlot.PREV
+                        // if both pages have the same number, it's a split page with an InsertPage
+                        nextPage.number == prevPage.number ->
+                            // the InsertPage is always the second in the reading direction
+                            nextPage is InsertPage
+                        else -> nextPage.number > prevPage.number
                     }
                 }
-                currentPage is ChapterTransition.Prev && page is ReaderPage ->
+                currentPage is ChapterTransition.Prev && item is PagerPageItem ->
                     false
                 else -> true
             }
-            currentPage = page
-            when (page) {
-                is ReaderPage -> onReaderPageSelected(page, allowPreload, forward, userInitiated)
-                is ChapterTransition -> onTransitionSelected(page)
+            currentPage = item
+            when (item) {
+                is PagerPageItem -> onReaderPageSelected(item, allowPreload, forward, userInitiated)
+                is ChapterTransition -> onTransitionSelected(item)
             }
         }
     }
 
-    private fun checkAllowPreload(page: ReaderPage?): Boolean {
+    private fun checkAllowPreload(pageItem: PagerPageItem?): Boolean {
         // Page is transition page - preload allowed
-        page ?: return true
+        pageItem ?: return true
 
         // Initial opening - preload allowed
         currentPage ?: return true
 
         // Allow preload for
-        // 1. Going to next chapter from chapter transition
+        // 1. Going to adjacent chapter from chapter transition
         // 2. Going between pages of same chapter
-        // 3. Next chapter page
-        return when (page.chapter) {
+        // 3. Adjacent chapter pages
+        return when (pageItem.page.chapter) {
+            (currentPage as? ChapterTransition.Prev)?.to -> true
             (currentPage as? ChapterTransition.Next)?.to -> true
-            (currentPage as? ReaderPage)?.chapter -> true
+            (currentPage as? PagerPageItem)?.page?.chapter -> true
+            adapter.prevTransition?.to -> true
             adapter.nextTransition?.to -> true
             else -> false
         }
     }
 
     /**
-     * Called when a [ReaderPage] is marked as active. It notifies the
-     * activity of the change and requests the preload of the next chapter if this is the last page.
+     * Called when a [PagerPageItem] is marked as active. It notifies the
+     * activity of the change and requests the preload of adjacent chapters near chapter boundaries.
      */
     private fun onReaderPageSelected(
-        page: ReaderPage,
+        pageItem: PagerPageItem,
         allowPreload: Boolean,
         forward: Boolean,
         userInitiated: Boolean,
     ) {
+        val page = pageItem.page
         val pages = page.chapter.pages ?: return
         logcat { "onReaderPageSelected: ${page.number}/${pages.size}" }
-        activity.onPageSelected(page, userInitiated = userInitiated)
+        val entryDirectionHint = when (adapter.slotOf(pageItem.stripId)) {
+            ChapterSlot.PREV -> ChapterEntryDirection.Backward
+            ChapterSlot.NEXT -> ChapterEntryDirection.Forward
+            else -> null
+        }
+        activity.onPageSelected(page, userInitiated = userInitiated, entryDirectionHint = entryDirectionHint)
         // In pager mode a page selection is already settled, so persist progress right away.
         activity.onScrollSettled(page, userInitiated = userInitiated)
 
         // Notify holder of page change
-        getPageHolder(page)?.onPageSelected(forward)
+        getPageHolder(pageItem)?.onPageSelected(forward)
 
         // Skip preload on inserts it causes unwanted page jumping
         if (page is InsertPage) {
             return
         }
 
+        if (allowPreload && pageItem.stripId == adapter.currentStripId) {
+            requestAdjacentPreload(pageItem)
+        }
+    }
+
+    private fun requestAdjacentPreload(pageItem: PagerPageItem) {
+        val page = pageItem.page
+        if (page is InsertPage) return
+        val pages = page.chapter.pages ?: return
+        if (pageItem.stripId != adapter.currentStripId) return
+        if (page.index < 5) {
+            adapter.prevTransition?.to?.let(activity::requestPreloadChapter)
+        }
         // Preload next chapter once we're within the last 5 pages of the current chapter
-        val inPreloadRange = pages.size - page.number < 5
-        if (inPreloadRange && allowPreload && page.chapter == adapter.currentChapter) {
+        if (pages.size - page.number < 5) {
             logcat { "Request preload next chapter because we're at page ${page.number} of ${pages.size}" }
             adapter.nextTransition?.to?.let(activity::requestPreloadChapter)
         }
@@ -309,7 +337,8 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
 
         val forceTransition = config.alwaysShowChapterTransition ||
             adapter.items.getOrNull(pager.currentItem) is ChapterTransition
-        adapter.setChapters(chapters, forceTransition)
+        val activeStripId = (currentPage as? PagerPageItem)?.stripId
+        adapter.setChapters(chapters, forceTransition, activeStripId)
 
         // Layout the pager once a chapter is being set
         if (!pager.isVisible) {
@@ -322,13 +351,14 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
         pager.addOnPageChangeListener(pagerListener)
         // Manually call onPageChange to update the UI
         onPageChange(pager.currentItem)
+        (currentPage as? PagerPageItem)?.let(::requestAdjacentPreload)
     }
 
     /**
      * Tells this viewer to move to the given [page].
      */
     override fun moveToPage(page: ReaderPage) {
-        val position = adapter.items.indexOf(page)
+        val position = adapter.findPagePosition(page)
         if (position != -1) {
             val currentPosition = pager.currentItem
             pager.setCurrentItem(position, !activity.isScrollingThroughPages)
@@ -360,7 +390,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
      */
     protected open fun moveRight() {
         if (pager.currentItem != adapter.count - 1) {
-            val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+            val holder = (currentPage as? PagerPageItem)?.let(::getPageHolder)
             if (holder != null && config.navigateToPan && holder.canPanRight()) {
                 holder.panRight()
             } else {
@@ -374,7 +404,7 @@ abstract class PagerViewer(val activity: ReaderActivity) : Viewer {
      */
     protected open fun moveLeft() {
         if (pager.currentItem != 0) {
-            val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+            val holder = (currentPage as? PagerPageItem)?.let(::getPageHolder)
             if (holder != null && config.navigateToPan && holder.canPanLeft()) {
                 holder.panLeft()
             } else {

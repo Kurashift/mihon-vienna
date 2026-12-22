@@ -18,6 +18,8 @@ import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
+import eu.kanade.tachiyomi.ui.reader.viewer.ChapterSlot
+import eu.kanade.tachiyomi.ui.reader.viewer.ChapterStripTracker
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.calculateChapterGap
 import eu.kanade.tachiyomi.util.system.createReaderThemeContext
@@ -38,6 +40,13 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
 
     var currentChapter: ReaderChapter? = null
 
+    private val stripTracker = ChapterStripTracker()
+
+    val currentStripId: Long
+        get() = stripTracker.current?.curr ?: -1L
+
+    internal fun slotOf(stripId: Long): ChapterSlot? = stripTracker.slotOf(stripId)
+
     /**
      * Context that has been wrapped to use the correct theme values based on the
      * current app theme and reader background color
@@ -48,7 +57,8 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
      * Updates this adapter with the given [chapters]. It handles setting a few pages of the
      * next/previous chapter to allow seamless transitions.
      */
-    fun setChapters(chapters: ViewerChapters, forceTransition: Boolean) {
+    fun setChapters(chapters: ViewerChapters, forceTransition: Boolean, activeStripId: Long? = null) {
+        val stripIds = stripTracker.update(chapters, activeStripId)
         val newItems = mutableListOf<Any>()
 
         // Forces chapter transition if there is missing chapters
@@ -65,14 +75,14 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
         ) > 0
 
         // Add previous chapter pages and transition.
-        val skipPrevPages = chapters.hasSharedAdjacentChapter
-        if (!skipPrevPages) {
-            chapters.prevChapter?.pages?.let(newItems::addAll)
+        val prevStripId = stripIds.prev
+        if (prevStripId != null) {
+            chapters.prevChapter?.pages?.mapTo(newItems) { WebtoonPageItem(it, prevStripId) }
         }
 
         // Skip transition page if the chapter is loaded & current page is not a transition page
         if (
-            skipPrevPages ||
+            prevStripId == null ||
             prevHasMissingChapters ||
             forceTransition ||
             chapters.prevChapter?.state !is ReaderChapter.State.Loaded
@@ -81,6 +91,8 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
         } else {
             newItems.add(
                 WebtoonChapterDivider(
+                    fromStripId = prevStripId,
+                    toStripId = stripIds.curr,
                     fromChapterKey = chapters.prevChapter.dividerKey(),
                     toChapterKey = chapters.currChapter.dividerKey(),
                     fromLabel = chapters.prevChapter.dividerLabel(),
@@ -92,17 +104,25 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
         // Add current chapter.
         val currPages = chapters.currChapter.pages
         if (currPages != null) {
-            newItems.addAll(currPages)
+            currPages.mapTo(newItems) { WebtoonPageItem(it, stripIds.curr) }
         }
 
         currentChapter = chapters.currChapter
 
         // Add next chapter transition and pages.
-        if (nextHasMissingChapters || forceTransition || chapters.nextChapter?.state !is ReaderChapter.State.Loaded) {
+        val nextStripId = stripIds.next
+        if (
+            nextStripId == null ||
+            nextHasMissingChapters ||
+            forceTransition ||
+            chapters.nextChapter?.state !is ReaderChapter.State.Loaded
+        ) {
             newItems.add(ChapterTransition.Next(chapters.currChapter, chapters.nextChapter))
         } else {
             newItems.add(
                 WebtoonChapterDivider(
+                    fromStripId = stripIds.curr,
+                    toStripId = nextStripId,
                     fromChapterKey = chapters.currChapter.dividerKey(),
                     toChapterKey = chapters.nextChapter.dividerKey(),
                     fromLabel = chapters.currChapter.dividerLabel(),
@@ -111,7 +131,9 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
             )
         }
 
-        chapters.nextChapter?.pages?.let(newItems::addAll)
+        if (nextStripId != null) {
+            chapters.nextChapter?.pages?.mapTo(newItems) { WebtoonPageItem(it, nextStripId) }
+        }
 
         updateItems(newItems)
     }
@@ -138,7 +160,7 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
      */
     override fun getItemViewType(position: Int): Int {
         return when (val item = items[position]) {
-            is ReaderPage -> PAGE_VIEW
+            is WebtoonPageItem -> PAGE_VIEW
             is ChapterTransition -> TRANSITION_VIEW
             is WebtoonChapterDivider -> CHAPTER_DIVIDER_VIEW
             else -> error("Unknown view type for ${item.javaClass}")
@@ -169,7 +191,7 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val item = items[position]
         when (holder) {
-            is WebtoonPageHolder -> holder.bind(item as ReaderPage)
+            is WebtoonPageHolder -> holder.bind((item as WebtoonPageItem).page)
             is WebtoonTransitionHolder -> holder.bind(item as ChapterTransition)
             is WebtoonChapterDividerHolder -> holder.bind(item as WebtoonChapterDivider)
         }
@@ -205,10 +227,11 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
             // Dividers are identified by the chapters they separate, so a label update refreshes
             // them in place instead of removing and reinserting the separator.
             return when {
-                oldItem is ReaderPage -> oldItem === newItem
+                oldItem is WebtoonPageItem && newItem is WebtoonPageItem ->
+                    oldItem.stripId == newItem.stripId && oldItem.page === newItem.page
                 oldItem is ChapterTransition && newItem is ChapterTransition -> oldItem == newItem
                 oldItem is WebtoonChapterDivider && newItem is WebtoonChapterDivider ->
-                    oldItem.hasSameChapters(newItem)
+                    oldItem.hasSameBoundary(newItem)
                 else -> false
             }
         }
@@ -314,18 +337,49 @@ class WebtoonAdapter(val viewer: WebtoonViewer) : RecyclerView.Adapter<RecyclerV
     }
 }
 
+internal class WebtoonPageItem(
+    val page: ReaderPage,
+    val stripId: Long,
+) {
+    val pageIdentity: PageIdentity
+        get() = PageIdentity(
+            mangaId = page.chapter.chapter.manga_id,
+            chapterId = page.chapter.chapter.id,
+            chapterUrl = page.chapter.chapter.url,
+            pageIndex = page.index,
+        )
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is WebtoonPageItem) return false
+        return stripId == other.stripId && page === other.page
+    }
+
+    override fun hashCode(): Int {
+        var result = stripId.hashCode()
+        result = 31 * result + System.identityHashCode(page)
+        return result
+    }
+}
+
 internal data class WebtoonChapterDivider(
+    val fromStripId: Long,
+    val toStripId: Long,
     val fromChapterKey: String,
     val toChapterKey: String,
     val fromLabel: String,
     val toLabel: String,
 ) {
     /**
-     * Identity of the separator, independent of the labels: the same two chapters always share one
-     * separator even when a translated title arrives later.
+     * Identity of the separator, independent of the labels: the same two adjacent strips always
+     * share one separator even when a translated title arrives later, while preventing collisions
+     * when a 2-chapter ring wraps both ways.
      */
-    fun hasSameChapters(other: WebtoonChapterDivider): Boolean {
-        return fromChapterKey == other.fromChapterKey && toChapterKey == other.toChapterKey
+    fun hasSameBoundary(other: WebtoonChapterDivider): Boolean {
+        return fromStripId == other.fromStripId &&
+            toStripId == other.toStripId &&
+            fromChapterKey == other.fromChapterKey &&
+            toChapterKey == other.toChapterKey
     }
 }
 

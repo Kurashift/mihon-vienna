@@ -80,6 +80,7 @@ import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.UpdateChapter
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
+import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.history.interactor.GetNextChapters
@@ -120,6 +121,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val trackChapter: TrackChapter = Injekt.get(),
     private val getManga: GetManga = Injekt.get(),
     private val getChaptersByMangaId: GetChaptersByMangaId = Injekt.get(),
+    private val chapterRepository: ChapterRepository = Injekt.get(),
     private val getNextChapters: GetNextChapters = Injekt.get(),
     private val upsertHistory: UpsertHistory = Injekt.get(),
     private val updateChapter: UpdateChapter = Injekt.get(),
@@ -357,7 +359,30 @@ class ReaderViewModel @JvmOverloads constructor(
 
         if (hasValidArgs) {
             viewModelScope.launch { init() }
+            viewModelScope.launchIO { observeChapterReadProgress() }
         }
+    }
+
+    private suspend fun observeChapterReadProgress() {
+        var previousAllRead: Boolean? = null
+        chapterRepository.getChapterByMangaIdAsFlow(mangaId, applyScanlatorFilter = false)
+            .map { chapters -> chapters.count { it.read } to chapters.size }
+            .distinctUntilChanged()
+            .collect { (readCount, totalCount) ->
+                mutableState.update {
+                    it.copy(
+                        readChaptersCount = readCount,
+                        totalChaptersCount = totalCount,
+                    )
+                }
+                if (totalCount > 0) {
+                    val nowAllRead = readCount == totalCount
+                    if (shouldNotifyAllChaptersRead(previousAllRead, nowAllRead, totalCount)) {
+                        eventChannel.trySend(Event.AllChaptersRead)
+                    }
+                    previousAllRead = nowAllRead
+                }
+            }
     }
 
     override fun onCleared() {
@@ -500,7 +525,7 @@ class ReaderViewModel @JvmOverloads constructor(
         val (prevChapter, nextChapter) = resolveAdjacentChapters(
             chapters = chapterList,
             currentIndex = chapterPos,
-            loopForward = shouldLoopLocalChapters(),
+            loopChapters = shouldLoopLocalChapters(),
         )
         val newChapters = ViewerChapters(
             chapter,
@@ -674,7 +699,11 @@ class ReaderViewModel @JvmOverloads constructor(
      * read, update tracking services, enqueue downloaded chapter deletion, and updating the active chapter if this
      * [page]'s chapter is different from the currently active.
      */
-    fun onPageSelected(page: ReaderPage, userInitiated: Boolean = false) {
+    internal fun onPageSelected(
+        page: ReaderPage,
+        userInitiated: Boolean = false,
+        entryDirectionHint: ChapterEntryDirection? = null,
+    ) {
         // InsertPage doesn't change page progress
         if (page is InsertPage) {
             return
@@ -686,16 +715,17 @@ class ReaderViewModel @JvmOverloads constructor(
         val previousChapterId = lastSelectedChapterId
 
         if (previousChapterId != selectedChapterId) {
+            val entryDirection = entryDirectionHint ?: getChapterEntryDirection(selectedChapterId, previousChapterId)
             if (userInitiated &&
                 previousChapterId != null &&
-                getChapterEntryDirection(selectedChapterId, previousChapterId) == ChapterEntryDirection.Forward
+                entryDirection == ChapterEntryDirection.Forward
             ) {
                 chapterReadingSessions[previousChapterId]?.markForwardBoundaryCrossed()
             }
             progressSession.beginEntry(selectedChapterId)
             chapterReadingSessions[selectedChapterId] = ChapterReadingSession(
                 totalPages = pages.size,
-                entryDirection = getChapterEntryDirection(selectedChapterId, previousChapterId),
+                entryDirection = entryDirection,
                 alreadyRead = selectedChapter.chapter.read,
                 lastPageRead = selectedChapter.chapter.last_page_read,
             )
@@ -842,7 +872,7 @@ class ReaderViewModel @JvmOverloads constructor(
         val (prevChapter, nextChapter) = resolveAdjacentChapters(
             chapters = chapterList,
             currentIndex = chapterPos,
-            loopForward = shouldLoopLocalChapters(),
+            loopChapters = shouldLoopLocalChapters(),
         )
         if (prevChapter == current.prevChapter && nextChapter == current.nextChapter) return
         val updated = ViewerChapters(current.currChapter, prevChapter, nextChapter)
@@ -862,7 +892,7 @@ class ReaderViewModel @JvmOverloads constructor(
             selectedChapterId = selectedChapterId,
             previousChapterId = previousChapterId,
             chapterIds = chapterList.mapNotNull { it.chapter.id },
-            loopForward = shouldLoopLocalChapters(),
+            loopChapters = shouldLoopLocalChapters(),
         )
     }
 
@@ -1798,6 +1828,8 @@ class ReaderViewModel @JvmOverloads constructor(
         val inPersonalLists: Boolean = false,
         val isLoadingAdjacentChapter: Boolean = false,
         val currentPage: Int = -1,
+        val readChaptersCount: Int = 0,
+        val totalChaptersCount: Int = 0,
 
         /**
          * Viewer used to display the pages (pager, webtoon, ...).
@@ -1833,6 +1865,7 @@ class ReaderViewModel @JvmOverloads constructor(
         data class ShareImage(val uri: Uri, val page: ReaderPage) : Event
         data class CopyImage(val uri: Uri) : Event
         data class PageDeletionFailed(val count: Int) : Event
+        data object AllChaptersRead : Event
     }
 }
 
@@ -1927,12 +1960,13 @@ internal fun randomPoolCandidateGroups(candidates: List<Chapter>): List<List<Cha
 internal fun resolveAdjacentChapters(
     chapters: List<ReaderChapter>,
     currentIndex: Int,
-    loopForward: Boolean,
+    loopChapters: Boolean,
 ): Pair<ReaderChapter?, ReaderChapter?> {
     if (currentIndex !in chapters.indices) return null to null
     val prev = chapters.getOrNull(currentIndex - 1)
+        ?: chapters.lastOrNull()?.takeIf { loopChapters && chapters.size > 1 }
     val next = chapters.getOrNull(currentIndex + 1)
-        ?: chapters.firstOrNull()?.takeIf { loopForward && chapters.size > 1 }
+        ?: chapters.firstOrNull()?.takeIf { loopChapters && chapters.size > 1 }
     return prev to next
 }
 
@@ -1940,7 +1974,7 @@ internal fun resolveChapterEntryDirection(
     selectedChapterId: Long,
     previousChapterId: Long?,
     chapterIds: List<Long>,
-    loopForward: Boolean,
+    loopChapters: Boolean,
 ): ChapterEntryDirection {
     if (previousChapterId == null || selectedChapterId == previousChapterId) {
         return ChapterEntryDirection.Direct
@@ -1950,19 +1984,27 @@ internal fun resolveChapterEntryDirection(
     if (previousChapterIndex == -1 || selectedChapterIndex == -1) {
         return ChapterEntryDirection.Direct
     }
-    if (
-        loopForward &&
-        chapterIds.size > 1 &&
-        previousChapterIndex == chapterIds.lastIndex &&
-        selectedChapterIndex == 0
-    ) {
-        return ChapterEntryDirection.Forward
+    if (loopChapters && chapterIds.size > 1) {
+        if (previousChapterIndex == chapterIds.lastIndex && selectedChapterIndex == 0) {
+            return ChapterEntryDirection.Forward
+        }
+        if (chapterIds.size > 2 && previousChapterIndex == 0 && selectedChapterIndex == chapterIds.lastIndex) {
+            return ChapterEntryDirection.Backward
+        }
     }
     return if (selectedChapterIndex < previousChapterIndex) {
         ChapterEntryDirection.Backward
     } else {
         ChapterEntryDirection.Forward
     }
+}
+
+internal fun shouldNotifyAllChaptersRead(
+    previousAllRead: Boolean?,
+    nowAllRead: Boolean,
+    totalChapters: Int,
+): Boolean {
+    return previousAllRead == false && nowAllRead && totalChapters > 1
 }
 
 internal fun goodDoujinRandomPoolCandidates(

@@ -46,6 +46,7 @@ import tachiyomi.presentation.core.i18n.stringResource
 fun ReaderTopBar(
     mangaTitle: String?,
     chapterTitle: String?,
+    chapterProgressText: String? = null,
     navigateUp: () -> Unit,
     goodDoujinMarked: Boolean,
     inPersonalLists: Boolean = false,
@@ -104,13 +105,37 @@ fun ReaderTopBar(
                         modifier = Modifier.marqueeTitle(),
                     )
                 }
-                mangaTitle?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (mangaTitle != null || chapterProgressText != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        mangaTitle?.let {
+                            Text(
+                                text = it,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        chapterProgressText?.let { progress ->
+                            if (mangaTitle != null) {
+                                Text(
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalContentColor.current.copy(alpha = 0.65f),
+                                )
+                            }
+                            Text(
+                                text = progress,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalContentColor.current.copy(alpha = 0.75f),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
             }
             // 提示这块标题可点：贴在可跳转区域的右端，不再往右侵占收藏等按钮的位置。

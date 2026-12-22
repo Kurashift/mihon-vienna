@@ -15,11 +15,13 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.WebtoonLayoutManager
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.ui.reader.ChapterEntryDirection
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.reader.viewer.ChapterSlot
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import kotlinx.coroutines.MainScope
@@ -96,6 +98,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
      * Scroll callbacks caused by that layout pass must not select a page or switch chapters.
      */
     private var restoringViewportAnchor = false
+    private var awaitingAnchorLayout = false
+    private var anchorPendingScrollY = 0
 
     private var viewportAnchorGeneration = 0
 
@@ -155,6 +159,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                     if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
                         viewportAnchorGeneration++
                         restoringViewportAnchor = false
+                        awaitingAnchorLayout = false
+                        anchorPendingScrollY = 0
                         releaseInitialPageAnchor()
                     }
                     if (restoringViewportAnchor) return
@@ -166,8 +172,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                         val item = constrainToScrollDirection(candidate, lastScrollDirection)
                         val userInitiated = lastScrollDirection != 0
                         selectCurrentItem(item, userInitiated = userInitiated)
-                        if (item is ReaderPage) {
-                            activity.onScrollSettled(item, userInitiated = userInitiated)
+                        if (item is WebtoonPageItem) {
+                            activity.onScrollSettled(item.page, userInitiated = userInitiated)
                         }
                         lastScrollDirection = 0
                     }
@@ -177,7 +183,12 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                     if (positioning != InitialPositioning.Ready) return
                     if (recycler.isZoomAnimating) return
                     if (suppressInitialScrollCallbacks) return
-                    if (restoringViewportAnchor) return
+                    if (restoringViewportAnchor) {
+                        if (awaitingAnchorLayout && dy != 0) {
+                            anchorPendingScrollY += dy
+                        }
+                        return
+                    }
                     if (dy != 0) {
                         val direction = when {
                             recycler.scrollGestureDirection != 0 -> recycler.scrollGestureDirection
@@ -199,6 +210,13 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                         val firstItem = adapter.items.getOrNull(firstIndex)
                         if (firstItem is ChapterTransition.Prev && firstItem.to != null) {
                             activity.requestPreloadChapter(firstItem.to)
+                        }
+                    }
+                    if (dy > 0) {
+                        val lastVisibleIndex = layoutManager.findLastVisibleItemPosition()
+                        val lastVisibleItem = adapter.items.getOrNull(lastVisibleIndex)
+                        if (lastVisibleItem is ChapterTransition.Next && lastVisibleItem.to != null) {
+                            activity.requestPreloadChapter(lastVisibleItem.to)
                         }
                     }
                     val lastIndex = layoutManager.findLastEndVisibleItemPosition()
@@ -238,8 +256,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                 if (child != null) {
                     val position = recycler.getChildAdapterPosition(child)
                     val item = adapter.items.getOrNull(position)
-                    if (item is ReaderPage) {
-                        activity.onPageLongTap(item)
+                    if (item is WebtoonPageItem) {
+                        activity.onPageLongTap(item.page)
                         return@f true
                     }
                 }
@@ -279,21 +297,24 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         frame.addView(recycler)
     }
 
-    private fun checkAllowPreload(page: ReaderPage?): Boolean {
+    private fun checkAllowPreload(item: WebtoonPageItem?): Boolean {
         // Page is transition page - preload allowed
-        page ?: return true
+        item ?: return true
 
         // Initial opening - preload allowed
         currentPage ?: return true
 
-        val nextItem = adapter.items.getOrNull(adapter.items.size - 1)
-        val nextChapter = (nextItem as? ChapterTransition.Next)?.to ?: (nextItem as? ReaderPage)?.chapter
+        val prevItem = adapter.items.firstOrNull()
+        val prevChapter = (prevItem as? ChapterTransition.Prev)?.to ?: (prevItem as? WebtoonPageItem)?.page?.chapter
+        val nextItem = adapter.items.lastOrNull()
+        val nextChapter = (nextItem as? ChapterTransition.Next)?.to ?: (nextItem as? WebtoonPageItem)?.page?.chapter
 
         // Allow preload for
         // 1. Going between pages of same chapter
-        // 2. Next chapter page
-        return when (page.chapter) {
-            (currentPage as? ReaderPage)?.chapter -> true
+        // 2. Adjacent chapter pages (prev or next)
+        return when (item.page.chapter) {
+            (currentPage as? WebtoonPageItem)?.page?.chapter -> true
+            prevChapter -> true
             nextChapter -> true
             else -> false
         }
@@ -321,16 +342,22 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
      * activity of the change and requests the preload of the next chapter if this is the last page.
      */
     private fun onPageSelected(
-        page: ReaderPage,
+        item: WebtoonPageItem,
         allowPreload: Boolean,
         userInitiated: Boolean,
     ) {
+        val page = item.page
         val pages = page.chapter.pages ?: return
         logcat { "onPageSelected: ${page.number}/${pages.size}" }
-        activity.onPageSelected(page, userInitiated)
+        val entryDirectionHint = when (adapter.slotOf(item.stripId)) {
+            ChapterSlot.PREV -> ChapterEntryDirection.Backward
+            ChapterSlot.NEXT -> ChapterEntryDirection.Forward
+            else -> null
+        }
+        activity.onPageSelected(page, userInitiated, entryDirectionHint)
 
         if (allowPreload) {
-            requestAdjacentPreload(page)
+            requestAdjacentPreload(item)
         }
     }
 
@@ -338,13 +365,16 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
      * Starts loading an adjacent chapter while the reader is still several pages away from its
      * separator. Initial opening calls this only after the first frame is visible and stable.
      */
-    private fun requestAdjacentPreload(page: ReaderPage) {
+    private fun requestAdjacentPreload(item: WebtoonPageItem) {
+        val page = item.page
         val pages = page.chapter.pages ?: return
-        if (page.chapter != adapter.currentChapter) return
+        if (item.stripId != adapter.currentStripId) return
 
         if (page.index < ADJACENT_PRELOAD_PAGE_DISTANCE) {
-            val previousChapter = (adapter.items.firstOrNull() as? ChapterTransition.Prev)?.to
-            if (previousChapter != null) {
+            val firstItem = adapter.items.firstOrNull()
+            val previousChapter = (firstItem as? ChapterTransition.Prev)?.to
+                ?: (firstItem as? WebtoonPageItem)?.page?.chapter
+            if (previousChapter != null && previousChapter != page.chapter) {
                 activity.requestPreloadChapter(previousChapter)
             }
         }
@@ -352,7 +382,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         if (pages.lastIndex - page.index < ADJACENT_PRELOAD_PAGE_DISTANCE) {
             val lastItem = adapter.items.lastOrNull()
             val nextChapter = (lastItem as? ChapterTransition.Next)?.to
-                ?: (lastItem as? ReaderPage)?.chapter
+                ?: (lastItem as? WebtoonPageItem)?.page?.chapter
             if (nextChapter != null && nextChapter != page.chapter) {
                 activity.requestPreloadChapter(nextChapter)
             }
@@ -377,8 +407,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
      * selects the target page and starts the initial positioning (waiting for that page's image).
      */
     override fun setChapters(chapters: ViewerChapters) {
-        val viewportAnchor = if (positioning == InitialPositioning.Ready) captureViewportAnchor() else null
-        if (viewportAnchor != null) {
+        val anchorCandidates = if (positioning == InitialPositioning.Ready) captureViewportAnchors() else emptyList()
+        if (anchorCandidates.isNotEmpty()) {
             restoringViewportAnchor = true
         }
         // Continuous reading drops a separator as soon as its adjacent chapter is ready. Keep it
@@ -388,15 +418,26 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         // modes still honor the global preference.
         val forceTransition = currentPage is ChapterTransition || viewportTouchesTransition()
         val activeItem = currentPage
-        adapter.setChapters(chapters, forceTransition)
+        val activeStripId = (activeItem as? WebtoonPageItem)?.stripId
+        adapter.setChapters(chapters, forceTransition, activeStripId)
         currentPage = findMatchingAdapterItem(activeItem) ?: activeItem
-        if (viewportAnchor != null) {
-            restoreViewportAnchor(viewportAnchor)
+        val survivingAnchor = anchorCandidates.firstOrNull { adapterPositionOf(it.item) != -1 }
+        if (survivingAnchor != null) {
+            restoreViewportAnchor(survivingAnchor)
+        } else {
+            restoringViewportAnchor = false
+            awaitingAnchorLayout = false
+            anchorPendingScrollY = 0
+        }
+        if (positioning == InitialPositioning.Ready) {
+            // Re-check adjacent preloading once the new chapter becomes current, so crossing into a
+            // short chapter or flinging to the end before setChapters lands never deadlocks preload.
+            (currentPage as? WebtoonPageItem)?.let(::requestAdjacentPreload)
         }
         if (positioning == InitialPositioning.NotStarted) {
             val pages = chapters.currChapter.pages ?: return
             val targetPage = pages[min(chapters.currChapter.requestedPage, pages.lastIndex)]
-            val position = adapterPositionOf(targetPage)
+            val position = adapterPositionOf(targetPage, preferredStripId = adapter.currentStripId)
             if (position == -1) {
                 positioning = InitialPositioning.Ready
                 recycler.alpha = 1f
@@ -427,15 +468,12 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
     }
 
     /**
-     * Captures the item that owns the viewport top edge, before pages are inserted or removed.
-     *
-     * The selected item is preferred, but only while it is actually on screen. A swipe towards an
-     * adjacent chapter leaves the selection on the page it started from — still attached by the
-     * extra layout space, yet scrolled out of view — and pinning that page cannot preserve the
-     * pixels above it when the separator in between is rebuilt, which is what made the viewport
-     * appear to teleport right after crossing a chapter boundary.
+     * Captures candidate anchors before pages are inserted or removed. Preferring the top-most
+     * visible item when it survives the rebuild keeps the visible top edge rock-steady during
+     * continuous cross-chapter scrolling, falling back to the active item when the top item was
+     * trimmed away.
      */
-    private fun captureViewportAnchor(): ViewportAnchor? {
+    private fun captureViewportAnchors(): List<ViewportAnchor> {
         val viewportTop = recycler.paddingTop
         val viewportBottom = recycler.height - recycler.paddingBottom
         val topAnchor = viewportTopAnchor(viewportTop)
@@ -443,13 +481,18 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         val activeView = activePosition
             .takeIf { it != -1 }
             ?.let(layoutManager::findViewByPosition)
+        val activeItem = currentPage
         val activeOnScreen = activeView != null &&
             activeView.bottom > viewportTop &&
             activeView.top < viewportBottom
-        return when {
-            !activeOnScreen && topAnchor != null -> topAnchor
-            activeView != null -> ViewportAnchor(currentPage!!, activeView.top)
-            else -> topAnchor
+        val activeAnchor = if (activeOnScreen && activeItem != null) {
+            ViewportAnchor(activeItem, activeView.top)
+        } else {
+            null
+        }
+        return buildList {
+            if (topAnchor != null) add(topAnchor)
+            if (activeAnchor != null && activeAnchor.item != topAnchor?.item) add(activeAnchor)
         }
     }
 
@@ -486,19 +529,26 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         val position = adapterPositionOf(anchor.item)
         if (position == -1) {
             restoringViewportAnchor = false
+            awaitingAnchorLayout = false
+            anchorPendingScrollY = 0
             return
         }
 
         val generation = ++viewportAnchorGeneration
+        awaitingAnchorLayout = true
+        anchorPendingScrollY = 0
         recycler.doOnNextLayout {
             if (generation != viewportAnchorGeneration) return@doOnNextLayout
+            awaitingAnchorLayout = false
+            val expectedTop = anchor.top - anchorPendingScrollY
+            anchorPendingScrollY = 0
 
             val restoredPosition = adapterPositionOf(anchor.item)
             val restoredView = restoredPosition
                 .takeIf { it != -1 }
                 ?.let(layoutManager::findViewByPosition)
-            if (restoredView != null) {
-                val correction = restoredView.top - anchor.top
+            if (restoredView != null && recycler.scrollState != RecyclerView.SCROLL_STATE_DRAGGING) {
+                val correction = restoredView.top - expectedTop
                 if (correction != 0) {
                     recycler.scrollBy(0, correction)
                 }
@@ -516,7 +566,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
     /** Restarts the measured alignment flow if a decode or layout callback was lost. */
     private fun forceInitialAlignment(page: ReaderPage) {
         val target = page.pageIdentity()
-        val position = adapterPositionOf(page)
+        val position = adapterPositionOf(page, preferredStripId = adapter.currentStripId)
         val holder = position
             .takeIf { it != -1 }
             ?.let { recycler.findViewHolderForAdapterPosition(it) as? WebtoonPageHolder }
@@ -600,8 +650,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             acted = true
             if (!isAligning(target)) return
 
-            val alignedPosition = adapterPositionOf(page)
-            val alignedPage = adapter.items.getOrNull(alignedPosition) as? ReaderPage ?: page
+            val alignedPosition = adapterPositionOf(page, preferredStripId = adapter.currentStripId)
+            val alignedPage = (adapter.items.getOrNull(alignedPosition) as? WebtoonPageItem)?.page ?: page
             val holder = alignedPosition
                 .takeIf { it != -1 }
                 ?.let { recycler.findViewHolderForAdapterPosition(it) }
@@ -649,8 +699,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             recycler.postOnAnimation {
                 if (!isAligning(target)) return@postOnAnimation
 
-                val currentPosition = adapterPositionOf(page)
-                val currentPage = adapter.items.getOrNull(currentPosition) as? ReaderPage ?: page
+                val currentPosition = adapterPositionOf(page, preferredStripId = adapter.currentStripId)
+                val currentPage = (adapter.items.getOrNull(currentPosition) as? WebtoonPageItem)?.page ?: page
                 val currentHolder = currentPosition
                     .takeIf { it != -1 }
                     ?.let { recycler.findViewHolderForAdapterPosition(it) }
@@ -694,8 +744,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
     private fun finishInitialAlignment(page: ReaderPage) {
         val target = page.pageIdentity()
         if (!isAligning(target)) return
-        val position = adapterPositionOf(page)
-        val currentPage = adapter.items.getOrNull(position) as? ReaderPage ?: page
+        val position = adapterPositionOf(page, preferredStripId = adapter.currentStripId)
+        val currentPage = (adapter.items.getOrNull(position) as? WebtoonPageItem)?.page ?: page
         val holder = position
             .takeIf { it != -1 }
             ?.let { recycler.findViewHolderForAdapterPosition(it) }
@@ -752,10 +802,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                 return@OnPreDrawListener true
             }
 
-            val position = adapter.items.indexOfFirst { item ->
-                item is ReaderPage && item.pageIdentity() == anchorIdentity
-            }
-            val anchorPage = adapter.items.getOrNull(position) as? ReaderPage
+            val position = findPageItemPosition(anchorIdentity, preferredStripId = adapter.currentStripId)
+            val anchorPage = (adapter.items.getOrNull(position) as? WebtoonPageItem)?.page
                 ?: return@OnPreDrawListener true
             val holder = recycler.findViewHolderForAdapterPosition(position)
             if (holder == null) {
@@ -806,8 +854,9 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         if (!isAligning(target)) return
         if (activity.isFinishing || activity.isDestroyed) return
 
-        val position = adapterPositionOf(page)
-        val currentPage = adapter.items.getOrNull(position) as? ReaderPage ?: page
+        val position = adapterPositionOf(page, preferredStripId = adapter.currentStripId)
+        val adapterItem = adapter.items.getOrNull(position) as? WebtoonPageItem
+        val currentPage = adapterItem?.page ?: page
         val holder = position
             .takeIf { it != -1 }
             ?.let { recycler.findViewHolderForAdapterPosition(it) }
@@ -841,31 +890,36 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             return
         }
 
-        reveal(page, currentPage)
+        reveal(page, adapterItem ?: WebtoonPageItem(currentPage, adapter.currentStripId))
     }
 
     /**
      * Makes the measured frame visible and interactive, reports the resumed page, and installs the
      * post-reveal anchor. No animation: the view was laid out transparent and is simply shown.
      */
-    private fun reveal(page: ReaderPage, adapterPage: ReaderPage) {
+    private fun reveal(page: ReaderPage, adapterItem: WebtoonPageItem) {
         positioning = InitialPositioning.Ready
-        currentPage = adapterPage
-        initialGesturePageIdentity = adapterPage.pageIdentity()
+        currentPage = adapterItem
+        initialGesturePageIdentity = adapterItem.pageIdentity
         suppressInitialScrollCallbacks = true
-        keepInitialPageAnchored(adapterPage)
+        keepInitialPageAnchored(adapterItem.page)
         activity.hideLoadingIndicator()
         recycler.alpha = 1f
         frame.isEnabled = true
         recycler.isEnabled = true
-        activity.onInitialPageSelected(adapterPage)
+        activity.onInitialPageSelected(adapterItem.page)
         activity.onViewerContentReady()
         recycler.postOnAnimation {
-            val activePage = findMatchingAdapterItem(page) as? ReaderPage
-            if (positioning == InitialPositioning.Ready && activePage != null &&
-                sameAdapterItem(currentPage, activePage)
+            val activeItem = findMatchingAdapterItem(adapterItem) as? WebtoonPageItem
+                ?: (
+                    adapterPositionOf(page, preferredStripId = adapter.currentStripId)
+                        .takeIf { it != -1 }
+                        ?.let { adapter.items.getOrNull(it) as? WebtoonPageItem }
+                    )
+            if (positioning == InitialPositioning.Ready && activeItem != null &&
+                sameAdapterItem(currentPage, activeItem)
             ) {
-                requestAdjacentPreload(activePage)
+                requestAdjacentPreload(activeItem)
             }
         }
     }
@@ -874,14 +928,17 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
      * Tells this viewer to move to the given [page].
      */
     override fun moveToPage(page: ReaderPage) {
-        val position = adapterPositionOf(page)
+        val position = adapterPositionOf(page, preferredStripId = adapter.currentStripId)
         if (position != -1) {
             viewportAnchorGeneration++
             restoringViewportAnchor = false
+            awaitingAnchorLayout = false
+            anchorPendingScrollY = 0
             releaseInitialPageAnchor(clearSelectionGuard = true)
             layoutManager.scrollToPositionWithOffset(position, 0)
             // Explicit page navigation is a settled position, so persist progress right away.
-            currentPage = page
+            val item = adapter.items.getOrNull(position) as? WebtoonPageItem
+            currentPage = item ?: WebtoonPageItem(page, adapter.currentStripId)
             activity.onPageSelected(page)
             activity.onScrollSettled(page)
             // An explicit jump bypasses the selection path that preloads adjacent chapters as the
@@ -889,7 +946,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             // still unloaded pins the viewport at the content end: the transition below it can
             // never scroll into place to be selected, so nothing would ever start its load and
             // the reader would sit stuck on the final page with no way to move on.
-            requestAdjacentPreload(page)
+            (currentPage as? WebtoonPageItem)?.let(::requestAdjacentPreload)
         } else {
             logcat { "Page $page not found in adapter" }
         }
@@ -926,13 +983,13 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             currentPage = item
             return
         }
-        if (item !is ReaderPage || item.pageIdentity() != initialGesturePageIdentity) {
+        if (item !is WebtoonPageItem || item.pageIdentity != initialGesturePageIdentity) {
             initialGesturePageIdentity = null
         }
-        val allowPreload = checkAllowPreload(item as? ReaderPage)
+        val allowPreload = checkAllowPreload(item as? WebtoonPageItem)
         currentPage = item
         when (item) {
-            is ReaderPage -> onPageSelected(item, allowPreload, userInitiated)
+            is WebtoonPageItem -> onPageSelected(item, allowPreload, userInitiated)
             is ChapterTransition -> onTransitionSelected(item)
         }
     }
@@ -950,7 +1007,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             val viewportTop = recycler.paddingTop
             val viewportBottom = recycler.height - recycler.paddingBottom
             val firstPage = pages.first()
-            val firstPosition = adapter.items.indexOf(firstPage)
+            val firstPosition = adapterPositionOf(firstPage, preferredStripId = adapter.currentStripId)
+            val firstItem = adapter.items.getOrNull(firstPosition) as? WebtoonPageItem
             val firstView = firstPosition
                 .takeIf { it != -1 }
                 ?.let(layoutManager::findViewByPosition)
@@ -959,6 +1017,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                     layoutManager.getDecoratedTop(transitionView) <= viewportTop
                 } == true
             if (
+                firstItem != null &&
                 firstView != null &&
                 WebtoonPageSelection.isStartBoundaryActive(
                     pageStart = layoutManager.getDecoratedTop(firstView),
@@ -968,11 +1027,12 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                     contentStartReached = !recycler.canScrollVertically(-1) || leadingTransitionReached,
                 )
             ) {
-                return firstPage
+                return firstItem
             }
 
             val lastPage = pages.last()
-            val lastPosition = adapter.items.indexOf(lastPage)
+            val lastPosition = adapterPositionOf(lastPage, preferredStripId = adapter.currentStripId)
+            val lastItem = adapter.items.getOrNull(lastPosition) as? WebtoonPageItem
             val lastView = lastPosition
                 .takeIf { it != -1 }
                 ?.let(layoutManager::findViewByPosition)
@@ -981,6 +1041,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                     layoutManager.getDecoratedBottom(transitionView) >= viewportBottom
                 } == true
             if (
+                lastItem != null &&
                 lastView != null &&
                 WebtoonPageSelection.isEndBoundaryActive(
                     pageStart = layoutManager.getDecoratedTop(lastView),
@@ -990,7 +1051,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                     contentEndReached = trailingTransitionReached,
                 )
             ) {
-                return lastPage
+                return lastItem
             }
         }
 
@@ -998,9 +1059,9 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         val centerItem = adapter.items.getOrNull(centerPosition)
         if (centerItem is WebtoonChapterDivider) {
             return readerPageBesideDivider(centerPosition, scrollDelta)
-                ?: (currentPage as? ReaderPage)
+                ?: (currentPage as? WebtoonPageItem)
         }
-        if (scrollDelta <= 0 || centerItem !is ReaderPage) {
+        if (scrollDelta <= 0 || centerItem !is WebtoonPageItem) {
             return centerItem ?: currentPage
         }
 
@@ -1011,7 +1072,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             for (index in 0 until recycler.childCount) {
                 val child = recycler.getChildAt(index)
                 val position = recycler.getChildAdapterPosition(child)
-                if (adapter.items.getOrNull(position) !is ReaderPage) continue
+                if (adapter.items.getOrNull(position) !is WebtoonPageItem) continue
                 add(
                     WebtoonPageSelection.VisiblePage(
                         position = position,
@@ -1036,15 +1097,13 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
      * This is identity-based so an adjacent-chapter refresh cannot make the page disappear from
      * selection merely because its ReaderPage object was replaced.
      */
-    private fun guardedInitialGesturePage(): ReaderPage? {
+    private fun guardedInitialGesturePage(): WebtoonPageItem? {
         val identity = initialGesturePageIdentity ?: return null
-        val position = adapter.items.indexOfFirst { item ->
-            item is ReaderPage && item.pageIdentity() == identity
-        }
-        val page = adapter.items.getOrNull(position) as? ReaderPage
+        val position = findPageItemPosition(identity, preferredStripId = adapter.currentStripId)
+        val item = adapter.items.getOrNull(position) as? WebtoonPageItem
         val view = position.takeIf { it >= 0 }?.let(layoutManager::findViewByPosition)
         if (
-            page == null ||
+            item == null ||
             view == null ||
             !WebtoonPageSelection.isPageActive(
                 pageStart = layoutManager.getDecoratedTop(view),
@@ -1056,23 +1115,33 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             initialGesturePageIdentity = null
             return null
         }
-        return page
+        return item
     }
 
-    private fun adapterPositionOf(item: Any?): Int {
+    private fun findPageItemPosition(identity: PageIdentity, preferredStripId: Long? = null): Int {
+        if (preferredStripId != null && preferredStripId >= 0L) {
+            val preferred = adapter.items.indexOfFirst { candidate ->
+                candidate is WebtoonPageItem &&
+                    candidate.stripId == preferredStripId &&
+                    candidate.pageIdentity == identity
+            }
+            if (preferred != -1) return preferred
+        }
+        return adapter.items.indexOfFirst { candidate ->
+            candidate is WebtoonPageItem && candidate.pageIdentity == identity
+        }
+    }
+
+    private fun adapterPositionOf(item: Any?, preferredStripId: Long? = null): Int {
         if (item == null) return -1
         return when (item) {
-            is ReaderPage -> {
-                val identity = item.pageIdentity()
-                adapter.items.indexOfFirst { candidate ->
-                    candidate is ReaderPage && candidate.pageIdentity() == identity
-                }
-            }
-            // A separator is the same one as long as it separates the same chapters; its labels
+            is WebtoonPageItem -> findPageItemPosition(item.pageIdentity, preferredStripId = item.stripId)
+            is ReaderPage -> findPageItemPosition(item.pageIdentity(), preferredStripId = preferredStripId)
+            // A separator is the same one as long as it separates the same two strips; its labels
             // may have been refreshed since the reader last looked at it.
             is WebtoonChapterDivider -> {
                 adapter.items.indexOfFirst { candidate ->
-                    candidate is WebtoonChapterDivider && candidate.hasSameChapters(item)
+                    candidate is WebtoonChapterDivider && candidate.hasSameBoundary(item)
                 }
             }
             // Transitions are recreated on every chapter-list rebuild: match them structurally
@@ -1091,8 +1160,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
     }
 
     private fun sameAdapterItem(first: Any?, second: Any): Boolean {
-        return if (first is ReaderPage && second is ReaderPage) {
-            first.pageIdentity() == second.pageIdentity()
+        return if (first is WebtoonPageItem && second is WebtoonPageItem) {
+            first.stripId == second.stripId && first.pageIdentity == second.pageIdentity
         } else {
             first == second
         }
@@ -1107,14 +1176,14 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         )
     }
 
-    private fun readerPageBesideDivider(position: Int, scrollDelta: Int): ReaderPage? {
+    private fun readerPageBesideDivider(position: Int, scrollDelta: Int): WebtoonPageItem? {
         val preferredRange = if (scrollDelta < 0) {
             (position - 1) downTo 0
         } else {
             (position + 1) until adapter.items.size
         }
         preferredRange.forEach { index ->
-            (adapter.items[index] as? ReaderPage)?.let { return it }
+            (adapter.items[index] as? WebtoonPageItem)?.let { return it }
         }
 
         val fallbackRange = if (scrollDelta < 0) {
@@ -1123,7 +1192,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             (position - 1) downTo 0
         }
         fallbackRange.forEach { index ->
-            (adapter.items[index] as? ReaderPage)?.let { return it }
+            (adapter.items[index] as? WebtoonPageItem)?.let { return it }
         }
         return null
     }
@@ -1161,8 +1230,8 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
             val candidate = currentVisibleItem(direction)
             val item = constrainToScrollDirection(candidate, direction)
             selectCurrentItem(item, userInitiated = true)
-            if (item is ReaderPage) {
-                activity.onScrollSettled(item, userInitiated = true)
+            if (item is WebtoonPageItem) {
+                activity.onScrollSettled(item.page, userInitiated = true)
             }
         }
         lastScrollDirection = 0

@@ -36,14 +36,17 @@ import tachiyomi.i18n.MR
 class PagerPageHolder(
     readerThemedContext: Context,
     val viewer: PagerViewer,
-    val page: ReaderPage,
+    private val pageItem: PagerPageItem,
 ) : ReaderPageImageView(readerThemedContext), ViewPagerAdapter.PositionableView {
+
+    val page: ReaderPage
+        get() = pageItem.page
 
     /**
      * Item that identifies this view. Needed by the adapter to not recreate views.
      */
-    override val item
-        get() = page
+    override val item: Any
+        get() = pageItem
 
     /**
      * Loading progress bar to indicate the current progress.
@@ -151,7 +154,7 @@ class PagerPageHolder(
 
         try {
             val (source, isAnimated, background) = withIOContext {
-                val source = streamFn().use { process(item, Buffer().readFrom(it)) }
+                val source = streamFn().use { process(page, Buffer().readFrom(it)) }
                 val isAnimated = ImageUtil.isAnimatedAndSupported(source)
                 val background = if (!isAnimated && viewer.config.automaticBackground) {
                     ImageUtil.chooseBackground(context, source.peek().inputStream())
