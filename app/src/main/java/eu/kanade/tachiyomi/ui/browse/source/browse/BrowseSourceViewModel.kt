@@ -248,8 +248,13 @@ class BrowseSourceViewModel(
 
     /**
      * Flow of Pager flow tied to [State.listing]
+     *
+     * "Hide in-library items" belongs to online source browsing: the local vault is the user's
+     * own full archive and already has an inline shelf-visibility toggle in its control bar, so
+     * applying the online setting there would make newly shelved works vanish and render the
+     * toggle inert.
      */
-    private val hideInLibraryItems = sourcePreferences.hideInLibraryItems.get()
+    private val hideInLibraryItems = source !is LocalSource && sourcePreferences.hideInLibraryItems.get()
     val listingHidesFavorites: Boolean get() = hideInLibraryItems
 
     private var visibleSnapshotRefreshJob: Job? = null

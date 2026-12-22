@@ -460,6 +460,7 @@ class MangaScreen(
                     onConfirm = { include, _ ->
                         viewModel.moveMangaToCategoriesAndAddToLibrary(dialog.manga, include)
                     },
+                    subtitle = dialog.manga.title,
                 )
             }
             is MangaViewModel.Dialog.DeleteChapters -> {

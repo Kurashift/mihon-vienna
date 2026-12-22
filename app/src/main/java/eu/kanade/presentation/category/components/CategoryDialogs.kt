@@ -1,24 +1,37 @@
 package eu.kanade.presentation.category.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,10 +40,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import eu.kanade.core.preference.asToggleableState
 import eu.kanade.presentation.category.visualName
@@ -38,7 +59,6 @@ import eu.kanade.tachiyomi.R
 import tachiyomi.core.common.preference.CheckboxState
 import tachiyomi.domain.category.model.Category
 import tachiyomi.i18n.MR
-import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 
 @Composable
@@ -163,6 +183,17 @@ fun CategoryRenameDialog(
     }
 }
 
+private val ConsumeCategorySheetScrollLeak = object : NestedScrollConnection {
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset = Offset(0f, available.y)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        Velocity(0f, available.y)
+}
+
 @Composable
 fun ChangeCategoryDialog(
     initialSelection: List<CheckboxState<Category>>,
@@ -170,30 +201,70 @@ fun ChangeCategoryDialog(
     onEditCategories: () -> Unit,
     onConfirm: (List<Long>, List<Long>) -> Unit,
     includeDefaultCategory: Boolean = false,
+    subtitle: String? = null,
     onRemoveFromLibrary: (() -> Unit)? = null,
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetTitle = stringResource(
+        if (onRemoveFromLibrary != null) MR.strings.action_select_shelf else MR.strings.action_add_to_shelf,
+    )
+
     if (initialSelection.isEmpty()) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = onDismissRequest,
-            confirmButton = {
-                tachiyomi.presentation.core.components.material.TextButton(
-                    onClick = {
-                        onDismissRequest()
-                        onEditCategories()
-                    },
-                ) {
-                    Text(text = stringResource(MR.strings.action_edit_categories))
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = sheetTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            },
-            title = {
-                Text(text = stringResource(MR.strings.action_move_category))
-            },
-            text = {
-                Text(text = stringResource(MR.strings.information_empty_category_dialog))
-            },
-        )
+                Text(
+                    text = stringResource(MR.strings.information_empty_category_dialog),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismissRequest) {
+                        Text(text = stringResource(MR.strings.action_cancel))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onDismissRequest()
+                            onEditCategories()
+                        },
+                    ) {
+                        Text(text = stringResource(MR.strings.action_edit_categories))
+                    }
+                }
+            }
+        }
         return
     }
+
     var selection by remember { mutableStateOf(initialSelection) }
     val checkedIds = selection
         .filter { it is CheckboxState.State.Checked || it is CheckboxState.TriState.Include }
@@ -203,122 +274,191 @@ fun ChangeCategoryDialog(
         .map { it.value.id }
     val hasPick = !selectionPicksNothing(selection)
     val removeByUncheck = !hasPick && onRemoveFromLibrary != null
-    AlertDialog(
+
+    val visibleRows = remember(selection, includeDefaultCategory) {
+        buildList {
+            if (includeDefaultCategory) {
+                selection.firstOrNull { it.value.isSystemCategory }?.let { add(it) }
+            }
+            addAll(selection.filterNot { it.value.isSystemCategory })
+        }
+    }
+
+    ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        confirmButton = {
-            Row {
-                tachiyomi.presentation.core.components.material.TextButton(onClick = {
-                    onDismissRequest()
-                    onEditCategories()
-                }) {
-                    Text(text = stringResource(MR.strings.action_edit))
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                tachiyomi.presentation.core.components.material.TextButton(onClick = onDismissRequest) {
-                    Text(text = stringResource(MR.strings.action_cancel))
-                }
-                tachiyomi.presentation.core.components.material.TextButton(
-                    enabled = hasPick || removeByUncheck,
-                    onClick = {
-                        onDismissRequest()
-                        if (removeByUncheck) {
-                            onRemoveFromLibrary()
-                        } else {
-                            onConfirm(checkedIds, uncheckedIds)
-                        }
-                    },
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = stringResource(
-                            if (removeByUncheck) MR.strings.action_remove_from_library else MR.strings.action_ok,
-                        ),
-                        color = if (removeByUncheck) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
+                        text = sheetTitle,
+                        style = MaterialTheme.typography.titleMedium,
                     )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (onRemoveFromLibrary != null) {
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Surface(
+                        onClick = {
+                            onDismissRequest()
+                            onRemoveFromLibrary()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = ImageVector.vectorResource(R.drawable.ic_collections_bookmark_off_24dp),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(MR.strings.action_remove_from_library),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
                 }
             }
-        },
-        title = {
-            Text(text = stringResource(MR.strings.action_move_category))
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .heightIn(max = 280.dp)
+                    .nestedScroll(ConsumeCategorySheetScrollLeak),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (includeDefaultCategory) {
-                    val defaultCategory = selection.firstOrNull { it.value.isSystemCategory }
-                    if (defaultCategory != null) {
-                        // The default shelf excludes every named one, and picking any named one
-                        // leaves the default shelf, so the two cannot be on at the same time.
-                        val onDefaultChange: (CheckboxState<Category>) -> Unit = {
+                items(
+                    items = visibleRows,
+                    key = { it.value.id },
+                ) { checkbox ->
+                    val onChange: (CheckboxState<Category>) -> Unit = if (checkbox.value.isSystemCategory) {
+                        {
+                            // The default shelf excludes every named one, and picking any named one
+                            // leaves the default shelf, so the two cannot be on at the same time.
                             val turningOn = it is CheckboxState.State.None
-                            selection = selection.map { checkbox ->
+                            selection = selection.map { current ->
                                 when {
-                                    checkbox.value.isSystemCategory -> checkbox.next()
-                                    turningOn -> CheckboxState.State.None(checkbox.value)
-                                    else -> checkbox
+                                    current.value.isSystemCategory -> current.next()
+                                    turningOn -> CheckboxState.State.None(current.value)
+                                    else -> current
                                 }
                             }
                         }
-                        CategoryRow(checkbox = defaultCategory, onChange = onDefaultChange)
-                    }
-                }
-                selection.filterNot { it.value.isSystemCategory }.forEach { checkbox ->
-                    val onChange: (CheckboxState<Category>) -> Unit = {
-                        val index = selection.indexOf(it)
-                        if (index != -1) {
-                            val mutableList = selection.toMutableList()
-                            mutableList[index] = it.next()
-                            // A named category and the default shelf are mutually exclusive:
-                            // turning one on takes the work out of the other.
-                            selection = if (it is CheckboxState.State.None) {
-                                mutableList.map { current ->
-                                    if (current.value.isSystemCategory) {
-                                        CheckboxState.State.None(current.value)
-                                    } else {
-                                        current
-                                    }
-                                }.toList()
-                            } else {
-                                mutableList.toList()
+                    } else {
+                        {
+                            val index = selection.indexOf(it)
+                            if (index != -1) {
+                                val mutableList = selection.toMutableList()
+                                mutableList[index] = it.next()
+                                // A named category and the default shelf are mutually exclusive:
+                                // turning one on takes the work out of the other.
+                                selection = if (it is CheckboxState.State.None) {
+                                    mutableList.map { current ->
+                                        if (current.value.isSystemCategory) {
+                                            CheckboxState.State.None(current.value)
+                                        } else {
+                                            current
+                                        }
+                                    }.toList()
+                                } else {
+                                    mutableList.toList()
+                                }
                             }
                         }
                     }
                     CategoryRow(checkbox = checkbox, onChange = onChange)
                 }
-                if (onRemoveFromLibrary != null) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = MaterialTheme.padding.extraSmall),
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = {
+                        onDismissRequest()
+                        onEditCategories()
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onDismissRequest()
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = stringResource(MR.strings.action_manage_categories))
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismissRequest) {
+                        Text(text = stringResource(MR.strings.action_cancel))
+                    }
+                    Button(
+                        enabled = hasPick || removeByUncheck,
+                        colors = if (removeByUncheck) {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            )
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        onClick = {
+                            onDismissRequest()
+                            if (removeByUncheck) {
                                 onRemoveFromLibrary()
+                            } else {
+                                onConfirm(checkedIds, uncheckedIds)
                             }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        },
                     ) {
-                        Icon(
-                            imageVector = ImageVector.vectorResource(R.drawable.ic_collections_bookmark_off_24dp),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = stringResource(MR.strings.action_remove_from_library),
-                            color = MaterialTheme.colorScheme.error,
+                            text = stringResource(
+                                when {
+                                    removeByUncheck -> MR.strings.action_remove_from_library
+                                    onRemoveFromLibrary != null -> MR.strings.action_save
+                                    else -> MR.strings.action_ok
+                                },
+                            ),
                         )
                     }
                 }
             }
-        },
-    )
+        }
+    }
 }
 
 /**
@@ -353,12 +493,48 @@ private fun CategoryRow(
     checkbox: CheckboxState<Category>,
     onChange: (CheckboxState<Category>) -> Unit,
 ) {
+    val isSelected = checkbox is CheckboxState.State.Checked || checkbox is CheckboxState.TriState.Include
+    val isDefault = checkbox.value.isSystemCategory
+    val accent = MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onChange(checkbox) },
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isSelected) accent.copy(alpha = 0.08f) else Color.Transparent)
+            .clickable { onChange(checkbox) }
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(accent.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (isDefault) {
+                    ImageVector.vectorResource(R.drawable.ic_collections_bookmark_24dp)
+                } else {
+                    Icons.Outlined.Folder
+                },
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = if (isDefault) {
+                stringResource(MR.strings.label_default_shelf)
+            } else {
+                checkbox.value.visualName
+            },
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         when (checkbox) {
             is CheckboxState.TriState -> {
                 TriStateCheckbox(
@@ -373,10 +549,5 @@ private fun CategoryRow(
                 )
             }
         }
-
-        Text(
-            text = checkbox.value.visualName,
-            modifier = Modifier.padding(horizontal = MaterialTheme.padding.medium),
-        )
     }
 }

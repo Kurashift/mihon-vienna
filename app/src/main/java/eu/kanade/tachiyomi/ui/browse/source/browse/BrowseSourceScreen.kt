@@ -1012,6 +1012,7 @@ data class BrowseSourceScreen(
                         viewModel.changeMangaFavorite(dialog.manga)
                         viewModel.moveMangaToCategories(dialog.manga, include)
                     },
+                    subtitle = dialog.manga.title,
                 )
             }
 
@@ -1024,6 +1025,7 @@ data class BrowseSourceScreen(
                         viewModel.setSelectedMangaCategories(include, exclude)
                     },
                     includeDefaultCategory = true,
+                    subtitle = stringResource(MR.strings.label_manga_count, selection.size),
                     onRemoveFromLibrary = viewModel::removeSelectedFromLibrary.takeIf { dialog.hasFavorite },
                 )
             }

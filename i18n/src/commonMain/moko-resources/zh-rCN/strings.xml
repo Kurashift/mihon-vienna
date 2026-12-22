@@ -65,7 +65,7 @@
     <string name="action_add_category">添加分类</string>
     <string name="action_edit_categories">编辑分类</string>
     <string name="action_rename_category">重命名分类</string>
-    <string name="action_move_category">设置分类</string>
+    <string name="action_move_category">书架分类</string>
     <string name="action_edit_cover">编辑封面</string>
     <string name="action_pause">暂停</string>
     <string name="action_previous_chapter">上一篇</string>
@@ -1604,4 +1604,8 @@
     <string name="export_csv_col_chapter_translated">篇目译名</string>
     <string name="export_csv_col_note">备注</string>
     <string name="export_csv_col_time">时间</string>
+    <string name="action_add_to_shelf">加入书架</string>
+    <string name="action_select_shelf">选择书架</string>
+    <string name="label_default_shelf">默认书架</string>
+    <string name="action_manage_categories">管理分类</string>
 </resources>

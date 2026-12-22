@@ -259,6 +259,11 @@ data object LibraryTab : Tab {
                         viewModel.setMangaCategories(dialog.manga, include, exclude)
                     },
                     includeDefaultCategory = true,
+                    subtitle = if (dialog.manga.size == 1) {
+                        dialog.manga.first().title
+                    } else {
+                        stringResource(MR.strings.label_manga_count, dialog.manga.size)
+                    },
                     onRemoveFromLibrary = viewModel::removeFromLibrary,
                 )
             }
