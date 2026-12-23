@@ -262,7 +262,16 @@ class MiennaSyncService(
         if (result.deviceName.isNotBlank()) {
             preferences.deviceName.set(result.deviceName.trim())
         }
+        preferences.hasUsedDesktopCompanion.set(true)
         result
+    }
+
+    /** 轻量探活已配对的电脑端是否在线可达（2.5 秒超时，不抛异常）。 */
+    suspend fun probeLanReachable(): Boolean = withContext(Dispatchers.IO) {
+        val baseUrl = preferences.normalizedBaseUrl()
+        val token = preferences.bearerToken.get().trim()
+        if (baseUrl.isEmpty() || token.isEmpty()) return@withContext false
+        client.probeLanReachable(baseUrl, token)
     }
 
     /** 在阅读器翻页或读完时非阻塞回写进度到 Mienna PC（配对后默认开启）。 */

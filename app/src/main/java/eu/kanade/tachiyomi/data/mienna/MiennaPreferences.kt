@@ -171,6 +171,9 @@ class MiennaPreferences(
     /** 手机主库局域网共享服务端 Bearer Token。 */
     val shareToken = preferenceStore.getString("mienna_share_token", "")
 
+    /** 曾经配对或同步过电脑端 Mienna 的标记（断联后不再反复提示下载桌面端）。 */
+    val hasUsedDesktopCompanion = preferenceStore.getBoolean("mienna_has_used_desktop_companion", false)
+
     /** 自定义个人清单与条目的轻量删除墓碑（用于跨设备同步删除，避免修改本地表结构）。 */
     val personalListDeletionsJson = preferenceStore.getString("mienna_personal_list_deletions_json", "")
 
@@ -212,6 +215,7 @@ class MiennaPreferences(
         cloudRelayUrl.set(nextUrl)
         cloudRelayPassphrase.set(nextPass)
         cloudRelayEnabled.set(true)
+        hasUsedDesktopCompanion.set(true)
         if (changed) {
             cloudLastUploadedSha256.set("")
             cloudConsumedPeerDigestsJson.set("")
@@ -241,6 +245,7 @@ class MiennaPreferences(
         val nextUrl = MiennaPairUriParser.normalizeBaseUrl(config.baseUrl)
         baseUrl.set(nextUrl)
         bearerToken.set(config.token.trim())
+        hasUsedDesktopCompanion.set(true)
         if (!config.deviceName.isNullOrBlank()) {
             deviceName.set(config.deviceName.trim())
         }
@@ -250,7 +255,19 @@ class MiennaPreferences(
         }
     }
 
+    fun hasKnownDesktopCompanion(): Boolean {
+        return hasUsedDesktopCompanion.get() ||
+            isConfigured() ||
+            lastSyncAt.get() > 0L ||
+            lastCloudSyncAt.get() > 0L ||
+            cloudRelayEnabled.get() ||
+            webdavUrl.get().isNotBlank()
+    }
+
     fun clearPairing() {
+        if (isConfigured() || lastSyncAt.get() > 0L) {
+            hasUsedDesktopCompanion.set(true)
+        }
         baseUrl.set("")
         bearerToken.set("")
         deviceName.set("")

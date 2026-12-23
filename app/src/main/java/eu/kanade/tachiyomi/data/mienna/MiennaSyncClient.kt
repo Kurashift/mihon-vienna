@@ -15,6 +15,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
@@ -82,6 +83,51 @@ class MiennaSyncClient(
                 throw IOException("HTTP ${resp.code}: ${raw.take(180)}")
             }
             return json.decodeFromString(raw)
+        }
+    }
+
+    /** 轻量探活已配对电脑端（默认 2.5 秒超时，同时校验网络可达性与 Token 有效性）。 */
+    fun probeLanReachable(
+        baseUrl: String,
+        bearerToken: String,
+        timeoutMs: Long = 2500L,
+    ): Boolean {
+        val base = normalizedBase(baseUrl)
+        val token = bearerToken.trim()
+        if (base.isEmpty() || token.isEmpty()) return false
+        val req = Request.Builder()
+            .url("$base/api/v1/roots")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        val withShortTimeout: (OkHttpClient) -> OkHttpClient = { baseClient ->
+            baseClient.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+        }
+        val wifiClient = if (MiennaLanNetwork.isDirectLanHost(req.url.host)) {
+            wifiDirectClientProvider?.invoke()?.let(withShortTimeout)
+        } else {
+            null
+        }
+        if (wifiClient != null) {
+            try {
+                wifiClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) return true
+                    if (resp.code == 401 || resp.code == 403) return false
+                }
+            } catch (_: IOException) {
+                // 回退默认路由再尝试一次
+            }
+        }
+        return try {
+            withShortTimeout(client).newCall(req).execute().use { resp ->
+                resp.isSuccessful
+            }
+        } catch (_: IOException) {
+            false
         }
     }
 
