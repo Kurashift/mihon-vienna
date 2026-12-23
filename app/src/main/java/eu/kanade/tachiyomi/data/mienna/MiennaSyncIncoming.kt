@@ -106,6 +106,7 @@ internal suspend fun MiennaSyncService.applyIncomingState(
     )
     applyServerDurations(
         serverDurations = serverDurations,
+        mangaById = mangaById,
         chapterLookup = matchedChapterByKey,
         historyByChapterId = freshHistoryByChapterId,
     )
@@ -346,21 +347,27 @@ internal suspend fun MiennaSyncService.applyServerWorks(
             continue
         }
 
+        val hasLocalMirror = candidates.any { it.source == LocalSource.ID }
         for (manga in candidates) {
             if (sw.syncUid.isNotEmpty()) {
                 matchedMangaSyncUid[manga.id] = sw.syncUid
                 byKey.getOrPut("uid:${sw.syncUid}") { mutableListOf() }.add(manga)
             }
+            val suppressMiennaMirrorShelfState = manga.source == MiennaLanSource.ID && hasLocalMirror
             val localUpdatedMs = maxOf(
                 MiennaSyncMapper.normalizeToMillis(manga.favoriteModifiedAt ?: 0L),
                 MiennaSyncMapper.normalizeToMillis(manga.lastModifiedAt),
             )
-            val nextFav = if (sw.updatedAt > localUpdatedMs && sw.favorite != manga.favorite) {
+            val nextFav = if (!suppressMiennaMirrorShelfState &&
+                sw.updatedAt > localUpdatedMs &&
+                sw.favorite != manga.favorite
+            ) {
                 sw.favorite
             } else {
                 null
             }
             val nextNotes = if (
+                !suppressMiennaMirrorShelfState &&
                 sw.notes.isNotBlank() &&
                 (manga.notes.isBlank() || (sw.updatedAt > localUpdatedMs && sw.notes != manga.notes))
             ) {
@@ -391,6 +398,7 @@ internal suspend fun MiennaSyncService.applyServerWorks(
             // 同步更早的有效导入时间，帮助手机与电脑「导入日期」顺序收敛一致
             val clampedRemoteDateAdded = MiennaSyncMapper.clampRemoteTs(sw.dateAdded, now)
             val nextDateAdded = if (
+                !suppressMiennaMirrorShelfState &&
                 clampedRemoteDateAdded > 0L &&
                 (manga.dateAdded <= 0L || clampedRemoteDateAdded < manga.dateAdded)
             ) {
@@ -490,7 +498,8 @@ internal suspend fun MiennaSyncService.applyServerWorks(
             // 同步作品详情篇目排序/显示偏好（仅修改 sorting / dir / display 位，保留筛选位）
             var nextChapterFlags: Long? = null
             val remoteChapterPrefsTs = MiennaSyncMapper.clampRemoteTs(sw.chapterPrefsUpdatedAt, now)
-            if (remoteChapterPrefsTs > 0L &&
+            if (!suppressMiennaMirrorShelfState &&
+                remoteChapterPrefsTs > 0L &&
                 (sw.chapterSortMode != null || sw.chapterSortDir != null || sw.chapterDisplayMode != null)
             ) {
                 val localChapterPrefsAt = MiennaSyncMapper.readMemoLong(

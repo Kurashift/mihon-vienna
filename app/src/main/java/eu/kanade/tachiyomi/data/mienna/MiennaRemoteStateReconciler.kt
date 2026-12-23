@@ -62,6 +62,45 @@ object MiennaDualLibraryGuardrails {
         val norm = MiennaSyncMapper.normalizeRelPath(chapterRelPath)
         return norm.isNotEmpty() && norm in localChapterRelPaths
     }
+
+    /**
+     * 入站双库去重（作品级）：若同一作品在手机本地藏库已有镜像，
+     * 仅保留 `LocalSource` 候选，避免把书架分类/个人清单/冷却同时写入双份；
+     * 若仅存在于 `MiennaLanSource`（电脑独有作品），原样保留。
+     */
+    fun preferLocalMirrorWorks(candidates: Collection<Manga>): List<Manga> {
+        val localOnly = candidates.filter { it.source == LocalSource.ID }
+        return if (localOnly.isNotEmpty()) localOnly else candidates.toList()
+    }
+
+    /**
+     * 入站双库去重（篇目级）：若同一篇目在手机本地藏库已有镜像，
+     * 仅保留 `LocalSource` 候选，避免把标记/个人清单/阅读时长同时写入双份；
+     * 若仅存在于 `MiennaLanSource`（电脑独有篇目），原样保留。
+     */
+    fun preferLocalMirrorChapters(
+        candidates: Collection<Chapter>,
+        mangaById: Map<Long, Manga>,
+    ): List<Chapter> {
+        val localOnly = candidates.filter { mangaById[it.mangaId]?.source == LocalSource.ID }
+        return if (localOnly.isNotEmpty()) localOnly else candidates.toList()
+    }
+
+    /**
+     * 永久阅读账本出站去重：若 `MiennaLanSource` 账本记录对应篇目已在手机本地藏库存在，
+     * 跳过出站避免把同一篇目的冗余账本带上云端。
+     */
+    fun shouldSkipMiennaLedgerOutgoing(
+        sourceId: Long,
+        chapterUrl: String,
+        miennaChapterUrlToRel: Map<String, String>,
+        localChapterRelPaths: Set<String>,
+    ): Boolean {
+        if (sourceId != MiennaLanSource.ID) return false
+        val rel = miennaChapterUrlToRel[chapterUrl] ?: return false
+        val norm = MiennaSyncMapper.normalizeRelPath(rel)
+        return norm.isNotEmpty() && norm in localChapterRelPaths
+    }
 }
 
 data class MiennaReconciledDetail(

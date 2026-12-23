@@ -22,6 +22,8 @@ import eu.kanade.tachiyomi.data.manga.LocalRandomScope
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
+import eu.kanade.tachiyomi.data.mienna.MiennaIdentityCache
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncMapper
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
@@ -1052,14 +1054,68 @@ class ReaderViewModel @JvmOverloads constructor(
             return
         }
         val flushProgress = prepareChapterProgressFlush(readerChapter)
+        val resolveTarget: (suspend () -> Long)? = if (manga?.source == MiennaLanSource.ID) {
+            { resolveMiennaMirrorHistoryTarget(readerChapter) }
+        } else {
+            null
+        }
         readerChapter.ref()
-        historyRecorder.save(chapterId, incognito = false) {
+        historyRecorder.save(
+            chapterId = chapterId,
+            incognito = false,
+            resolveTargetChapterId = resolveTarget,
+        ) {
             try {
                 flushProgress?.invoke()
             } finally {
                 withUIContext { readerChapter.unref() }
             }
         }
+    }
+
+    /**
+     * 双库并存防重复历史：直读 Mienna 局域网篇目时，若手机本地藏库已有同 `rel_path` 镜像，
+     * 将历史记录重路由至本地镜像篇目并单向推进其阅读进度，避免主「历史」Tab 出现双份
+     * 以及离线时进度卡在 Mienna 壳子上无法随本地记录同步。
+     */
+    private suspend fun resolveMiennaMirrorHistoryTarget(readerChapter: ReaderChapter): Long {
+        val chapterId = readerChapter.chapter.id ?: return -1L
+        val domainChapter = unfilteredChapterList.firstOrNull { it.id == chapterId }
+            ?: chapterRepository.getChapterById(chapterId)
+        val rawRel = domainChapter?.memo?.let {
+            MiennaSyncMapper.readMemoString(it, MiennaSyncMapper.MEMO_KEY_REL_PATH)
+        } ?: MiennaSyncMapper.extractMiennaChapterId(readerChapter.chapter.url)?.let {
+            MiennaIdentityCache.getChapter(it)?.relPath
+        }
+        val normChapterRel = MiennaSyncMapper.normalizeRelPath(rawRel.orEmpty())
+        val workRel = normChapterRel.substringBefore('/', "")
+        if (workRel.isEmpty() || normChapterRel.isEmpty()) return chapterId
+
+        val localManga = mangaRepository.getMangaByUrlAndSourceId(workRel, LocalSource.ID)
+            ?: return chapterId
+        val localChapter = chapterRepository.getChapterByUrlAndMangaId(normChapterRel, localManga.id)
+            ?: return chapterId
+
+        val miennaRead = readerChapter.chapter.read
+        val miennaLastPage = readerChapter.chapter.last_page_read.toLong()
+        val miennaTotalPages = readerChapter.pages?.size?.toLong() ?: domainChapter?.totalPages ?: 0L
+        val mergedRead = localChapter.read || miennaRead
+        val mergedLastPage = maxOf(localChapter.lastPageRead, miennaLastPage)
+        val mergedTotalPages = miennaTotalPages.takeIf { it > 0L && localChapter.totalPages <= 0L }
+        if (mergedRead != localChapter.read ||
+            mergedLastPage != localChapter.lastPageRead ||
+            mergedTotalPages != null
+        ) {
+            chapterRepository.update(
+                tachiyomi.domain.chapter.model.ChapterUpdate(
+                    id = localChapter.id,
+                    read = mergedRead,
+                    lastPageRead = mergedLastPage,
+                    totalPages = mergedTotalPages,
+                ),
+            )
+        }
+        return localChapter.id
     }
 
     /**

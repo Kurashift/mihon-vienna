@@ -43,7 +43,7 @@ internal suspend fun MiennaSyncService.applyServerMarks(
                 .filter { it.listId == listId && it.chapterId != null }
                 .associateByTo(HashMap()) { it.chapterId!! }
         } ?: HashMap()
-        for (ch in candidates) {
+        for (ch in MiennaDualLibraryGuardrails.preferLocalMirrorChapters(candidates, mangaById)) {
             val parent = mangaById[ch.mangaId] ?: continue
             if (mark.listType == "good_doujin") {
                 if (parent.source != LocalSource.ID) continue
@@ -141,7 +141,7 @@ internal suspend fun MiennaSyncService.applyServerCollections(
         ci.workRelPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }?.let { rel ->
             mangaLookup["rel:$rel"]?.let(candidates::addAll)
         }
-        for (manga in candidates) {
+        for (manga in MiennaDualLibraryGuardrails.preferLocalMirrorWorks(candidates)) {
             categoryRepository.addMangaCategoryIfMissing(manga.id, cid)
             updated++
         }
@@ -151,6 +151,7 @@ internal suspend fun MiennaSyncService.applyServerCollections(
 
 internal suspend fun MiennaSyncService.applyServerDurations(
     serverDurations: List<DurationBucketSyncRecord>,
+    mangaById: Map<Long, Manga>,
     chapterLookup: Map<String, List<Chapter>>,
     historyByChapterId: Map<Long, ChapterHistorySummary>,
 ) {
@@ -167,7 +168,8 @@ internal suspend fun MiennaSyncService.applyServerDurations(
     }
     for ((key, buckets) in bucketsByChapterKey) {
         val remoteTotalMs = MiennaSyncMapper.computeRemoteDurationTotal(buckets)
-        val chapters = chapterLookup[key] ?: continue
+        val rawChapters = chapterLookup[key] ?: continue
+        val chapters = MiennaDualLibraryGuardrails.preferLocalMirrorChapters(rawChapters, mangaById)
         for (ch in chapters) {
             val summary = historyByChapterId[ch.id] ?: continue
             val delta = remoteTotalMs - summary.readDuration
@@ -300,7 +302,7 @@ internal suspend fun MiennaSyncService.applyServerPersonalLists(
             item.chapterRelPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }?.let {
                 chapterLookup["rel:$it"]?.let(candidates::addAll)
             }
-            for (ch in candidates) {
+            for (ch in MiennaDualLibraryGuardrails.preferLocalMirrorChapters(candidates, mangaById)) {
                 val parent = mangaById[ch.mangaId] ?: continue
                 val chRel = resolveChapterIdentity(ch, parent)?.relPath ?: item.chapterRelPath
                 val itemKey = PersonalListStore.tombstoneItemKeyFromRel(listKey, item.workRelPath, chRel)
@@ -342,7 +344,7 @@ internal suspend fun MiennaSyncService.applyServerPersonalLists(
             item.workRelPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }?.let {
                 mangaLookup["rel:$it"]?.let(candidates::addAll)
             }
-            for (manga in candidates) {
+            for (manga in MiennaDualLibraryGuardrails.preferLocalMirrorWorks(candidates)) {
                 val wRel = resolveMangaIdentity(manga)?.relPath ?: item.workRelPath
                 val itemKey = PersonalListStore.tombstoneItemKeyFromRel(listKey, wRel, null)
                 val localDelAt = itemKey?.let { tombstones.deletedItems[it] } ?: 0L
@@ -481,7 +483,7 @@ internal fun MiennaSyncService.applyServerRandomCooldowns(
         item.workRelPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }?.let {
             mangaLookup["rel:$it"]?.let(candidates::addAll)
         }
-        for (m in candidates) {
+        for (m in MiennaDualLibraryGuardrails.preferLocalMirrorWorks(candidates)) {
             pairs.add(m.id to item.pickedAt)
         }
     }
