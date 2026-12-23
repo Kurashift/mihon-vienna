@@ -901,6 +901,9 @@
     <string name="pref_loop_local_chapters">本地合集內循環</string>
     <string name="pref_loop_local_chapters_summary">首尾篇目雙向無縫循環銜接</string>
     <string name="reader_all_chapters_read">已全部讀完</string>
+    <string name="reader_remote_progress_finished">另一端已讀完</string>
+    <string name="reader_remote_progress_page">另一端讀到 %1$d/%2$d</string>
+    <string name="reader_remote_progress_go">前往</string>
     <string name="enhanced_services_not_installed">支援以下平臺但來源尚未安裝：%s</string>
     <string name="track_error">%1$s 發生錯誤：%2$s</string>
     <string name="information_required_plain">*必填</string>

@@ -1936,7 +1936,7 @@ class ReaderViewModel @JvmOverloads constructor(
         ) {
             return
         }
-        // 对端页码与当前已翻到的页码一致且均未读时，静默对齐基线不打扰阅读
+        // 对端页码与当前已翻到的页码一致（currentPage 与 lastPageRead 均为 1-based）且均未读时，静默对齐不打扰
         if (!remote.read && remote.lastPageRead.toInt() == state.value.currentPage) {
             chapterProgressBaselines[currId] = ChapterProgressBaseline(
                 read = remote.read,
@@ -1946,6 +1946,23 @@ class ReaderViewModel @JvmOverloads constructor(
             return
         }
         val totalPages = (current.pages?.size ?: remote.totalPages.toInt()).coerceAtLeast(1)
+        if (remote.read) {
+            // 对端已读已合流到本地数据库：同步本地阅读态与基线，阅读器画面保持不动；
+            // 胶囊仅作告知并提供「已读」确认，点击与否都不跳转、不打断当前阅读。
+            current.chapter.read = true
+            current.chapter.last_page_read = remote.lastPageRead.toInt()
+            chapterReadingSessions[currId] = ChapterReadingSession(
+                totalPages = totalPages,
+                entryDirection = ChapterEntryDirection.Direct,
+                alreadyRead = true,
+                lastPageRead = remote.lastPageRead.toInt(),
+            )
+        }
+        // 对齐基线（本地未读进度不被强改）：关闭或处理提示后用户继续翻页可正常落盘，不被 CAS 误拦
+        chapterProgressBaselines[currId] = ChapterProgressBaseline(
+            read = remote.read,
+            lastPageRead = remote.lastPageRead,
+        )
         mutableState.update {
             it.copy(
                 remoteProgressPrompt = RemoteProgressPrompt(
@@ -1969,13 +1986,15 @@ class ReaderViewModel @JvmOverloads constructor(
         val totalPages = current.pages?.size ?: return
         if (totalPages <= 0) return
 
-        val targetIndex = if (prompt.read) {
-            totalPages - 1
-        } else {
-            (prompt.lastPageRead.toInt() - 1).coerceIn(0, totalPages - 1)
+        if (prompt.read) {
+            // 已读态确认：不跳页，仅收起胶囊，留在当前页继续看
+            current.chapter.read = true
+            mutableState.update { it.copy(remoteProgressPrompt = null) }
+            return
         }
-        current.chapter.read = prompt.read
-        current.chapter.last_page_read = if (prompt.read) totalPages else targetIndex + 1
+
+        val targetIndex = (prompt.lastPageRead.toInt() - 1).coerceIn(0, totalPages - 1)
+        current.chapter.last_page_read = targetIndex + 1
         chapterProgressBaselines[currId] = ChapterProgressBaseline(
             read = prompt.read,
             lastPageRead = prompt.lastPageRead,
@@ -1983,22 +2002,17 @@ class ReaderViewModel @JvmOverloads constructor(
         chapterReadingSessions[currId] = ChapterReadingSession(
             totalPages = totalPages,
             entryDirection = ChapterEntryDirection.Direct,
-            alreadyRead = prompt.read,
-            lastPageRead = current.chapter.last_page_read,
+            alreadyRead = false,
+            lastPageRead = current.chapter.last_page_read.toInt(),
         )
         progressSession.beginEntry(currId)
         progressSession.recordInitial(currId, targetIndex)
         mutableState.update { it.copy(remoteProgressPrompt = null) }
 
-        val notice = if (prompt.read) {
-            "已同步至已读末页"
-        } else {
-            "已跳至第 ${targetIndex + 1} / $totalPages 页"
-        }
-        eventChannel.trySend(Event.MoveToPage(targetIndex, notice))
+        eventChannel.trySend(Event.MoveToPage(targetIndex))
     }
 
-    fun keepCurrentPageForRemotePrompt() {
+    fun dismissRemoteProgressPrompt() {
         val prompt = state.value.remoteProgressPrompt ?: return
         if (state.value.currentChapter?.chapter?.id == prompt.chapterId) {
             chapterProgressBaselines[prompt.chapterId] = ChapterProgressBaseline(
@@ -2070,7 +2084,7 @@ class ReaderViewModel @JvmOverloads constructor(
         data class CopyImage(val uri: Uri) : Event
         data class PageDeletionFailed(val count: Int) : Event
         data object AllChaptersRead : Event
-        data class MoveToPage(val pageIndex: Int, val notice: String) : Event
+        data class MoveToPage(val pageIndex: Int) : Event
     }
 }
 

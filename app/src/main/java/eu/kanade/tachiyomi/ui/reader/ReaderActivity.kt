@@ -25,10 +25,14 @@ import android.view.View.LAYER_TYPE_HARDWARE
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.addCallback
+import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,31 +40,39 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
@@ -143,6 +155,7 @@ import tachiyomi.source.local.isLocal
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 
@@ -421,7 +434,6 @@ class ReaderActivity : BaseActivity() {
                     }
                     is ReaderViewModel.Event.MoveToPage -> {
                         moveToPageIndex(event.pageIndex)
-                        transientNoticeState.show(event.notice)
                     }
                 }
             }
@@ -485,14 +497,12 @@ class ReaderActivity : BaseActivity() {
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
-            // 跨端新进度轻提示胶囊（对称 PC 端 Kindle Whispersync 体验）
+            // 跨端新进度轻提示胶囊（对称 PC 端 Mienna）：左右滑走或点 × 即关，阅读器画面保持不动
             state.remoteProgressPrompt?.let { prompt ->
-                val label = if (prompt.read) {
-                    "另一端已读完本篇"
-                } else {
-                    val pageNum = prompt.lastPageRead.toInt().coerceIn(1, prompt.totalPages)
-                    "另一端已读到第 $pageNum / ${prompt.totalPages} 页"
-                }
+                val scope = rememberCoroutineScope()
+                val dismissOffset = remember(prompt.chapterId) { Animatable(0f) }
+                val dismissThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
+                BackHandler(onBack = viewModel::dismissRemoteProgressPrompt)
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
@@ -504,36 +514,73 @@ class ReaderActivity : BaseActivity() {
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = 56.dp, start = 16.dp, end = 16.dp),
+                        .padding(bottom = 56.dp, start = 16.dp, end = 16.dp)
+                        .offset { IntOffset(dismissOffset.value.roundToInt(), 0) }
+                        .alpha((1f - abs(dismissOffset.value) / (dismissThresholdPx * 1.6f)).coerceIn(0f, 1f))
+                        .pointerInput(prompt.chapterId) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    if (abs(dismissOffset.value) > dismissThresholdPx) {
+                                        viewModel.dismissRemoteProgressPrompt()
+                                        scope.launch { dismissOffset.snapTo(0f) }
+                                    } else {
+                                        scope.launch { dismissOffset.animateTo(0f, spring()) }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch { dismissOffset.animateTo(0f, spring()) }
+                                },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                scope.launch {
+                                    dismissOffset.snapTo((dismissOffset.value + dragAmount).coerceIn(-600f, 600f))
+                                }
+                            }
+                        },
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     ) {
                         Text(
-                            text = label,
+                            text = if (prompt.read) {
+                                stringResource(MR.strings.reader_remote_progress_finished)
+                            } else {
+                                stringResource(
+                                    MR.strings.reader_remote_progress_page,
+                                    prompt.lastPageRead.toInt().coerceIn(1, prompt.totalPages),
+                                    prompt.totalPages,
+                                )
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Button(
                             onClick = viewModel::acceptRemoteProgressPrompt,
                             shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(28.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         ) {
                             Text(
-                                text = if (prompt.read) "跳至末页" else "跳转",
+                                text = stringResource(
+                                    when {
+                                        prompt.read -> MR.strings.label_read_chapters
+                                        else -> MR.strings.reader_remote_progress_go
+                                    },
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
-                        TextButton(
-                            onClick = viewModel::keepCurrentPageForRemotePrompt,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        IconButton(
+                            onClick = viewModel::dismissRemoteProgressPrompt,
+                            modifier = Modifier.size(28.dp),
                         ) {
-                            Text(
-                                text = "留在当前页",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(MR.strings.action_close),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }

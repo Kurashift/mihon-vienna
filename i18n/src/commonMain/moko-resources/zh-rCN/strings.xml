@@ -823,6 +823,9 @@
     <string name="pref_loop_local_chapters">本地合集内循环</string>
     <string name="pref_loop_local_chapters_summary">首尾篇目双向无缝循环衔接</string>
     <string name="reader_all_chapters_read">已全部读完</string>
+    <string name="reader_remote_progress_finished">另一端已读完</string>
+    <string name="reader_remote_progress_page">另一端读到 %1$d/%2$d</string>
+    <string name="reader_remote_progress_go">前往</string>
     <string name="track_error">%1$s 发生错误：%2$s</string>
     <string name="information_required_plain">*必填</string>
     <string name="pref_hide_in_library_items">隐藏已添加到书架的作品</string>
