@@ -84,36 +84,21 @@ git commit -F <UTF-8 编码的提交信息文件>
 git push origin release-vX.Y.Z
 ```
 
-在 GitHub 上开 PR（base 选 `main`），等 `Build & Test App` 绿了再合并，合并后删掉该分支，本地同步：
-
-```powershell
-git switch main
-git pull --ff-only
-```
-
-tag 打在合并后的 `main` 上，再校验它指向的提交：
-
-```powershell
-git tag -a vX.Y.Z -m "vX.Y.Z"
-git rev-parse vX.Y.Z^{commit}
-```
-
-注意 `git ls-remote --tags` 和 `git rev-parse vX.Y.Z` 返回的是 **tag object**，不是 commit。判断是否一致必须用 `^{commit}` 或 `git log -1 <sha>`，否则会误判成远端与本地不一致。
-
-```powershell
-git push origin vX.Y.Z
-```
+在 GitHub 上开 PR（base 选 `main`），等 `Build & Test App` 绿了再合并，合并后删掉该分支。
 
 ## 5. 打 tag，CI 构建并发布
 
-合并后切回 main、拉最新、打 tag、推送：
+合并后切回 `main`、拉最新、打 tag 并校验它指向的提交：
 
 ```powershell
 git switch main
 git pull --ff-only
 git tag -a vX.Y.Z -m "vX.Y.Z"
+git rev-parse vX.Y.Z^{commit}
 git push origin vX.Y.Z
 ```
+
+注意 `git ls-remote --tags` 和 `git rev-parse vX.Y.Z` 返回的是 **tag object**，不是 commit。判断是否一致必须用 `^{commit}` 或 `git log -1 <sha>`，否则会误判成远端与本地不一致。
 
 push tag 触发 `.github/workflows/release.yml`，它按顺序做四件事：
 
