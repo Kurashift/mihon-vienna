@@ -8,7 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -315,6 +316,7 @@ internal fun CloudSyncTabContent(
     onDisable: () -> Unit,
     onScanQr: () -> Unit,
     onImportCode: () -> Unit,
+    onOpenRelayGuide: () -> Unit,
 ) {
     val hasError = lastError.isNotBlank()
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -478,6 +480,26 @@ internal fun CloudSyncTabContent(
                         Text(text = stringResource(MR.strings.mienna_paste_cloud_code))
                     }
                 }
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TextButton(
+                        onClick = onOpenRelayGuide,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(MR.strings.mienna_link_relay_guide),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -509,6 +531,7 @@ internal fun LanSyncTabContent(
     onDisconnect: () -> Unit,
     onToggleShare: (Boolean) -> Unit,
     onCopyShareCode: () -> Unit,
+    onDownloadDesktop: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         // 卡片 1：连接电脑端 Mienna
@@ -617,6 +640,26 @@ internal fun LanSyncTabContent(
                             Text(text = stringResource(MR.strings.mienna_paste_pair_uri))
                         }
                     }
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TextButton(
+                            onClick = onDownloadDesktop,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(MR.strings.mienna_download_desktop_hint),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -666,17 +709,21 @@ internal fun LanSyncTabContent(
                     )
                 }
 
-                OutlinedButton(
-                    onClick = onCopyShareCode,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(text = stringResource(MR.strings.mienna_share_copy_pair))
+                AnimatedVisibility(visible = shareRunning) {
+                    OutlinedButton(
+                        onClick = onCopyShareCode,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(text = stringResource(MR.strings.mienna_share_copy_pair))
+                    }
                 }
             }
         }
