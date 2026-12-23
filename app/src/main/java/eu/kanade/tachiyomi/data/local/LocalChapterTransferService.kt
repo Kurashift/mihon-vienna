@@ -273,7 +273,11 @@ class LocalChapterTransferService(
                     onProgress(Progress(index + 1, chapters.size, chapter.name, 0L, 0L))
                     return@forEachIndexed
                 }
-                val fileName = chapter.url.substringAfterLast('/')
+                val relativePath = chapter.url
+                    .removePrefix("${source.url}/")
+                    .takeIf { it != chapter.url && it.isNotBlank() }
+                    ?: chapter.url.substringAfterLast('/')
+                val fileName = relativePath.substringAfterLast('/')
                 if (isSingleChapterEntryName(fileName)) {
                     // The work directory is its own chapter: moving it would move the whole work, and
                     // there is no chapter file to carry over.
@@ -286,8 +290,13 @@ class LocalChapterTransferService(
                     val sourceDir = fileSystem.getBaseDirectory()?.findFile(source.url)
                     val targetDir = fileSystem.getBaseDirectory()?.findFile(target.url)
                         ?: fileSystem.getBaseDirectory()?.createDirectory(target.url)
-                    val sourceFile = sourceDir?.findFile(fileName)
-                    if (sourceFile == null || targetDir == null) {
+                    val sourceParentDir = if (relativePath.contains('/')) {
+                        sourceDir?.let { fileSystem.resolveRelativeFile(it, relativePath.substringBeforeLast('/')) }
+                    } else {
+                        sourceDir
+                    }
+                    val sourceFile = sourceDir?.let { fileSystem.resolveRelativeFile(it, relativePath) }
+                    if (sourceFile == null || sourceParentDir == null || targetDir == null) {
                         failed++
                         onProgress(Progress(index + 1, chapters.size, fileName, 0L, 0L))
                         return@withOrderedLocalChapterMutationLocks
@@ -299,10 +308,11 @@ class LocalChapterTransferService(
                         return@withOrderedLocalChapterMutationLocks
                     }
                     var temp: UniFile? = null
+                    var committedTargetName: String? = null
                     var movedDirectly = false
                     var databaseRelocated = false
                     try {
-                        movedDirectly = moveEntryDirect(sourceFile, sourceDir, targetDir, fileName)
+                        movedDirectly = moveEntryDirect(sourceFile, sourceParentDir, targetDir, fileName)
                         if (!movedDirectly) {
                             temp = if (sourceFile.isDirectory) {
                                 targetDir.createDirectory(".mihon-move-${UUID.randomUUID()}")
@@ -313,6 +323,8 @@ class LocalChapterTransferService(
                                 onProgress(Progress(index, chapters.size, fileName, copied, sourceFile.length()))
                             }
                             if (!temp.renameTo(fileName)) error("Cannot commit move target")
+                            committedTargetName = fileName
+                            temp = null
                         }
                         val newUrl = "${target.url}/$fileName"
                         chapterRepository.relocateAll(
@@ -333,10 +345,10 @@ class LocalChapterTransferService(
                         rollbackMove(
                             chapter = chapter,
                             source = source,
-                            target = target,
-                            sourceDir = sourceDir,
+                            sourceDir = sourceParentDir,
                             targetDir = targetDir,
                             fileName = fileName,
+                            committedTargetName = committedTargetName,
                             movedDirectly = movedDirectly,
                             databaseRelocated = databaseRelocated,
                         )
@@ -347,10 +359,10 @@ class LocalChapterTransferService(
                         rollbackMove(
                             chapter = chapter,
                             source = source,
-                            target = target,
-                            sourceDir = sourceDir,
+                            sourceDir = sourceParentDir,
                             targetDir = targetDir,
                             fileName = fileName,
+                            committedTargetName = committedTargetName,
                             movedDirectly = movedDirectly,
                             databaseRelocated = databaseRelocated,
                         )
@@ -370,10 +382,10 @@ class LocalChapterTransferService(
     private suspend fun rollbackMove(
         chapter: Chapter,
         source: Manga,
-        target: Manga,
         sourceDir: UniFile?,
         targetDir: UniFile,
         fileName: String,
+        committedTargetName: String?,
         movedDirectly: Boolean,
         databaseRelocated: Boolean,
     ) {
@@ -388,6 +400,10 @@ class LocalChapterTransferService(
             runCatching {
                 val movedFile = targetDir.findFile(fileName)
                 if (movedFile != null) moveEntryDirect(movedFile, targetDir, sourceDir, fileName)
+            }
+        } else if (!movedDirectly && committedTargetName != null) {
+            runCatching {
+                targetDir.findFile(committedTargetName)?.let(::deleteRecursively)
             }
         }
     }
@@ -540,7 +556,8 @@ class LocalChapterTransferService(
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        logcat(LogPriority.WARN, e) { "Failed to replace local archive $label into ${target.url}" }
                         failed++
                         conflicts += label
                     }
@@ -556,6 +573,7 @@ class LocalChapterTransferService(
                 return@forEachIndexed
             }
             var temp: UniFile? = null
+            var committedImportName: String? = null
             try {
                 val tempName = ".mihon-import-${UUID.randomUUID()}"
                 val staged = if (candidate.file.isDirectory && options.folderOutput == FolderOutput.DIRECTORY) {
@@ -600,6 +618,8 @@ class LocalChapterTransferService(
                 withLocalChapterMutationLock(target.url) {
                     check(targetDir.findFile(committedName) == null) { "Import destination already exists" }
                     if (!staged.renameTo(committedName)) error("Cannot commit imported chapter")
+                    committedImportName = committedName
+                    temp = null
                     val chapterUrl = "${target.url}/$committedName"
                     if (chapterRepository.getChapterByUrlAndMangaId(chapterUrl, target.id) == null) {
                         val added = chapterRepository.addAll(
@@ -622,6 +642,7 @@ class LocalChapterTransferService(
                     committedNames += key
                     changedWorks += target.url
                     firstImportedChapterFileName = firstImportedChapterFileName ?: committedName
+                    committedImportName = null
                 }
                 if (options.deleteSourceAfterSuccess && canDeleteSource(candidate.file, options)) {
                     deleteRecursively(candidate.file)
@@ -629,10 +650,12 @@ class LocalChapterTransferService(
                 imported++
             } catch (e: CancellationException) {
                 temp?.let(::deleteRecursively)
+                committedImportName?.let { name -> runCatching { targetDir.findFile(name)?.let(::deleteRecursively) } }
                 throw e
             } catch (e: Throwable) {
                 logcat(LogPriority.WARN, e) { "Failed to import local chapter ${candidate.name} into ${target.url}" }
                 temp?.let(::deleteRecursively)
+                committedImportName?.let { name -> runCatching { targetDir.findFile(name)?.let(::deleteRecursively) } }
                 failed++
             }
             onProgress(Progress(index + 1, candidates.size, candidate.name, copiedBytes, totalBytes))

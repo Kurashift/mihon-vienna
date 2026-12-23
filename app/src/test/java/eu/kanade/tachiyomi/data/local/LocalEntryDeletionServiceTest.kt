@@ -233,4 +233,24 @@ class LocalEntryDeletionServiceTest {
         assertTrue(Files.exists(notes))
         coVerify(exactly = 0) { mangaRepository.deleteMangaById(7L) }
     }
+
+    @Test
+    fun `deleting a manga cleans up custom covers of its chapters before dropping the manga`() = runBlocking {
+        val chapter1 = Chapter.create().copy(id = 11L, mangaId = 7L, url = "Ghost author/01.cbz")
+        val chapter2 = Chapter.create().copy(id = 12L, mangaId = 7L, url = "Ghost author/Series/02.cbz")
+        coEvery { chapterRepository.getChapterByMangaId(7L) } returns listOf(chapter1, chapter2)
+        every { fileSystem.getBaseDirectory() } returns mockk<UniFile>(relaxed = true).also {
+            every { it.findFile(entry.url) } returns null
+        }
+        every { fileSystem.createMangaDirectoryEntryStateLookup() } returns {
+            LocalSourceDirectoryEntryState.MISSING
+        }
+
+        val result = service.deleteManga(entry)
+
+        assertEquals(1, result.deleted)
+        coVerify(exactly = 1) { coverManager.deleteChapterCovers(11L, "Ghost author/01.cbz") }
+        coVerify(exactly = 1) { coverManager.deleteChapterCovers(12L, "Ghost author/Series/02.cbz") }
+        coVerify(exactly = 1) { mangaRepository.deleteMangaById(7L) }
+    }
 }

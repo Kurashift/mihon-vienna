@@ -214,6 +214,13 @@ class LocalFolderStore(
         refresh()
     }
 
+    suspend fun deleteByRelPath(folderRelPath: String) {
+        val norm = normalizeRelPath(folderRelPath)
+        if (norm.isEmpty()) return
+        database.local_foldersQueries.deleteByRelPath(norm)
+        refresh()
+    }
+
     private fun mapRow(row: Local_folders): LocalFolder = LocalFolder(
         id = row._id,
         mangaId = row.manga_id,

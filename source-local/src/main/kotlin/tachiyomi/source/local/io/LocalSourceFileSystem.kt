@@ -70,6 +70,51 @@ class LocalSourceFileSystem(
             ?.takeIf { it.isDirectory }
     }
 
+    fun invalidateDirectTreeListing() {
+        directTreeListing = null
+    }
+
+    /**
+     * Resolves the existence state of a slash-delimited relative path beneath [baseDir],
+     * preserving [LocalSourceDirectoryEntryState.UNKNOWN] on transient provider errors.
+     */
+    fun resolveRelativeEntryState(baseDir: UniFile, relativePath: String): LocalSourceDirectoryEntryState {
+        val segments = relativePath.trim().replace('\\', '/').trim('/').split('/')
+            .filter { it.isNotEmpty() }
+        if (segments.isEmpty() || segments.any { it == "." || it == ".." }) {
+            return LocalSourceDirectoryEntryState.MISSING
+        }
+        val directBase = runCatching { baseDir.filePath }.getOrNull()?.let(::File)
+        if (directBase != null) {
+            return runCatching {
+                var target = directBase
+                for (segment in segments) {
+                    target = File(target, segment)
+                }
+                if (target.exists()) {
+                    LocalSourceDirectoryEntryState.EXISTS
+                } else {
+                    LocalSourceDirectoryEntryState.MISSING
+                }
+            }.getOrDefault(LocalSourceDirectoryEntryState.UNKNOWN)
+        }
+        var current: UniFile = baseDir
+        for ((index, segment) in segments.withIndex()) {
+            val state = runCatching { createChapterEntryStateLookup(current)(segment) }
+                .getOrDefault(LocalSourceDirectoryEntryState.UNKNOWN)
+            when (state) {
+                LocalSourceDirectoryEntryState.MISSING -> return LocalSourceDirectoryEntryState.MISSING
+                LocalSourceDirectoryEntryState.UNKNOWN -> return LocalSourceDirectoryEntryState.UNKNOWN
+                LocalSourceDirectoryEntryState.EXISTS -> {
+                    if (index == segments.lastIndex) return LocalSourceDirectoryEntryState.EXISTS
+                    current = runCatching { current.findFile(segment) }.getOrNull()
+                        ?: return LocalSourceDirectoryEntryState.UNKNOWN
+                }
+            }
+        }
+        return LocalSourceDirectoryEntryState.MISSING
+    }
+
     /**
      * Resolves a slash-delimited relative path (2-tier or 3-tier, e.g. `Series/001.cbz`) beneath [baseDir].
      * Rejects `.` / `..` segments to prevent path traversal.
