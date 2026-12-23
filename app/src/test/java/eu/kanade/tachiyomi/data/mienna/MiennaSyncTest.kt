@@ -629,4 +629,58 @@ class MiennaSyncTest {
         assertEquals(listOf(fakeProxy), selector.select(URI.create("https://relay.example.com/v1/rooms/abc")))
         assertEquals(listOf(fakeProxy), selector.select(URI.create("http://100.92.15.8:14280/api/v1/works")))
     }
+
+    @Test
+    fun `chapter merge opened-only does not block or wipe real read progress`() {
+        val t0 = 1_760_000_000_000L
+
+        // 场景 A：本机在 t0+60s 仅点开看过一眼（lastPageRead=0），对端在更早 t0+30s 真实翻到第 119 页（readPage=118）
+        val localOpenedOnly = LocalChapterSnapshot(
+            read = false,
+            lastPageRead = 0L,
+            totalPages = 244L,
+            translatedName = null,
+            lastReadAtMs = t0 + 60_000L,
+            updatedAtMs = t0 + 60_000L,
+        )
+        val serverRealProgress = ServerChapterSnapshot(
+            syncUid = "ch-a",
+            workSyncUid = "w-a",
+            relPath = "Artist/BookA.cbz",
+            originalTitle = "BookA.cbz",
+            pageCount = 244L,
+            readPage = 118L,
+            isRead = false,
+            lastReadAt = t0 + 30_000L,
+            lastOpenedAt = t0 + 30_000L,
+            updatedAt = t0 + 30_000L,
+        )
+        val decisionA = MiennaSyncMapper.resolveChapterMerge(localOpenedOnly, serverRealProgress, nowMs = t0 + 120_000L)
+        assertEquals(119L, decisionA?.lastPageRead, "仅打开未翻页绝不能挡住对端真实中途进度")
+
+        // 场景 B：本机在 t0+30s 真实读到第 119 页，对端在 t0+60s 仅打开未翻页（readPage=0, lastReadAt=null）
+        val localRealProgress = LocalChapterSnapshot(
+            read = false,
+            lastPageRead = 119L,
+            totalPages = 244L,
+            translatedName = null,
+            lastReadAtMs = t0 + 30_000L,
+            updatedAtMs = t0 + 30_000L,
+        )
+        val serverOpenedOnly = ServerChapterSnapshot(
+            syncUid = "ch-b",
+            workSyncUid = "w-b",
+            relPath = "Artist/BookB.cbz",
+            originalTitle = "BookB.cbz",
+            pageCount = 244L,
+            readPage = 0L,
+            isRead = false,
+            lastReadAt = null,
+            lastOpenedAt = t0 + 60_000L,
+            updatedAt = t0 + 60_000L,
+        )
+        val decisionB = MiennaSyncMapper.resolveChapterMerge(localRealProgress, serverOpenedOnly, nowMs = t0 + 120_000L)
+        assertNull(decisionB?.lastPageRead, "对端仅打开未翻页绝不能把本机第 119 页冲回 0")
+        assertEquals(t0 + 60_000L, decisionB?.historyLastReadAt, "历史打开时间仍应正常推进")
+    }
 }

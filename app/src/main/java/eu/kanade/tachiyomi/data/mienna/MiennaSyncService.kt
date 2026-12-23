@@ -125,9 +125,15 @@ class MiennaSyncService(
     internal val uploadedCoverHashes: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val _activeSyncChannel = MutableStateFlow<MiennaSyncChannel?>(null)
     val activeSyncChannel: StateFlow<MiennaSyncChannel?> = _activeSyncChannel.asStateFlow()
+    private val _remoteChapterRevision = MutableStateFlow(0L)
+    val remoteChapterRevision: StateFlow<Long> = _remoteChapterRevision.asStateFlow()
 
     internal fun setActiveSyncChannel(channel: MiennaSyncChannel?) {
         _activeSyncChannel.value = channel
+    }
+
+    internal fun notifyRemoteChaptersApplied() {
+        _remoteChapterRevision.value = _remoteChapterRevision.value + 1L
     }
 
     init {
