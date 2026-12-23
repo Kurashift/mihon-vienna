@@ -29,8 +29,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.i18n.MR
 import tachiyomi.source.local.LocalSource
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -47,7 +49,10 @@ class MiennaLanSource(
 ) : HttpSource(), UnmeteredSource, ConfigurableSource {
 
     override val id: Long = ID
-    override val name: String = "Mienna"
+    override val name: String by lazy {
+        runCatching { Injekt.get<Application>().stringResource(MR.strings.mienna_source_name) }
+            .getOrDefault("PC端藏库")
+    }
     override val lang: String = "other"
     override val supportsLatest: Boolean = false
 

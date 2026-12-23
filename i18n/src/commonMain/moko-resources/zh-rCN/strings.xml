@@ -1542,6 +1542,7 @@
     <string name="mienna_connect_desktop">连接 Mienna</string>
     <string name="mienna_cloud_footnote">仅同步阅读数据，不含漫画文件</string>
     <string name="mienna_lan_footnote">支持直连阅读、互传文件与同步</string>
+    <string name="mienna_source_name">PC端藏库</string>
     <string name="mienna_status_unpaired">未配对</string>
     <string name="mienna_unpaired_empty_message">连接电脑端 Mienna，局域网直读电脑书库并同步阅读进度</string>
     <string name="mienna_action_go_pair">去配对</string>
