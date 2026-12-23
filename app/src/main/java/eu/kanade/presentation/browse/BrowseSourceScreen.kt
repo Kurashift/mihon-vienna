@@ -37,6 +37,7 @@ import eu.kanade.presentation.library.components.CommonMangaItemDefaults
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceUiModel
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel
 import eu.kanade.tachiyomi.util.system.showSnackbarReplacing
@@ -181,6 +182,14 @@ fun BrowseSourceContent(
                         },
                     )
                 }
+            } else if (source?.isMienna() == true) {
+                listOf(
+                    EmptyScreenAction(
+                        stringRes = MR.strings.action_retry,
+                        icon = Icons.Outlined.Refresh,
+                        onClick = mangaList::refresh,
+                    ),
+                )
             } else {
                 listOf(
                     EmptyScreenAction(

@@ -130,6 +130,7 @@ import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.audio.AudioBrowseScreen
 import eu.kanade.tachiyomi.ui.browse.OnlineSourceCenterScreen
@@ -235,6 +236,7 @@ data class BrowseSourceScreen(
         val readingFilter by viewModel.readingFilter.collectAsStateWithLifecycle()
         val markFilter by viewModel.markFilter.collectAsStateWithLifecycle()
         val personalLists by viewModel.personalLists.collectAsStateWithLifecycle()
+        val miennaPersonalListCounts by viewModel.personalListCounts.collectAsStateWithLifecycle()
         var showPersonalListsBatchSheet by remember { mutableStateOf(false) }
         val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
         val selection by viewModel.selection.collectAsStateWithLifecycle()
@@ -264,6 +266,8 @@ data class BrowseSourceScreen(
 
         val navigator = LocalNavigator.currentOrThrow
         val isLocalSource = viewModel.source is LocalSource
+        val isMiennaSource = viewModel.isMiennaSource
+        val usesLocalVaultChrome = viewModel.usesLocalVaultChrome
         val localMaintenanceActionsEnabled = activeTransferStatus == null && !refreshing
         val onRefreshChapters = viewModel::refreshAllChapters.takeIf {
             isLocalSource && localMaintenanceActionsEnabled
@@ -312,7 +316,7 @@ data class BrowseSourceScreen(
         // Random entry points from the bottom-start button. A guard keeps a stray
         // double trigger from pushing two detail screens on top of each other.
         var randomInProgress by remember { mutableStateOf(false) }
-        val onRandomManga: (() -> Unit)? = if (viewModel.source is LocalSource) {
+        val onRandomManga: (() -> Unit)? = if (usesLocalVaultChrome) {
             {
                 if (!randomInProgress) {
                     randomInProgress = true
@@ -345,7 +349,7 @@ data class BrowseSourceScreen(
         } else {
             null
         }
-        val onRandomGoodDoujin: (() -> Unit)? = if (viewModel.source is LocalSource) {
+        val onRandomGoodDoujin: (() -> Unit)? = if (usesLocalVaultChrome) {
             {
                 if (!randomInProgress) {
                     randomInProgress = true
@@ -472,7 +476,7 @@ data class BrowseSourceScreen(
                         localSyncMenuState = localSyncMenuState,
                         onOpenMultiDeviceSync = {
                             navigator.push(SettingsScreen(SettingsScreen.Destination.Mienna))
-                        }.takeIf { viewModel.source is LocalSource },
+                        }.takeIf { usesLocalVaultChrome },
                         onClearHistoryClick = { viewModel.setDialog(BrowseSourceViewModel.Dialog.ClearHistory) },
                         onSearch = viewModel::search,
                         selectedCount = selection.size,
@@ -496,13 +500,11 @@ data class BrowseSourceScreen(
                         },
                     )
 
-                    if (viewModel.source is LocalSource) {
+                    if (usesLocalVaultChrome) {
                         val displayedListing = (state.listing as? Listing.Search)
                             ?.takeIf { !it.query.isNullOrBlank() }
                             ?.previousListing
                             ?: state.listing
-                        // 本地源在没有搜索词时（首次进入、清空搜索）搜索态等同于"全部"，
-                        // 否则初始界面会落到 CUSTOM 而四个按钮一个都不亮。
                         val displayedQuery = (displayedListing as? Listing.Search)?.query
                         val localBrowseMode = when {
                             displayedListing == Listing.Latest -> LocalBrowseMode.CUSTOM
@@ -514,21 +516,6 @@ data class BrowseSourceScreen(
                                 MarkFilter.NOT_IN_LIBRARY -> LocalBrowseMode.NOT_IN_LIBRARY
                             }
                         }
-                        // The filter controls are icons only, so what a tap selected is easy to
-                        // misread. A short notice names it and is gone again in a moment: it
-                        // sizes itself to the text instead of stretching across the screen the
-                        // way the snackbar host does, and it does not sit in the way of the list.
-                        //
-                        // The two controls are independent, so the notice reports the state the
-                        // list is left in rather than the one that moved: clearing the reading
-                        // status while a shelf filter is still on does not show everything.
-                        //
-                        // The notice replaces the one before it rather than queueing behind it,
-                        // which matters when the buttons are tapped in quick succession.
-                        //
-                        // It says nothing about the date ordering. The ordering is the reader's own
-                        // choice and a filter no longer moves it, so naming a date here would
-                        // report something this tap did not do.
                         val announceFilters: (ReadingFilter, MarkFilter) -> Unit = { reading, mark ->
                             val active = buildList {
                                 if (reading != ReadingFilter.ALL) {
@@ -545,7 +532,11 @@ data class BrowseSourceScreen(
                                         context.stringResource(MR.strings.action_filter_good_doujin),
                                     )
                                     MarkFilter.NOT_IN_LIBRARY -> add(
-                                        context.stringResource(MR.strings.action_filter_not_in_library),
+                                        if (isMiennaSource) {
+                                            "电脑收藏"
+                                        } else {
+                                            context.stringResource(MR.strings.action_filter_not_in_library)
+                                        },
                                     )
                                 }
                             }
@@ -560,10 +551,6 @@ data class BrowseSourceScreen(
                                 },
                             )
                         }
-                        // The sort controls used to announce nothing at all, which left the one
-                        // control whose meaning is not written on it silent. The notice names the
-                        // key and the direction; for the date key it names the date too, since the
-                        // chip has only two characters to give it.
                         val announceSort: (BrowseSourceViewModel.SortChange) -> Unit = { changed ->
                             val parts = buildList {
                                 add(context.stringResource(sortChipLabel(changed.index)))
@@ -588,7 +575,12 @@ data class BrowseSourceScreen(
                             browseMode = localBrowseMode,
                             personalLists = personalLists,
                             activePersonalListId = activePersonalListId,
-                            personalListCounts = progressContext.personalListUrlsByListId.mapValues { it.value.size },
+                            personalListCounts = if (isMiennaSource) {
+                                miennaPersonalListCounts
+                            } else {
+                                progressContext.personalListUrlsByListId.mapValues { it.value.size }
+                            },
+                            isMienna = isMiennaSource,
                             sort = sortUi.selection,
                             dateAxis = sortUi.dateAxis,
                             availableDateAxes = sortUi.availableDates,
@@ -615,9 +607,6 @@ data class BrowseSourceScreen(
                                 announceFilters(readingFilter, next)
                             },
                             onBrowseModeSelected = { mode ->
-                                // Re-selecting the active mode clears it: with the whole cluster
-                                // being one segmented control, a mode that cannot be turned off
-                                // would leave no way back to the full list.
                                 val next = when (mode) {
                                     LocalBrowseMode.ALL -> MarkFilter.NONE
                                     LocalBrowseMode.FLAGGED -> null
@@ -783,18 +772,15 @@ data class BrowseSourceScreen(
                 }
             },
             bottomBar = {
-                if (viewModel.source is LocalSource) {
+                if (usesLocalVaultChrome) {
                     LibraryBottomActionMenu(
                         visible = selectionMode,
                         onChangeCategoryClicked = viewModel::openChangeCategoryDialogForSelection,
                         onPersonalListsClicked = { showPersonalListsBatchSheet = true },
                         onMarkAsReadClicked = { viewModel.requestMarkSelectedRead(true) },
                         onMarkAsUnreadClicked = { viewModel.requestMarkSelectedRead(false) },
-                        // Downloads and migration both address a source that owns the files;
-                        // neither applies to a local library, so the row shows the shelf and
-                        // deletion actions instead.
                         onDownloadClicked = null,
-                        onDeleteClicked = viewModel::requestDeleteSelectedManga,
+                        onDeleteClicked = viewModel::requestDeleteSelectedManga.takeIf { isLocalSource },
                         onMigrateClicked = null,
                         deleteTint = MaterialTheme.colorScheme.error,
                     )
@@ -878,7 +864,7 @@ data class BrowseSourceScreen(
                     // Everything in the local library is browsed to be read, not to be discovered
                     // and shelved, so graying out the works already on a shelf just dims most of the
                     // grid for no gain. The shelf badge still tells them apart.
-                    dimInLibraryCovers = viewModel.source !is LocalSource,
+                    dimInLibraryCovers = !usesLocalVaultChrome,
                     onRefreshChapters = onRefreshChapters,
                     onImportLocalChapters = onImportLocalChapters,
                     localStorageUnavailable = localStorageUnavailable,
@@ -942,6 +928,8 @@ data class BrowseSourceScreen(
             PersonalListBatchPickerSheet(
                 store = viewModel.personalListStore,
                 title = stringResource(MR.strings.label_manga_count, selection.size),
+                listsOverride = personalLists.takeIf { isMiennaSource },
+                countsOverride = miennaPersonalListCounts.takeIf { isMiennaSource },
                 onDismissRequest = { showPersonalListsBatchSheet = false },
                 onConfirm = { listIds, note ->
                     if (listIds.isNotEmpty()) {
@@ -1141,6 +1129,7 @@ private fun LocalSourceControlBar(
     personalLists: List<PersonalList>,
     activePersonalListId: Long?,
     personalListCounts: Map<Long, Int>,
+    isMienna: Boolean = false,
     sort: SourceModelFilter.Sort.Selection?,
     dateAxis: LocalDateAxis?,
     availableDateAxes: List<LocalDateAxis>,
@@ -1187,6 +1176,7 @@ private fun LocalSourceControlBar(
                     personalLists = personalLists,
                     activePersonalListId = activePersonalListId,
                     personalListCounts = personalListCounts,
+                    isMienna = isMienna,
                     onPersonalListSelected = onPersonalListSelected,
                     onSelect = onBrowseModeSelected,
                 )
@@ -1219,6 +1209,7 @@ private fun LocalBrowseModeButtons(
     personalLists: List<PersonalList>,
     activePersonalListId: Long?,
     personalListCounts: Map<Long, Int>,
+    isMienna: Boolean = false,
     onPersonalListSelected: (Long?) -> Unit,
     onSelect: (LocalBrowseMode) -> Unit,
 ) {
@@ -1338,7 +1329,13 @@ private fun LocalBrowseModeButtons(
                             positionProvider = rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
                             tooltip = {
                                 PlainTooltip {
-                                    Text(stringResource(option.label))
+                                    Text(
+                                        if (isMienna && option == LocalBrowseMode.NOT_IN_LIBRARY) {
+                                            "电脑收藏"
+                                        } else {
+                                            stringResource(option.label)
+                                        },
+                                    )
                                 }
                             },
                             state = rememberTooltipState(),
@@ -1362,7 +1359,11 @@ private fun LocalBrowseModeButtons(
                                 ) {
                                     Icon(
                                         imageVector = option.iconVector(selected),
-                                        contentDescription = stringResource(option.label),
+                                        contentDescription = if (isMienna && option == LocalBrowseMode.NOT_IN_LIBRARY) {
+                                            "电脑收藏"
+                                        } else {
+                                            stringResource(option.label)
+                                        },
                                         modifier = Modifier.size(19.dp),
                                     )
                                 }

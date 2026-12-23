@@ -62,9 +62,14 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.size.Size
 import eu.kanade.presentation.components.DropdownMenu
+import eu.kanade.tachiyomi.data.coil.MiennaRemoteCover
 import eu.kanade.tachiyomi.data.manga.LocalFolder
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.data.mienna.MiennaChapterMemoKeys
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncMapper
+import eu.kanade.tachiyomi.source.mienna.isLocalLike
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import eu.kanade.tachiyomi.ui.manga.ChapterList
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import tachiyomi.domain.chapter.model.Chapter
@@ -137,7 +142,7 @@ fun partitionLocalChaptersByFolder(
     goodDoujinChapterIds: Set<Long>,
     chapterPersonalLists: Map<Long, List<PersonalList>> = emptyMap(),
 ): PartitionedLocalChapters {
-    if (!manga.isLocal() || chapters.isEmpty()) {
+    if (!manga.isLocalLike() || chapters.isEmpty()) {
         return PartitionedLocalChapters(
             folders = emptyList(),
             directChapters = chapters,
@@ -145,12 +150,19 @@ fun partitionLocalChaptersByFolder(
             folderByRepId = emptyMap(),
         )
     }
+    val isMienna = manga.isMienna()
+    fun extractFolderRel(item: ChapterList.Item): String? = if (isMienna) {
+        MiennaSyncMapper.readMemoString(item.chapter.memo, MiennaChapterMemoKeys.FOLDER_REL)
+    } else {
+        LocalFolderStore.extractFolderRelPath(manga.url, item.chapter.url)
+    }
+
     val folderMetaByRel = localFolders.associateBy { it.folderRelPath }
     val grouped = LinkedHashMap<String, MutableList<ChapterList.Item>>()
     val direct = ArrayList<ChapterList.Item>(chapters.size)
 
     for (item in chapters) {
-        val folderRel = LocalFolderStore.extractFolderRelPath(manga.url, item.chapter.url)
+        val folderRel = extractFolderRel(item)
         if (folderRel != null) {
             grouped.getOrPut(folderRel) { ArrayList() }.add(item)
         } else {
@@ -168,7 +180,7 @@ fun partitionLocalChaptersByFolder(
 
     val useTranslated = manga.displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
         manga.displayMode == Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
-    val coverManager = runCatching { Injekt.get<LocalCoverManager>() }.getOrNull()
+    val coverManager = if (isMienna) null else runCatching { Injekt.get<LocalCoverManager>() }.getOrNull()
 
     val groupByRel = LinkedHashMap<String, LocalFolderUiGroup>(grouped.size)
     for ((folderRel, items) in grouped) {
@@ -177,15 +189,34 @@ fun partitionLocalChaptersByFolder(
         val trans = meta?.translatedTitle?.trim()?.takeIf { it.isNotEmpty() }
         val display = if (useTranslated) trans ?: orig else orig
         val coverSourceChapter = items.minBy { it.chapter.sourceOrder }.chapter
-        val folderCoverUri = runCatching { coverManager?.findFolderCover(folderRel)?.uri }.getOrNull()
-        val coverModel: Any = folderCoverUri ?: LocalChapterCover(
-            chapterId = coverSourceChapter.id,
-            chapterUrl = coverSourceChapter.url,
-            version = LocalChapterCover.versionOf(
-                chapterVersion = coverSourceChapter.version,
-                dateUpload = coverSourceChapter.dateUpload,
-            ),
-        )
+        val folderCoverUri = if (isMienna) {
+            null
+        } else {
+            runCatching { coverManager?.findFolderCover(folderRel)?.uri }.getOrNull()
+        }
+        val coverModel: Any = if (isMienna) {
+            val remoteFolderId = meta?.id?.takeIf { it > 0L }
+                ?: MiennaSyncMapper.readMemoLong(coverSourceChapter.memo, MiennaChapterMemoKeys.FOLDER_ID)
+            if (remoteFolderId != null && remoteFolderId > 0L) {
+                MiennaRemoteCover.forFolder(remoteFolderId, meta?.customCoverUpdatedAt ?: 0L)
+            } else {
+                val remoteChId = MiennaSyncMapper.extractMiennaChapterId(coverSourceChapter.url) ?: 0L
+                val chCoverV = MiennaSyncMapper.readMemoLong(
+                    coverSourceChapter.memo,
+                    MiennaChapterMemoKeys.COVER_VERSION,
+                ) ?: 0L
+                MiennaRemoteCover.forChapter(remoteChId, chCoverV)
+            }
+        } else {
+            folderCoverUri ?: LocalChapterCover(
+                chapterId = coverSourceChapter.id,
+                chapterUrl = coverSourceChapter.url,
+                version = LocalChapterCover.versionOf(
+                    chapterVersion = coverSourceChapter.version,
+                    dateUpload = coverSourceChapter.dateUpload,
+                ),
+            )
+        }
         val mergedPersonalLists = LinkedHashMap<Long, PersonalList>()
         for (ep in items) {
             chapterPersonalLists[ep.chapter.id].orEmpty().forEach { pl ->
@@ -217,7 +248,7 @@ fun partitionLocalChaptersByFolder(
     val folderByRepId = HashMap<Long, LocalFolderUiGroup>(groupByRel.size)
 
     for (item in chapters) {
-        val folderRel = LocalFolderStore.extractFolderRelPath(manga.url, item.chapter.url)
+        val folderRel = extractFolderRel(item)
         if (folderRel == null) {
             topLevelItems.add(item)
         } else if (seenFolders.add(folderRel)) {

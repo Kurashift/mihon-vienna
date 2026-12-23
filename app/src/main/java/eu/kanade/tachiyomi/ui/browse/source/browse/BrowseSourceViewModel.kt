@@ -39,7 +39,15 @@ import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.manga.PersonalListItem
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
 import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
+import eu.kanade.tachiyomi.data.mienna.MiennaLanApiClient
+import eu.kanade.tachiyomi.data.mienna.MiennaRemoteStateReconciler
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncMapper
+import eu.kanade.tachiyomi.data.mienna.MiennaWorkSummaryDto
+import eu.kanade.tachiyomi.data.mienna.MiennaWorksQueryParams
+import eu.kanade.tachiyomi.data.mienna.toUiPersonalList
 import eu.kanade.tachiyomi.data.undo.UndoPillService
+import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.ui.manga.RandomGoodDoujinResult
@@ -153,6 +161,8 @@ class BrowseSourceViewModel(
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     val mangaCoverUpdateStore: MangaCoverUpdateStore = Injekt.get(),
     private val undoPill: UndoPillService = Injekt.get(),
+    private val miennaLanApiClient: MiennaLanApiClient = Injekt.get(),
+    private val miennaRemoteStateReconciler: MiennaRemoteStateReconciler = Injekt.get(),
 ) : StateViewModel<BrowseSourceViewModel.State>(State(Listing.valueOf(listingQuery))) {
 
     companion object {
@@ -189,6 +199,8 @@ class BrowseSourceViewModel(
     val events = Channel<Unit>()
 
     val source = sourceManager.getOrStub(sourceId)
+    val isMiennaSource: Boolean = source.isMienna()
+    val usesLocalVaultChrome: Boolean = source is LocalSource || isMiennaSource
 
     private val favoriteIdsInternal = MutableStateFlow<Set<Long>>(emptySet())
 
@@ -253,7 +265,7 @@ class BrowseSourceViewModel(
      * applying the online setting there would make newly shelved works vanish and render the
      * toggle inert.
      */
-    private val hideInLibraryItems = source !is LocalSource && sourcePreferences.hideInLibraryItems.get()
+    private val hideInLibraryItems = !usesLocalVaultChrome && sourcePreferences.hideInLibraryItems.get()
     val listingHidesFavorites: Boolean get() = hideInLibraryItems
 
     private var visibleSnapshotRefreshJob: Job? = null
@@ -285,8 +297,16 @@ class BrowseSourceViewModel(
     )
 
     private val dateAxisPreference: Preference<String> = preferenceStore.getString(
-        "browse_date_axis",
+        if (isMiennaSource) "browse_date_axis_mienna" else "browse_date_axis",
         LocalDateAxis.Imported.name,
+    )
+    private val miennaSortIndexPref: Preference<Int> = preferenceStore.getInt(
+        "mienna_browse_sort_index",
+        LocalSource.ORDER_BY_DATE,
+    )
+    private val miennaSortAscPref: Preference<Boolean> = preferenceStore.getBoolean(
+        "mienna_browse_sort_asc",
+        false,
     )
 
     /**
@@ -311,7 +331,12 @@ class BrowseSourceViewModel(
      */
     private val dateAxisAscendingPreferences: Map<LocalDateAxis, Preference<Boolean>> =
         LocalDateAxis.entries.associateWith { axis ->
-            preferenceStore.getBoolean("browse_date_axis_ascending_${axis.name}", false)
+            val key = if (isMiennaSource) {
+                "browse_date_axis_mienna_asc_${axis.name}"
+            } else {
+                "browse_date_axis_ascending_${axis.name}"
+            }
+            preferenceStore.getBoolean(key, false)
         }
 
     /**
@@ -363,7 +388,14 @@ class BrowseSourceViewModel(
             } else {
                 MarkFilter.decode(markFilterPreference.get())
             },
-            sort = (source as? LocalSource)?.orderBySelection,
+            sort = when {
+                source is LocalSource -> source.orderBySelection
+                isMiennaSource -> SourceModelFilter.Sort.Selection(
+                    index = miennaSortIndexPref.get(),
+                    ascending = miennaSortAscPref.get(),
+                )
+                else -> null
+            },
             dateAxis = runCatching { LocalDateAxis.valueOf(dateAxisPreference.get()) }
                 .getOrDefault(LocalDateAxis.Imported),
             dateDirections = dateAxisAscendingPreferences.mapValues { (_, preference) -> preference.get() },
@@ -386,11 +418,27 @@ class BrowseSourceViewModel(
         listControls.value = next
     }
 
+    private val miennaTotalCount = MutableStateFlow(0)
+    private val miennaProgressByUrl = MutableStateFlow<Map<String, MangaProgress>>(emptyMap())
+    private val miennaLastReadWorkUrl = MutableStateFlow<String?>(null)
+    private val miennaRemotePersonalLists = MutableStateFlow<List<PersonalList>>(emptyList())
+    private val miennaRemotePersonalListCounts = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    private val miennaPagingSources = ConcurrentHashMap.newKeySet<MiennaWorksPagingSource>()
+
     val readingFilter: StateFlow<ReadingFilter> = listControls
         .map { it.readingFilter }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, listControls.value.readingFilter)
-    val personalLists: StateFlow<List<PersonalList>> = personalListStore.lists
+    val personalLists: StateFlow<List<PersonalList>> = if (isMiennaSource) {
+        miennaRemotePersonalLists
+    } else {
+        personalListStore.lists
+    }
+    val personalListCounts: StateFlow<Map<Long, Int>> = if (isMiennaSource) {
+        miennaRemotePersonalListCounts
+    } else {
+        MutableStateFlow(emptyMap())
+    }
 
     val markFilter: StateFlow<MarkFilter> = listControls
         .map { it.markFilter }
@@ -454,7 +502,7 @@ class BrowseSourceViewModel(
 
     private val sortUiStateInternal: Flow<SortUiState> = combine(
         listControls,
-        state.map { servesWholeListing(it.listing) && it.listing !is Listing.Latest },
+        state.map { (servesWholeListing(it.listing) || isMiennaSource) && it.listing !is Listing.Latest },
     ) { controls, applies ->
         SortUiState(
             // Under the date key the direction shown (and used) is the date's own slot, never the
@@ -507,6 +555,25 @@ class BrowseSourceViewModel(
             // never reloaded behind an open detail page.
             rebuildIfListingChanged()
             refreshVisibleSnapshots()
+            if (isMiennaSource) {
+                refreshMiennaRemoteMetadata()
+            }
+        }
+    }
+
+    private suspend fun refreshMiennaRemoteMetadata() = coroutineScope {
+        launchIO {
+            runCatching { miennaLanApiClient.fetchPersonalLists() }
+                .onSuccess { list ->
+                    miennaRemotePersonalLists.value = list.map { it.toUiPersonalList() }
+                    miennaRemotePersonalListCounts.value = list.associate { it.id to it.itemCount.toInt() }
+                }
+        }
+        launchIO {
+            runCatching { miennaRemoteStateReconciler.syncRemoteHistoryToLocalDb() }
+        }
+        if (miennaPagingSources.isNotEmpty()) {
+            miennaPagingSources.forEach { it.invalidate() }
         }
     }
 
@@ -620,26 +687,42 @@ class BrowseSourceViewModel(
             ProgressContext(emptyMap(), emptyMap(), emptyMap()),
         )
 
-    // Exposed to the render layer so each visible card can look up progress/last-read state at
-    // draw time instead of baking it into the paged items (which would rebuild the whole list
-    // every time a chapter is read).
-    val progressContextState: StateFlow<ProgressContext> = progressContext
-
-    /**
-     * url -> manga id for every work of this source that has a row, chapter-bearing or not.
-     *
-     * Read from the shelf rather than derived from [progressSnapshot]: that snapshot comes from a
-     * query joining chapters, so a work whose chapters are not in the database yet - a folder
-     * that has never been opened - has no row there at all and would translate to nothing. The
-     * listing still shows it, so select-all, invert and the random pool each silently dropped it
-     * while the toolbar went on counting it.
-     *
-     * Filled by [refreshVisibleSnapshots], the same moment the progress snapshot is, so the two
-     * stay consistent with each other and with the listing they are matched against.
-     */
     private val mangaIdsByUrlInternal = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val mangaIdByUrl: StateFlow<Map<String, Long>> = mangaIdsByUrlInternal
 
+    // Exposed to the render layer so each visible card can look up progress/last-read state at
+    // draw time instead of baking it into the paged items (which would rebuild the whole list
+    // every time a chapter is read).
+    val progressContextState: StateFlow<ProgressContext> = if (isMiennaSource) {
+        combine(
+            progressContext,
+            miennaProgressByUrl,
+            miennaLastReadWorkUrl,
+            mangaIdsByUrlInternal,
+        ) { base, remoteByUrl, remoteLastUrl, idByUrl ->
+            val mergedByUrl = base.progressByUrl + remoteByUrl
+            val mergedById = HashMap(base.progressByMangaId)
+            for ((url, prog) in remoteByUrl) {
+                idByUrl[url]?.let { mid -> mergedById[mid] = prog }
+            }
+            val resolvedLastReadId = remoteLastUrl?.let { idByUrl[it] } ?: base.lastReadMangaId
+            base.copy(
+                progressByMangaId = mergedById,
+                progressByUrl = mergedByUrl,
+                lastReadMangaId = resolvedLastReadId,
+            )
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            ProgressContext(emptyMap(), emptyMap(), emptyMap()),
+        )
+    } else {
+        progressContext
+    }
+
+    /**
+     * url -> manga id for every work of this source that has a row, chapter-bearing or not.
+     */
     private val listingAndSnapshot: Flow<Pair<Listing, LocalListingSnapshot?>> = combine(
         state.map { it.listing }.distinctUntilChanged(),
         (source as? LocalSource)?.listingSnapshot ?: flowOf(null),
@@ -992,6 +1075,8 @@ class BrowseSourceViewModel(
                 }
             }
             .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    } else if (isMiennaSource) {
+        miennaTotalCount
     } else {
         MutableStateFlow(0)
     }
@@ -1412,86 +1497,155 @@ class BrowseSourceViewModel(
      * still decides which of them are shown, so a swap narrows the same loaded window instead of
      * dropping it and walking the pages again.
      */
-    val mangaPagerFlowFlow: StateFlow<Flow<PagingData<BrowseSourceUiModel>>> = combine(
-        state.map { it.listing }.distinctUntilChanged(),
-        appliedFilter.map { !clientFilterNarrows(it.readingFilter, it.markFilter) }
-            .distinctUntilChanged(),
-    ) { listing, placeholdersEnabled ->
-        listing to pagerFor(listing, placeholdersEnabled)
+    private fun currentMiennaWorksQuery(searchQuery: String? = null): MiennaWorksQueryParams {
+        val controls = listControls.value
+        val activeQuery = searchQuery ?: (state.value.listing as? Listing.Search)?.query
+        return MiennaBrowseMapper.toWorksQuery(
+            searchQuery = activeQuery,
+            readingFilter = controls.readingFilter,
+            markFilter = controls.markFilter,
+            sort = controls.sort,
+            dateAxis = controls.dateAxis,
+            dateDirections = controls.dateDirections,
+        )
     }
-        // Compared by identity on the pager flow, not on the pair: the listing's own equals cannot
-        // be relied on here (a listing carries a FilterList, whose equals is always false), so
-        // comparing pairs would call every re-emission a change. What matters is whether the flow
-        // underneath is the same one - if it is, the screen keeps the list it already has.
-        .distinctUntilChanged { old, new -> old.second === new.second }
-        .map { (listing, pagerFlow) ->
-            pagerFlow.map { pagingData ->
-                // Read per delivered page, not captured when the flow was built: the filters can
-                // change without the pager being swapped, and the pages that follow have to be
-                // mapped with the filters in force at that moment.
-                val applied = appliedFilter.value
-                val generation = listGeneration.value
-                val mapped = pagingData.map { manga ->
-                    BrowseSourceUiModel.Item(
-                        manga = manga,
-                        matchedChapter = manga.memo[LocalSource.MATCHED_CHAPTER_KEY]?.jsonPrimitive?.contentOrNull,
-                        listGeneration = generation,
-                    )
-                }.filter { model -> model.manga.matches(applied) }
-                // Date headers group runs of consecutive entries, so they only read as sections
-                // while the list really is ordered by date. Under any other sort the dates jump
-                // around and every entry would open its own header. The "recently updated" listing
-                // is excluded the same way: it orders by the chapters' recency, not by a date the
-                // headings could name.
-                //
-                // The ordering is what decides this, not which listing is shown: the separators
-                // used to be tied to the "recent" listing, which meant picking the date sort on
-                // its own showed no dates at all. The buckets read the axis the ordering uses -
-                // the import date, or whichever date the active filter gives the key - so a heading
-                // names the event the list is actually ordered by. Recent days stay separate and
-                // read relatively; older ones collapse into their month so a library spanning years
-                // does not become all headings.
-                //
-                // Read off the applied value rather than a copy of the sort state: [applied] is the
-                // one write's own result, so a filter change that moved the ordering off the date
-                // key is already reflected here. A stale copy made the headings outlive that move
-                // and put date separators back on a list ordered by title.
-                val dateKeyActive = applied.dateOrder != null
-                if (source is LocalSource &&
-                    dateKeyActive &&
-                    listing !is Listing.Latest
-                ) {
-                    // Only where the axis ordering was actually applied. A local search is paged
-                    // rather than served whole, so it keeps the source's own import-date order -
-                    // and its headings have to name that date, not the axis the filter would have
-                    // given the library list.
-                    val ordering = applied.dateOrder.takeIf { servesWholeListing(listing) }
-                    val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
-                    mapped.insertSeparators<BrowseSourceUiModel.Item, BrowseSourceUiModel> { before, after ->
-                        val next = after ?: return@insertSeparators null
-                        val nextBucket = dateHeaderBucket(
-                            dateAxisValueOf(next.manga, ordering, applied),
-                            today,
-                        )
-                        val beforeBucket = before?.let {
-                            dateHeaderBucket(dateAxisValueOf(it.manga, ordering, applied), today)
-                        }
-                        if (nextBucket != beforeBucket) {
-                            BrowseSourceUiModel.Header(nextBucket, generation)
-                        } else {
-                            null
+
+    private fun buildMiennaPager(query: MiennaWorksQueryParams): Flow<PagingData<Manga>> {
+        val miennaSource = source as MiennaLanSource
+        return Pager(
+            PagingConfig(
+                pageSize = MiennaLanSource.PAGE_SIZE,
+                initialLoadSize = MiennaLanSource.PAGE_SIZE,
+                enablePlaceholders = false,
+            ),
+        ) {
+            MiennaWorksPagingSource(
+                apiClient = miennaLanApiClient,
+                miennaSource = miennaSource,
+                networkToLocalManga = networkToLocalManga,
+                query = query,
+                onPageLoaded = { resp, resolved ->
+                    miennaTotalCount.value = resp.total.toInt()
+                    miennaLastReadWorkUrl.value = resp.latestOpenedWorkId?.let { "/api/v1/works/$it" }
+                    if (resp.items.isNotEmpty()) {
+                        miennaProgressByUrl.update { prev ->
+                            val next = HashMap(prev)
+                            for (w in resp.items) {
+                                next["/api/v1/works/${w.id}"] = MiennaBrowseMapper.workSummaryToMangaProgress(w)
+                            }
+                            next
                         }
                     }
-                } else {
-                    mapped.map<BrowseSourceUiModel.Item, BrowseSourceUiModel> { it }
+                    if (resolved.isNotEmpty()) {
+                        mangaIdsByUrlInternal.update { prev ->
+                            val next = HashMap(prev)
+                            for (m in resolved) {
+                                next[m.url] = m.id
+                            }
+                            next
+                        }
+                    }
+                },
+            ).also {
+                miennaPagingSources += it
+            }
+        }.flow.cachedIn(viewModelScope)
+    }
+
+    val mangaPagerFlowFlow: StateFlow<Flow<PagingData<BrowseSourceUiModel>>> = if (isMiennaSource) {
+        combine(
+            state.map { (it.listing as? Listing.Search)?.query.orEmpty().trim() }.distinctUntilChanged(),
+            listControls,
+        ) { queryText, controls ->
+            MiennaBrowseMapper.toWorksQuery(
+                searchQuery = queryText,
+                readingFilter = controls.readingFilter,
+                markFilter = controls.markFilter,
+                sort = controls.sort,
+                dateAxis = controls.dateAxis,
+                dateDirections = controls.dateDirections,
+            )
+        }
+            .distinctUntilChanged()
+            .map { worksQuery ->
+                miennaPagingSources.clear()
+                buildMiennaPager(worksQuery).map { pagingData ->
+                    val generation = listGeneration.value
+                    pagingData.map<Manga, BrowseSourceUiModel> { manga ->
+                        val summary = eu.kanade.tachiyomi.data.mienna.MiennaRemoteCatalogCache.getWorkByUrl(manga.url)
+                        BrowseSourceUiModel.Item(
+                            manga = manga,
+                            matchedChapter = summary?.matchedChapterTitle,
+                            listGeneration = generation,
+                        )
+                    }
                 }
             }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.Eagerly,
+                emptyFlow(),
+            )
+    } else {
+        combine(
+            state.map { it.listing }.distinctUntilChanged(),
+            appliedFilter.map { !clientFilterNarrows(it.readingFilter, it.markFilter) }
+                .distinctUntilChanged(),
+        ) { listing, placeholdersEnabled ->
+            listing to pagerFor(listing, placeholdersEnabled)
         }
-        .stateIn(
-            viewModelScope,
-            SharingStarted.Eagerly,
-            emptyFlow(),
-        )
+            // Compared by identity on the pager flow, not on the pair: the listing's own equals cannot
+            // be relied on here (a listing carries a FilterList, whose equals is always false), so
+            // comparing pairs would call every re-emission a change. What matters is whether the flow
+            // underneath is the same one - if it is, the screen keeps the list it already has.
+            .distinctUntilChanged { old, new -> old.second === new.second }
+            .map { (listing, pagerFlow) ->
+                pagerFlow.map { pagingData ->
+                    // Read per delivered page, not captured when the flow was built: the filters can
+                    // change without the pager being swapped, and the pages that follow have to be
+                    // mapped with the filters in force at that moment.
+                    val applied = appliedFilter.value
+                    val generation = listGeneration.value
+                    val mapped = pagingData.map { manga ->
+                        BrowseSourceUiModel.Item(
+                            manga = manga,
+                            matchedChapter = manga.memo[LocalSource.MATCHED_CHAPTER_KEY]?.jsonPrimitive?.contentOrNull,
+                            listGeneration = generation,
+                        )
+                    }.filter { model -> model.manga.matches(applied) }
+                    val dateKeyActive = applied.dateOrder != null
+                    if (source is LocalSource &&
+                        dateKeyActive &&
+                        listing !is Listing.Latest
+                    ) {
+                        val ordering = applied.dateOrder.takeIf { servesWholeListing(listing) }
+                        val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+                        mapped.insertSeparators<BrowseSourceUiModel.Item, BrowseSourceUiModel> { before, after ->
+                            val next = after ?: return@insertSeparators null
+                            val nextBucket = dateHeaderBucket(
+                                dateAxisValueOf(next.manga, ordering, applied),
+                                today,
+                            )
+                            val beforeBucket = before?.let {
+                                dateHeaderBucket(dateAxisValueOf(it.manga, ordering, applied), today)
+                            }
+                            if (nextBucket != beforeBucket) {
+                                BrowseSourceUiModel.Header(nextBucket, generation)
+                            } else {
+                                null
+                            }
+                        }
+                    } else {
+                        mapped.map<BrowseSourceUiModel.Item, BrowseSourceUiModel> { it }
+                    }
+                }
+            }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.Eagerly,
+                emptyFlow(),
+            )
+    }
 
     /**
      * The column count the listing shares with the library, as the live state a pinch writes to.
@@ -1555,11 +1709,16 @@ class BrowseSourceViewModel(
         // stored ordering, since that is what serves the title list.
         val sortingByTitle = follow == DateFollow.DropToTitle
         if (sortingByTitle) {
-            local?.setOrderByIndex(LocalSource.ORDER_BY_TITLE)
+            if (local != null) {
+                local.setOrderByIndex(LocalSource.ORDER_BY_TITLE)
+            } else if (isMiennaSource) {
+                miennaSortIndexPref.set(LocalSource.ORDER_BY_TITLE)
+            }
         }
         val nextSort = when {
             !sortingByTitle -> sort
-            else -> local?.orderBySelection ?: sort?.copy(index = LocalSource.ORDER_BY_TITLE)
+            local != null -> local.orderBySelection
+            else -> sort?.copy(index = LocalSource.ORDER_BY_TITLE)
         }
         val nextDate = (follow as? DateFollow.MoveTo)?.axis ?: current.dateAxis
         updateListControls {
@@ -1574,9 +1733,11 @@ class BrowseSourceViewModel(
     }
 
     fun setLocalListFilter(filter: MarkFilter) {
-        if (source !is LocalSource) return
+        if (!usesLocalVaultChrome) return
         setMarkFilter(filter)
-        setListing(Listing.Popular)
+        if (source is LocalSource) {
+            setListing(Listing.Popular)
+        }
     }
 
     /**
@@ -1605,51 +1766,58 @@ class BrowseSourceViewModel(
      * source's single stored direction.
      */
     fun setLocalSortKey(index: Int): SortChange? {
-        val local = source as? LocalSource ?: return null
         val controls = listControls.value
         val current = controls.sort ?: return null
         if (current.index == index) return null
+        if (isMiennaSource) {
+            return if (index == LocalSource.ORDER_BY_DATE) {
+                val ascending = axisAscending(controls.dateAxis)
+                miennaSortIndexPref.set(index)
+                updateListControls { it.copy(sort = current.copy(index = index)) }
+                listGeneration.update { it + 1 }
+                SortChange(index, ascending, controls.dateAxis)
+            } else {
+                val ascending = miennaSortAscPref.get()
+                miennaSortIndexPref.set(index)
+                updateListControls { it.copy(sort = SourceModelFilter.Sort.Selection(index, ascending)) }
+                listGeneration.update { it + 1 }
+                SortChange(index, ascending, null)
+            }
+        }
+        val local = source as? LocalSource ?: return null
         return if (index == LocalSource.ORDER_BY_DATE) {
-            // The date key's direction is the date's own slot, so the source's stored direction is
-            // left untouched - it belongs to 标题 and 篇数, and writing the date's direction into it
-            // would turn the title list around behind the reader's back.
             val ascending = axisAscending(controls.dateAxis)
             applyLocalSortIndexOnly(local, index, ascending)
             SortChange(index, ascending, controls.dateAxis)
         } else {
-            // Leaving the date key: the source resumes the direction it holds. A date direction
-            // must not leak onto 标题 or 篇数 either.
             val ascending = local.orderBySelection.ascending
             applyLocalSort(local, index, ascending)
             SortChange(index, ascending, null)
         }
     }
 
-    /**
-     * Picks the date the date key orders by. Re-picking the one already chosen changes nothing.
-     *
-     * Selecting a date also selects the date key. The date is only reachable through the menu, so a
-     * reader on 标题 or 篇数 who opens the dates and picks one is asking to order by date - and
-     * requiring the key to be set first left that tap doing nothing at all.
-     *
-     * This is the only way the choice changes deliberately. [applyFilters] is the only way it
-     * changes otherwise, and only when a filter has made the chosen date wrong or out of place.
-     */
     fun setLocalDateAxis(axis: LocalDateAxis): SortChange? {
-        val local = source as? LocalSource ?: return null
         val controls = listControls.value
         val current = controls.sort ?: return null
-        // The menu only offers the available dates, so this guards against a stale tap rather than
-        // against the reader asking for something they were not shown.
         if (axis !in controls.availableDates) return null
         val changingKey = current.index != LocalSource.ORDER_BY_DATE
         if (!changingKey && controls.dateAxis == axis) return null
+        if (isMiennaSource) {
+            setDateAxis(axis)
+            if (changingKey) {
+                miennaSortIndexPref.set(LocalSource.ORDER_BY_DATE)
+                updateListControls { it.copy(sort = current.copy(index = LocalSource.ORDER_BY_DATE)) }
+            }
+            listGeneration.update { it + 1 }
+            return SortChange(
+                index = LocalSource.ORDER_BY_DATE,
+                ascending = axisAscending(axis),
+                dateAxis = axis,
+            )
+        }
+        val local = source as? LocalSource ?: return null
         setDateAxis(axis)
         if (changingKey) {
-            // Selecting a date also selects the date key: the date is only reachable through the
-            // menu, so a reader on 标题 or 篇数 picking one is asking to order by date - and
-            // requiring the key to be set first left that tap doing nothing at all. One write
-            // covers both changes, so the list is rebuilt once, in its final order.
             local.setOrderBy(LocalSource.ORDER_BY_DATE, current.ascending)
             updateListControls { it.copy(sort = local.orderBySelection) }
             listGeneration.update { it + 1 }
@@ -1664,24 +1832,27 @@ class BrowseSourceViewModel(
         )
     }
 
-    /**
-     * Flips the ordering direction of the local library.
-     *
-     * On the date key the flip belongs to the chosen date, not to the source's stored direction: the
-     * source's date ordering is the import date, so writing the flip there while another date is in
-     * use would turn the reader's import-date order upside down behind their back. Only the import
-     * date's flip reaches the source.
-     */
     fun toggleLocalSortDirection(): SortChange? {
-        val local = source as? LocalSource ?: return null
         val controls = listControls.value
         val current = controls.sort ?: return null
+        if (isMiennaSource) {
+            if (current.index != LocalSource.ORDER_BY_DATE) {
+                val flipped = !current.ascending
+                miennaSortAscPref.set(flipped)
+                updateListControls { it.copy(sort = current.copy(ascending = flipped)) }
+                listGeneration.update { it + 1 }
+                return SortChange(current.index, flipped, null)
+            }
+            val axis = controls.dateAxis
+            val flipped = !axisAscending(axis)
+            setAxisAscending(axis, flipped)
+            return SortChange(current.index, flipped, axis)
+        }
+        val local = source as? LocalSource ?: return null
         if (current.index != LocalSource.ORDER_BY_DATE) {
             applyLocalSort(local, current.index, !current.ascending)
             return SortChange(current.index, !current.ascending, null)
         }
-        // Every date flips its own slot, the import date included: the source's direction is the
-        // title list's and flipping the date must not reach it.
         val axis = controls.dateAxis
         val flipped = !axisAscending(axis)
         setAxisAscending(axis, flipped)
@@ -2207,12 +2378,17 @@ class BrowseSourceViewModel(
                 val manga = runCatching { mangaRepository.getMangaByIdOrNull(mangaId) }.getOrNull()
                     ?: return@forEach
                 setReadStatus.await(manga = manga, read = read)
+                if (manga.source == MiennaLanSource.ID) {
+                    val workId = MiennaSyncMapper.extractMiennaWorkId(manga.url)
+                    if (workId != null) {
+                        runCatching { miennaLanApiClient.setWorkReadState(workId, read) }
+                    }
+                }
             }
             clearSelection()
-            // The reading filter matches against the progress snapshot, which is otherwise only
-            // reread when the screen is shown again. Without this the marked works keep their old
-            // read state - a work marked unread while the 看完 filter is on stays in the list, and
-            // a work marked read under 剩余 stays out - until the reader leaves and comes back.
+            if (isMiennaSource) {
+                miennaPagingSources.forEach { it.invalidate() }
+            }
             refreshVisibleSnapshots()
         }
     }
@@ -2562,6 +2738,16 @@ class BrowseSourceViewModel(
      * the filtered list is empty.
      */
     suspend fun getRandomLocalMangaId(): Long? {
+        if (isMiennaSource) {
+            val miennaSource = source as? MiennaLanSource ?: return null
+            val req = MiennaBrowseMapper.toRandomPickRequest(
+                pool = "filtered",
+                worksQuery = currentMiennaWorksQuery(),
+            )
+            val picked = withIOContext { runCatching { miennaLanApiClient.pickRandom(req) }.getOrNull() }
+                ?: return null
+            return resolvePickedMiennaMangaId(miennaSource, picked.workId, picked.workTitle)
+        }
         val local = source as? LocalSource ?: return null
         val filteredUrls = currentFilteredMangaUrls(local).filter { localListingSnapshot.value.chapterCounts[it] != 0L }
         if (filteredUrls.isEmpty()) return null
@@ -2583,6 +2769,20 @@ class BrowseSourceViewModel(
      * the caller can show the right message.
      */
     internal suspend fun getRandomGoodDoujinManga(): RandomGoodDoujinResult {
+        if (isMiennaSource) {
+            val miennaSource = source as? MiennaLanSource ?: return RandomGoodDoujinResult(false, null)
+            val req = MiennaBrowseMapper.toRandomPickRequest(
+                pool = "good_doujin",
+                worksQuery = currentMiennaWorksQuery(),
+            )
+            val picked = withIOContext { runCatching { miennaLanApiClient.pickRandom(req) }.getOrNull() }
+                ?: return RandomGoodDoujinResult(hasEntries = false, mangaId = null)
+            val mangaId = resolvePickedMiennaMangaId(miennaSource, picked.workId, picked.workTitle)
+            return RandomGoodDoujinResult(
+                hasEntries = picked.candidateWorks > 0 || mangaId != null,
+                mangaId = mangaId,
+            )
+        }
         val markedMangaIds = goodDoujinStore.marks.value
             .map { it.mangaId }
             .distinct()
@@ -2697,12 +2897,39 @@ class BrowseSourceViewModel(
         }
     }
 
+    private suspend fun resolvePickedMiennaMangaId(
+        miennaSource: MiennaLanSource,
+        workId: Long,
+        workTitle: String,
+    ): Long? = withIOContext {
+        val url = "/api/v1/works/$workId"
+        mangaRepository.getMangaByUrlAndSourceId(url, MiennaLanSource.ID)?.id
+            ?: networkToLocalManga(
+                Manga.create().copy(
+                    source = MiennaLanSource.ID,
+                    url = url,
+                    title = workTitle.ifBlank { "Mienna PC #$workId" },
+                    thumbnailUrl = miennaSource.buildWorkCoverUrl(workId, 0L),
+                    status = eu.kanade.tachiyomi.source.model.SManga.UNKNOWN.toLong(),
+                ),
+            ).id
+    }
+
     fun addSelectedMangaToPersonalLists(targetListIds: Set<Long>, note: String) {
         val selected = selectionInternal.value
         if (selected.isEmpty() || targetListIds.isEmpty()) return
         clearSelection()
         viewModelScope.launchIO {
-            personalListStore.addMangasToLists(selected, targetListIds, note)
+            if (isMiennaSource) {
+                for (mangaId in selected) {
+                    val manga = mangaRepository.getMangaByIdOrNull(mangaId) ?: continue
+                    val workId = MiennaSyncMapper.extractMiennaWorkId(manga.url) ?: continue
+                    runCatching { miennaLanApiClient.setWorkPersonalLists(workId, targetListIds.toList()) }
+                }
+                refreshMiennaRemoteMetadata()
+            } else {
+                personalListStore.addMangasToLists(selected, targetListIds, note)
+            }
         }
     }
 

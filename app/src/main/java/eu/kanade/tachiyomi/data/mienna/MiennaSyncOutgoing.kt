@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
+import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.history.model.PermanentReadingRecord
 import tachiyomi.domain.manga.model.Manga
@@ -27,7 +28,20 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
     val clientId = preferences.getOrCreateClientId()
     val coverBytesByHash = HashMap<String, ByteArray>()
 
+    val localWorkRelPaths = allMangas
+        .asSequence()
+        .filter { it.source == LocalSource.ID }
+        .map { MiennaSyncMapper.normalizeRelPath(it.url) }
+        .filter { it.isNotEmpty() }
+        .toHashSet()
+
     val works = allMangas.mapNotNull { manga ->
+        if (manga.source == MiennaLanSource.ID) {
+            val workRel = resolveMangaIdentity(manga)?.relPath.orEmpty()
+            if (MiennaDualLibraryGuardrails.shouldSkipMiennaWorkOutgoing(workRel, localWorkRelPaths)) {
+                return@mapNotNull null
+            }
+        }
         buildOutgoingWorkDelta(manga, since, coverBytesByHash)
     }
 
@@ -77,6 +91,20 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         }
     }
 
+    val localChapterLastReadAtByRel = HashMap<String, Long>()
+    for (ch in allChapters) {
+        val parent = mangaById[ch.mangaId] ?: continue
+        if (parent.source != LocalSource.ID) continue
+        val norm = MiennaSyncMapper.normalizeRelPath(ch.url)
+        if (norm.isEmpty()) continue
+        val hist = historyByChapterId[ch.id]
+        val ts = maxOf(hist?.lastReadAt ?: 0L, ch.markedReadAt)
+        val prev = localChapterLastReadAtByRel[norm]
+        if (prev == null || ts > prev) {
+            localChapterLastReadAtByRel[norm] = ts
+        }
+    }
+
     val chapters = ArrayList<ChapterSyncDelta>()
     val durations = ArrayList<DurationBucketSyncRecord>()
     val chapterById = HashMap<Long, Chapter>(allChapters.size)
@@ -87,6 +115,15 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         val identity = resolveChapterIdentity(chapter, parentManga) ?: continue
         val hist = historyByChapterId[chapter.id]
         val lastReadAt = maxOf(hist?.lastReadAt ?: 0L, chapter.markedReadAt)
+        if (parentManga.source == MiennaLanSource.ID &&
+            MiennaDualLibraryGuardrails.shouldSkipMiennaChapterOutgoing(
+                chapterRelPath = identity.relPath,
+                miennaLastReadAtMs = lastReadAt,
+                localChapterLastReadAtByRel = localChapterLastReadAtByRel,
+            )
+        ) {
+            continue
+        }
 
         var customCoverHash: String? = null
         if (parentManga.source == LocalSource.ID) {

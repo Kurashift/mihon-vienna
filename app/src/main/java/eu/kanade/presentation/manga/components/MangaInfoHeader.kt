@@ -112,6 +112,7 @@ import eu.kanade.presentation.components.updateSelectableTitle
 import eu.kanade.presentation.mylists.PersonalListBadgeRow
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.source.mienna.isLocalLike
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import kotlinx.datetime.TimeZone
@@ -156,7 +157,7 @@ fun MangaInfoBox(
     sourceNameOverride: String? = null,
 ) {
     val context = LocalContext.current
-    val isLocalSource = remember(manga.source) { manga.isLocal() }
+    val isLocalSource = remember(manga.source) { manga.isLocalLike() }
     val coverRequest = remember(context, manga, isLocalSource, coverModelOverride, coverCacheKey) {
         ImageRequest.Builder(context)
             .data(coverModelOverride ?: manga)

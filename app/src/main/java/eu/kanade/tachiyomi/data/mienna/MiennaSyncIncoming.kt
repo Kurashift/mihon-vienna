@@ -566,9 +566,14 @@ internal suspend fun MiennaSyncService.applyServerChapters(
     coverDownloader: (String) -> ByteArray?,
     unmatched: MutableList<UnmatchedSyncItem>,
 ): ChapterApplyResult {
+    val localChapterRelPaths = HashSet<String>()
     val byKey = HashMap<String, MutableList<Chapter>>()
     for (chapter in localChapters) {
         val parent = mangaById[chapter.mangaId] ?: continue
+        if (parent.source == LocalSource.ID) {
+            val normLocal = MiennaSyncMapper.normalizeRelPath(chapter.url)
+            if (normLocal.isNotEmpty()) localChapterRelPaths.add(normLocal)
+        }
         val identity = resolveChapterIdentity(chapter, parent)
         if (identity != null) {
             if (identity.syncUid.isNotEmpty()) {
@@ -772,13 +777,20 @@ internal suspend fun MiennaSyncService.applyServerChapters(
                     ),
                 )
                 decision?.historyLastReadAt?.let { ts ->
-                    historyUpdates.add(
-                        HistoryUpdate(
-                            chapterId = chapter.id,
-                            readAt = Date(ts),
-                            sessionReadDuration = 0L,
-                        ),
-                    )
+                    val suppressDuplicateMiennaHistory = parent?.source == MiennaLanSource.ID &&
+                        MiennaDualLibraryGuardrails.shouldSuppressMiennaHistoryWrite(
+                            chapterRelPath = normRel,
+                            localChapterRelPaths = localChapterRelPaths,
+                        )
+                    if (!suppressDuplicateMiennaHistory) {
+                        historyUpdates.add(
+                            HistoryUpdate(
+                                chapterId = chapter.id,
+                                readAt = Date(ts),
+                                sessionReadDuration = 0L,
+                            ),
+                        )
+                    }
                 }
                 if (decision?.hideHistory == true) {
                     hist?.historyId?.let(historyIdsToHide::add)

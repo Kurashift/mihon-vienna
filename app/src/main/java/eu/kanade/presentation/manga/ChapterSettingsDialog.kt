@@ -32,6 +32,7 @@ import eu.kanade.domain.manga.model.downloadedFilter
 import eu.kanade.presentation.components.TabbedDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
 import eu.kanade.tachiyomi.data.manga.PersonalList
+import eu.kanade.tachiyomi.source.mienna.isLocalLike
 import eu.kanade.tachiyomi.ui.manga.ChapterScope
 import tachiyomi.core.common.preference.TriState
 import tachiyomi.domain.manga.model.Manga
@@ -75,7 +76,7 @@ fun ChapterSettingsDialog(
     val downloadedOnly = remember { Injekt.get<BasePreferences>().downloadedOnly.get() }
     val basePreferences = remember { Injekt.get<BasePreferences>() }
     val chapterCoversEnabled = remember { basePreferences.localChapterCoversEnabled.get() }
-    val chapterLayoutAvailable = manga?.isLocal() == true && chapterCoversEnabled
+    val chapterLayoutAvailable = manga?.isLocalLike() == true && chapterCoversEnabled
     var chapterCoverGridEnabled by remember {
         mutableStateOf(basePreferences.localChapterCoverGridEnabled.get())
     }
@@ -113,7 +114,7 @@ fun ChapterSettingsDialog(
                 0 -> {
                     DisplayPage(
                         displayMode = manga?.displayMode ?: 0,
-                        isLocal = manga?.isLocal() ?: false,
+                        isLocal = manga?.isLocalLike() ?: false,
                         chapterLayoutAvailable = chapterLayoutAvailable,
                         chapterCoverGridEnabled = chapterCoverGridEnabled,
                         onChapterLayoutChanged = { grid ->
@@ -127,13 +128,13 @@ fun ChapterSettingsDialog(
                     SortPage(
                         sortingMode = manga?.sorting ?: 0,
                         sortDescending = manga?.sortDescending() ?: false,
-                        isLocal = manga?.isLocal() ?: true,
+                        isLocal = manga?.isLocalLike() ?: true,
                         onItemSelected = onSortModeChanged,
                     )
                 }
                 2 -> {
                     FilterPage(
-                        isLocal = manga?.isLocal() ?: false,
+                        isLocal = manga?.isLocalLike() ?: false,
                         chapterScope = chapterScope,
                         personalLists = personalLists,
                         onChapterScopeChanged = onChapterScopeChanged,
