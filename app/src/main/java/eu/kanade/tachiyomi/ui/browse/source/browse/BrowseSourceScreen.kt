@@ -946,7 +946,6 @@ data class BrowseSourceScreen(
                 onConfirm = { listIds, note ->
                     if (listIds.isNotEmpty()) {
                         viewModel.addSelectedMangaToPersonalLists(listIds, note)
-                        context.toast(MR.strings.personal_list_updated)
                     }
                 },
             )

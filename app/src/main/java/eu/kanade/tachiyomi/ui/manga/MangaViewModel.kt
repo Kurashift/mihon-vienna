@@ -1885,10 +1885,9 @@ class MangaViewModel(
                         .markLocalDirtyAndScheduleSync()
                 }
                 logcat(LogPriority.DEBUG) { "Updated folder cover ${saved.uri} for $folderRelPath" }
-                withUIContext { context.toast("已更新合集封面") }
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e) { "Failed to update folder cover for $folderRelPath" }
-                withUIContext { context.toast("更新合集封面失败") }
+                withUIContext { context.toast(MR.strings.local_folder_cover_update_failed) }
             }
         }
     }
@@ -1913,7 +1912,7 @@ class MangaViewModel(
                 )
                 val bytes = coverFile?.takeIf { it.isFile }?.readBytes()
                 if (bytes == null || bytes.isEmpty()) {
-                    withUIContext { context.toast("未能读取该话封面") }
+                    withUIContext { context.toast(MR.strings.local_folder_cover_read_chapter_failed) }
                     return@launchIO
                 }
                 val coverManager = Injekt.get<tachiyomi.source.local.image.LocalCoverManager>()
@@ -1933,10 +1932,9 @@ class MangaViewModel(
                         .markLocalDirtyAndScheduleSync()
                 }
                 logcat(LogPriority.DEBUG) { "Updated folder cover from chapter ${chapter.url} -> ${saved.uri}" }
-                withUIContext { context.toast("已设为合集封面") }
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e) { "Failed to set folder cover from chapter ${chapter.url}" }
-                withUIContext { context.toast("设置合集封面失败") }
+                withUIContext { context.toast(MR.strings.local_folder_cover_set_failed) }
             }
         }
     }
@@ -1959,7 +1957,6 @@ class MangaViewModel(
                 Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
                     .markLocalDirtyAndScheduleSync()
             }
-            withUIContext { context.toast("已还原合集默认封面") }
         }
     }
 
