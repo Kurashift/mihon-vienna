@@ -583,6 +583,13 @@ class BrowseSourceViewModel(
         }
     }
 
+    fun onMiennaPairingChanged() {
+        if (!isMiennaSource) return
+        viewModelScope.launchIO {
+            refreshMiennaRemoteMetadata()
+        }
+    }
+
     fun onScreenHidden() {
         screenVisible.value = false
         visibleSnapshotRefreshJob?.cancel()

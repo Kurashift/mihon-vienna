@@ -1,6 +1,10 @@
 package eu.kanade.tachiyomi.ui.browse.source.browse
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -89,6 +93,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -119,6 +124,8 @@ import eu.kanade.presentation.components.rememberTransientNoticeState
 import eu.kanade.presentation.manga.DuplicateMangaDialog
 import eu.kanade.presentation.manga.LocalLibraryChapterTitleTranslationsHost
 import eu.kanade.presentation.manga.components.LibraryBottomActionMenu
+import eu.kanade.presentation.more.settings.screen.MiennaQrScannerDialog
+import eu.kanade.presentation.more.settings.screen.SingleCodeInputDialog
 import eu.kanade.presentation.mylists.PersonalListBatchPickerSheet
 import eu.kanade.presentation.mylists.accentColor
 import eu.kanade.presentation.mylists.imageVector
@@ -128,6 +135,7 @@ import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferJob
 import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
+import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
 import eu.kanade.tachiyomi.source.mienna.isMienna
@@ -431,8 +439,68 @@ data class BrowseSourceScreen(
         val miennaLanUrl by miennaPreferences.baseUrl.collectAsState()
         val miennaLanToken by miennaPreferences.bearerToken.collectAsState()
         val miennaLanPaired = miennaLanUrl.isNotBlank() && miennaLanToken.isNotBlank()
+        val isMiennaUnpaired = isMiennaSource && !miennaLanPaired
         val miennaActiveChannel by miennaSyncService.activeSyncChannel.collectAsStateWithLifecycle()
         val miennaShareState by miennaLanServer.state.collectAsStateWithLifecycle()
+        var showMiennaQrScanner by remember { mutableStateOf(false) }
+        var showMiennaPairDialog by remember { mutableStateOf(false) }
+        var isMiennaVerifying by remember { mutableStateOf(false) }
+        var lastMiennaPairingKey by remember {
+            mutableStateOf(
+                if (miennaLanPaired) miennaLanUrl to miennaLanToken else null,
+            )
+        }
+
+        val miennaCameraPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            if (granted) {
+                showMiennaQrScanner = true
+            } else {
+                context.toast(MR.strings.mienna_camera_permission_denied)
+            }
+        }
+
+        fun openMiennaQrScanner() {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                showMiennaQrScanner = true
+            } else {
+                miennaCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+
+        fun verifyMiennaPair() {
+            if (isMiennaVerifying || !miennaPreferences.isConfigured()) return
+            scope.launch {
+                isMiennaVerifying = true
+                runCatching { miennaSyncService.verifyPair() }
+                    .onSuccess { res ->
+                        context.toast(context.stringResource(MR.strings.mienna_connected_to, res.deviceName))
+                    }
+                    .onFailure { err ->
+                        context.toast(
+                            context.stringResource(
+                                MR.strings.mienna_connection_failed,
+                                err.message ?: err.javaClass.simpleName,
+                            ),
+                        )
+                    }
+                isMiennaVerifying = false
+            }
+        }
+
+        LaunchedEffect(isMiennaSource, miennaLanPaired, miennaLanUrl, miennaLanToken) {
+            if (!isMiennaSource) return@LaunchedEffect
+            val currentKey = if (miennaLanPaired) miennaLanUrl to miennaLanToken else null
+            if (currentKey != null && currentKey != lastMiennaPairingKey) {
+                viewModel.onMiennaPairingChanged()
+            }
+            lastMiennaPairingKey = currentKey
+        }
         val localSyncMenuState = when {
             miennaActiveChannel != null -> LocalSyncMenuState.SYNCING
             miennaCloudEnabled ||
@@ -488,6 +556,7 @@ data class BrowseSourceScreen(
                         onOpenMultiDeviceSync = {
                             navigator.push(SettingsScreen(SettingsScreen.Destination.Mienna))
                         }.takeIf { usesLocalVaultChrome },
+                        hideListingActions = isMiennaUnpaired,
                         onClearHistoryClick = { viewModel.setDialog(BrowseSourceViewModel.Dialog.ClearHistory) },
                         onSearch = viewModel::search,
                         selectedCount = selection.size,
@@ -511,134 +580,136 @@ data class BrowseSourceScreen(
                         },
                     )
 
-                    if (usesLocalVaultChrome && (!isMiennaSource || miennaLanPaired)) {
-                        val displayedListing = (state.listing as? Listing.Search)
-                            ?.takeIf { !it.query.isNullOrBlank() }
-                            ?.previousListing
-                            ?: state.listing
-                        val displayedQuery = (displayedListing as? Listing.Search)?.query
-                        val localBrowseMode = when {
-                            displayedListing == Listing.Latest -> LocalBrowseMode.CUSTOM
-                            !displayedQuery.isNullOrBlank() -> LocalBrowseMode.CUSTOM
-                            else -> when (markFilter) {
-                                MarkFilter.NONE -> LocalBrowseMode.ALL
-                                is MarkFilter.PERSONAL_LIST -> LocalBrowseMode.FLAGGED
-                                MarkFilter.GOOD_DOUJIN -> LocalBrowseMode.GOOD_DOUJIN
-                                MarkFilter.NOT_IN_LIBRARY -> LocalBrowseMode.NOT_IN_LIBRARY
-                            }
-                        }
-                        val announceFilters: (ReadingFilter, MarkFilter) -> Unit = { reading, mark ->
-                            val active = buildList {
-                                if (reading != ReadingFilter.ALL) {
-                                    add(context.stringResource(reading.label))
+                    if (usesLocalVaultChrome) {
+                        if (!isMiennaUnpaired) {
+                            val displayedListing = (state.listing as? Listing.Search)
+                                ?.takeIf { !it.query.isNullOrBlank() }
+                                ?.previousListing
+                                ?: state.listing
+                            val displayedQuery = (displayedListing as? Listing.Search)?.query
+                            val localBrowseMode = when {
+                                displayedListing == Listing.Latest -> LocalBrowseMode.CUSTOM
+                                !displayedQuery.isNullOrBlank() -> LocalBrowseMode.CUSTOM
+                                else -> when (markFilter) {
+                                    MarkFilter.NONE -> LocalBrowseMode.ALL
+                                    is MarkFilter.PERSONAL_LIST -> LocalBrowseMode.FLAGGED
+                                    MarkFilter.GOOD_DOUJIN -> LocalBrowseMode.GOOD_DOUJIN
+                                    MarkFilter.NOT_IN_LIBRARY -> LocalBrowseMode.NOT_IN_LIBRARY
                                 }
-                                when (mark) {
-                                    MarkFilter.NONE -> Unit
-                                    is MarkFilter.PERSONAL_LIST -> {
-                                        val name = personalLists.firstOrNull { it.id == mark.listId }?.name
-                                            ?: context.stringResource(MR.strings.action_filter_marks)
-                                        add(name)
+                            }
+                            val announceFilters: (ReadingFilter, MarkFilter) -> Unit = { reading, mark ->
+                                val active = buildList {
+                                    if (reading != ReadingFilter.ALL) {
+                                        add(context.stringResource(reading.label))
                                     }
-                                    MarkFilter.GOOD_DOUJIN -> add(
-                                        context.stringResource(MR.strings.action_filter_good_doujin),
-                                    )
-                                    MarkFilter.NOT_IN_LIBRARY -> add(
-                                        if (isMiennaSource) {
-                                            "电脑收藏"
-                                        } else {
-                                            context.stringResource(MR.strings.action_filter_not_in_library)
-                                        },
+                                    when (mark) {
+                                        MarkFilter.NONE -> Unit
+                                        is MarkFilter.PERSONAL_LIST -> {
+                                            val name = personalLists.firstOrNull { it.id == mark.listId }?.name
+                                                ?: context.stringResource(MR.strings.action_filter_marks)
+                                            add(name)
+                                        }
+                                        MarkFilter.GOOD_DOUJIN -> add(
+                                            context.stringResource(MR.strings.action_filter_good_doujin),
+                                        )
+                                        MarkFilter.NOT_IN_LIBRARY -> add(
+                                            if (isMiennaSource) {
+                                                "电脑收藏"
+                                            } else {
+                                                context.stringResource(MR.strings.action_filter_not_in_library)
+                                            },
+                                        )
+                                    }
+                                }
+                                filterNotice.show(
+                                    if (active.isEmpty()) {
+                                        context.stringResource(MR.strings.filter_toast_cleared)
+                                    } else {
+                                        context.stringResource(
+                                            MR.strings.filter_toast_applied,
+                                            active.joinToString(" · "),
+                                        )
+                                    },
+                                )
+                            }
+                            val announceSort: (BrowseSourceViewModel.SortChange) -> Unit = { changed ->
+                                val parts = buildList {
+                                    add(context.stringResource(sortChipLabel(changed.index)))
+                                    changed.dateAxis?.let { add(context.stringResource(it.shortName)) }
+                                    add(
+                                        context.stringResource(
+                                            if (changed.ascending) MR.strings.action_asc else MR.strings.action_desc,
+                                        ),
                                     )
                                 }
-                            }
-                            filterNotice.show(
-                                if (active.isEmpty()) {
-                                    context.stringResource(MR.strings.filter_toast_cleared)
-                                } else {
+                                filterNotice.show(
                                     context.stringResource(
-                                        MR.strings.filter_toast_applied,
-                                        active.joinToString(" · "),
-                                    )
-                                },
-                            )
-                        }
-                        val announceSort: (BrowseSourceViewModel.SortChange) -> Unit = { changed ->
-                            val parts = buildList {
-                                add(context.stringResource(sortChipLabel(changed.index)))
-                                changed.dateAxis?.let { add(context.stringResource(it.shortName)) }
-                                add(
-                                    context.stringResource(
-                                        if (changed.ascending) MR.strings.action_asc else MR.strings.action_desc,
+                                        MR.strings.sort_toast_applied,
+                                        parts.joinToString(" · "),
                                     ),
                                 )
                             }
-                            filterNotice.show(
-                                context.stringResource(
-                                    MR.strings.sort_toast_applied,
-                                    parts.joinToString(" · "),
-                                ),
-                            )
-                        }
-                        val activePersonalListId = (markFilter as? MarkFilter.PERSONAL_LIST)?.listId
-                        LocalSourceControlBar(
-                            mangaCount = currentViewMangaCount,
-                            readingFilter = readingFilter,
-                            browseMode = localBrowseMode,
-                            personalLists = personalLists,
-                            activePersonalListId = activePersonalListId,
-                            personalListCounts = if (isMiennaSource) {
-                                miennaPersonalListCounts
-                            } else {
-                                progressContext.personalListUrlsByListId.mapValues { it.value.size }
-                            },
-                            isMienna = isMiennaSource,
-                            sort = sortUi.selection,
-                            dateAxis = sortUi.dateAxis,
-                            availableDateAxes = sortUi.availableDates,
-                            onReadingFilterSelected = { filter ->
-                                viewModel.setReadingFilter(filter)
-                                announceFilters(filter, markFilter)
-                            },
-                            onSelectSortKey = { key ->
-                                viewModel.setLocalSortKey(key)?.let(announceSort)
-                            },
-                            onSelectDateAxis = { axis ->
-                                viewModel.setLocalDateAxis(axis)?.let(announceSort)
-                            },
-                            onToggleSortDirection = {
-                                viewModel.toggleLocalSortDirection()?.let(announceSort)
-                            },
-                            onPersonalListSelected = { listId ->
-                                val next = if (listId == null) {
-                                    MarkFilter.NONE
+                            val activePersonalListId = (markFilter as? MarkFilter.PERSONAL_LIST)?.listId
+                            LocalSourceControlBar(
+                                mangaCount = currentViewMangaCount,
+                                readingFilter = readingFilter,
+                                browseMode = localBrowseMode,
+                                personalLists = personalLists,
+                                activePersonalListId = activePersonalListId,
+                                personalListCounts = if (isMiennaSource) {
+                                    miennaPersonalListCounts
                                 } else {
-                                    MarkFilter.PERSONAL_LIST(listId)
-                                }
-                                viewModel.setLocalListFilter(next)
-                                announceFilters(readingFilter, next)
-                            },
-                            onBrowseModeSelected = { mode ->
-                                val next = when (mode) {
-                                    LocalBrowseMode.ALL -> MarkFilter.NONE
-                                    LocalBrowseMode.FLAGGED -> null
-                                    LocalBrowseMode.GOOD_DOUJIN -> {
-                                        MarkFilter.GOOD_DOUJIN.takeUnless {
-                                            localBrowseMode == LocalBrowseMode.GOOD_DOUJIN
-                                        } ?: MarkFilter.NONE
+                                    progressContext.personalListUrlsByListId.mapValues { it.value.size }
+                                },
+                                isMienna = isMiennaSource,
+                                sort = sortUi.selection,
+                                dateAxis = sortUi.dateAxis,
+                                availableDateAxes = sortUi.availableDates,
+                                onReadingFilterSelected = { filter ->
+                                    viewModel.setReadingFilter(filter)
+                                    announceFilters(filter, markFilter)
+                                },
+                                onSelectSortKey = { key ->
+                                    viewModel.setLocalSortKey(key)?.let(announceSort)
+                                },
+                                onSelectDateAxis = { axis ->
+                                    viewModel.setLocalDateAxis(axis)?.let(announceSort)
+                                },
+                                onToggleSortDirection = {
+                                    viewModel.toggleLocalSortDirection()?.let(announceSort)
+                                },
+                                onPersonalListSelected = { listId ->
+                                    val next = if (listId == null) {
+                                        MarkFilter.NONE
+                                    } else {
+                                        MarkFilter.PERSONAL_LIST(listId)
                                     }
-                                    LocalBrowseMode.NOT_IN_LIBRARY -> {
-                                        MarkFilter.NOT_IN_LIBRARY.takeUnless {
-                                            localBrowseMode == LocalBrowseMode.NOT_IN_LIBRARY
-                                        } ?: MarkFilter.NONE
-                                    }
-                                    LocalBrowseMode.CUSTOM -> null
-                                }
-                                if (next != null) {
                                     viewModel.setLocalListFilter(next)
                                     announceFilters(readingFilter, next)
-                                }
-                            },
-                        )
+                                },
+                                onBrowseModeSelected = { mode ->
+                                    val next = when (mode) {
+                                        LocalBrowseMode.ALL -> MarkFilter.NONE
+                                        LocalBrowseMode.FLAGGED -> null
+                                        LocalBrowseMode.GOOD_DOUJIN -> {
+                                            MarkFilter.GOOD_DOUJIN.takeUnless {
+                                                localBrowseMode == LocalBrowseMode.GOOD_DOUJIN
+                                            } ?: MarkFilter.NONE
+                                        }
+                                        LocalBrowseMode.NOT_IN_LIBRARY -> {
+                                            MarkFilter.NOT_IN_LIBRARY.takeUnless {
+                                                localBrowseMode == LocalBrowseMode.NOT_IN_LIBRARY
+                                            } ?: MarkFilter.NONE
+                                        }
+                                        LocalBrowseMode.CUSTOM -> null
+                                    }
+                                    if (next != null) {
+                                        viewModel.setLocalListFilter(next)
+                                        announceFilters(readingFilter, next)
+                                    }
+                                },
+                            )
+                        }
                     } else {
                         Row(
                             modifier = Modifier
@@ -756,16 +827,18 @@ data class BrowseSourceScreen(
                         }
                     }
 
-                    Box(Modifier.fillMaxWidth().height(2.dp), contentAlignment = Alignment.BottomCenter) {
-                        HorizontalDivider()
-                        if (refreshing && activeTransferStatus == null) {
-                            val description = stringResource(MR.strings.local_source_refresh_checking)
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .semantics { stateDescription = description },
-                            )
+                    if (!isMiennaUnpaired) {
+                        Box(Modifier.fillMaxWidth().height(2.dp), contentAlignment = Alignment.BottomCenter) {
+                            HorizontalDivider()
+                            if (refreshing && activeTransferStatus == null) {
+                                val description = stringResource(MR.strings.local_source_refresh_checking)
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .semantics { stateDescription = description },
+                                )
+                            }
                         }
                     }
                 }
@@ -837,7 +910,14 @@ data class BrowseSourceScreen(
                     } else {
                         null
                     },
-                    miennaUnpaired = isMiennaSource && !miennaLanPaired,
+                    miennaUnpaired = isMiennaUnpaired,
+                    miennaVerifying = isMiennaVerifying,
+                    onScanMiennaQr = if (isMiennaSource) ::openMiennaQrScanner else null,
+                    onPasteMiennaPairCode = if (isMiennaSource) {
+                        { showMiennaPairDialog = true }
+                    } else {
+                        null
+                    },
                     onOpenMiennaPair = if (isMiennaSource) {
                         { navigator.push(SettingsScreen(SettingsScreen.Destination.Mienna)) }
                     } else {
@@ -1080,6 +1160,46 @@ data class BrowseSourceScreen(
                 )
             }
             else -> {}
+        }
+
+        if (showMiennaQrScanner) {
+            MiennaQrScannerDialog(
+                onDismiss = { showMiennaQrScanner = false },
+                onResult = { raw ->
+                    showMiennaQrScanner = false
+                    val lanParsed = MiennaPairUriParser.parse(raw)
+                    if (lanParsed != null) {
+                        miennaPreferences.applyPairConfig(lanParsed)
+                        verifyMiennaPair()
+                        return@MiennaQrScannerDialog
+                    }
+                    val cloudParsed = MiennaPairUriParser.parseCloudShareUri(raw)
+                    if (cloudParsed != null) {
+                        miennaPreferences.applyCloudConfig(cloudParsed)
+                        context.toast(MR.strings.mienna_cloud_applied)
+                        return@MiennaQrScannerDialog
+                    }
+                    context.toast(MR.strings.mienna_pair_uri_invalid)
+                },
+            )
+        }
+
+        if (showMiennaPairDialog) {
+            SingleCodeInputDialog(
+                title = stringResource(MR.strings.mienna_paste_pair_uri),
+                placeholder = stringResource(MR.strings.mienna_paste_pair_uri_hint),
+                onDismiss = { showMiennaPairDialog = false },
+                onConfirm = { raw ->
+                    val parsed = MiennaPairUriParser.parse(raw)
+                    if (parsed == null) {
+                        context.toast(MR.strings.mienna_pair_uri_invalid)
+                    } else {
+                        miennaPreferences.applyPairConfig(parsed)
+                        showMiennaPairDialog = false
+                        verifyMiennaPair()
+                    }
+                },
+            )
         }
 
         LaunchedEffect(viewModel) {

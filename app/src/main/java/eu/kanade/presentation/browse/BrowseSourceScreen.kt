@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Public
@@ -30,6 +29,7 @@ import androidx.paging.compose.LazyPagingItems
 import eu.kanade.presentation.browse.components.BrowseSourceComfortableGrid
 import eu.kanade.presentation.browse.components.BrowseSourceCompactGrid
 import eu.kanade.presentation.browse.components.BrowseSourceList
+import eu.kanade.presentation.browse.components.MiennaUnpairedContent
 import eu.kanade.presentation.browse.components.presentedListGeneration
 import eu.kanade.presentation.components.ADAPTIVE_MIN_CELL_WIDTH
 import eu.kanade.presentation.components.AppBar
@@ -83,6 +83,9 @@ fun BrowseSourceContent(
     onLocalSourceHelpClick: () -> Unit,
     onSwitchToLocalVault: (() -> Unit)? = null,
     miennaUnpaired: Boolean = false,
+    miennaVerifying: Boolean = false,
+    onScanMiennaQr: (() -> Unit)? = null,
+    onPasteMiennaPairCode: (() -> Unit)? = null,
     onOpenMiennaPair: (() -> Unit)? = null,
     onDownloadMiennaDesktop: (() -> Unit)? = null,
     onMangaClick: (Manga) -> Unit,
@@ -154,25 +157,13 @@ fun BrowseSourceContent(
     val listState = scrollState.list
 
     if (source?.isMienna() == true && miennaUnpaired) {
-        EmptyScreen(
-            modifier = Modifier.padding(contentPadding),
-            message = stringResource(MR.strings.mienna_unpaired_empty_message),
-            actions = listOfNotNull(
-                onOpenMiennaPair?.let { pair ->
-                    EmptyScreenAction(
-                        stringRes = MR.strings.mienna_action_go_pair,
-                        icon = Icons.Outlined.Link,
-                        onClick = pair,
-                    )
-                },
-                onDownloadMiennaDesktop?.let { download ->
-                    EmptyScreenAction(
-                        stringRes = MR.strings.mienna_companion_download_title,
-                        icon = Icons.Outlined.Download,
-                        onClick = download,
-                    )
-                },
-            ),
+        MiennaUnpairedContent(
+            contentPadding = contentPadding,
+            isVerifying = miennaVerifying,
+            onScanQr = onScanMiennaQr,
+            onPastePairCode = onPasteMiennaPairCode,
+            onOpenSyncSettings = onOpenMiennaPair,
+            onDownloadDesktop = onDownloadMiennaDesktop,
         )
         return
     }
