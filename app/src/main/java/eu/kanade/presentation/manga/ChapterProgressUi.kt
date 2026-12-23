@@ -1,6 +1,7 @@
 package eu.kanade.presentation.manga
 
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.history.model.HistoryWithRelations
 
 internal data class ChapterProgressUi(
     val readPages: Long,
@@ -17,7 +18,11 @@ internal data class ChapterProgressUi(
  * progress is shown. The final page is reserved for chapters explicitly marked as read; stale
  * unread progress must never make a chapter look complete.
  */
-internal fun Chapter.toChapterProgressUi(): ChapterProgressUi? {
+internal fun chapterProgressUi(
+    read: Boolean,
+    lastPageRead: Long,
+    totalPages: Long,
+): ChapterProgressUi? {
     if (totalPages <= 0L) return null
 
     val displayedReadPages = if (read) {
@@ -30,3 +35,15 @@ internal fun Chapter.toChapterProgressUi(): ChapterProgressUi? {
         totalPages = totalPages,
     )
 }
+
+internal fun Chapter.toChapterProgressUi(): ChapterProgressUi? = chapterProgressUi(
+    read = read,
+    lastPageRead = lastPageRead,
+    totalPages = totalPages,
+)
+
+internal fun HistoryWithRelations.toChapterProgressUi(): ChapterProgressUi? = chapterProgressUi(
+    read = chapterRead,
+    lastPageRead = chapterLastPageRead,
+    totalPages = chapterTotalPages,
+)
