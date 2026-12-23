@@ -24,14 +24,6 @@ data class MangaMark(
     val chapterName: String,
     val markedAt: Long,
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("mangaId", mangaId)
-        put("mangaTitle", mangaTitle)
-        put("chapterId", chapterId)
-        put("chapterName", chapterName)
-        put("markedAt", markedAt)
-    }
-
     companion object {
         fun fromJson(json: JSONObject): MangaMark? = runCatching {
             MangaMark(
@@ -45,32 +37,19 @@ data class MangaMark(
     }
 }
 
-interface ChapterFlagStore {
-    val marks: StateFlow<List<MangaMark>>
-
-    suspend fun toggle(mark: MangaMark): Boolean
-    suspend fun add(mark: MangaMark)
-    suspend fun remove(mark: MangaMark)
-    suspend fun setAll(marks: List<MangaMark>, marked: Boolean)
-    suspend fun clearManga(mangaId: Long)
-    suspend fun clearMangas(mangaIds: Set<Long>)
-    suspend fun clear()
-}
-
 /** Database-backed good-doujin state. The old JSON preference is imported once on startup. */
 class GoodDoujinStore(
     private val database: Database,
     private val legacyPreference: Preference<String>,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-) : ChapterFlagStore {
+) {
     private val writeMutex = Mutex()
     private val _marks = MutableStateFlow<List<MangaMark>>(emptyList())
-    override val marks: StateFlow<List<MangaMark>> = _marks.asStateFlow()
+    val marks: StateFlow<List<MangaMark>> = _marks.asStateFlow()
 
     init {
         scope.launch {
             migrateLegacyMarks()
-            database.good_doujinsQueries.removeNonLocal()
             database.good_doujinsQueries
                 .watchChanges()
                 .subscribeToOne(Dispatchers.IO)
@@ -78,8 +57,9 @@ class GoodDoujinStore(
         }
     }
 
-    override suspend fun toggle(mark: MangaMark): Boolean = writeMutex.withLock {
-        val added = _marks.value.none { it.chapterId == mark.chapterId }
+    suspend fun toggle(mark: MangaMark): Boolean = writeMutex.withLock {
+        val current = readMarks()
+        val added = current.none { it.chapterId == mark.chapterId }
         val result = if (added) {
             database.good_doujinsQueries.upsert(mark.chapterId, mark.mangaId, mark.markedAt) > 0L
         } else {
@@ -90,11 +70,11 @@ class GoodDoujinStore(
         result
     }
 
-    override suspend fun add(mark: MangaMark) = setAll(listOf(mark), true)
+    suspend fun add(mark: MangaMark) = setAll(listOf(mark), true)
 
-    override suspend fun remove(mark: MangaMark) = setAll(listOf(mark), false)
+    suspend fun remove(mark: MangaMark) = setAll(listOf(mark), false)
 
-    override suspend fun setAll(marks: List<MangaMark>, marked: Boolean) {
+    suspend fun setAll(marks: List<MangaMark>, marked: Boolean) {
         if (marks.isEmpty()) return
         writeMutex.withLock {
             if (marked) {
@@ -110,22 +90,14 @@ class GoodDoujinStore(
         }
     }
 
-    override suspend fun clearManga(mangaId: Long) {
+    suspend fun clearManga(mangaId: Long) {
         writeMutex.withLock {
             database.good_doujinsQueries.clearManga(mangaId)
             refreshMarks()
         }
     }
 
-    override suspend fun clearMangas(mangaIds: Set<Long>) {
-        if (mangaIds.isEmpty()) return
-        writeMutex.withLock {
-            database.good_doujinsQueries.clearMangas(mangaIds)
-            refreshMarks()
-        }
-    }
-
-    override suspend fun clear() {
+    suspend fun clear() {
         writeMutex.withLock {
             database.good_doujinsQueries.clear()
             refreshMarks()
@@ -142,6 +114,7 @@ class GoodDoujinStore(
             }
         }
         legacyPreference.delete()
+        database.good_doujinsQueries.removeNonLocal()
     }
 
     private suspend fun removeByChapterIds(chapterIds: Set<Long>) {

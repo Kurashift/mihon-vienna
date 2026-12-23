@@ -131,14 +131,8 @@ class MiennaPreferences(
     /** 0 表示原图直出，否则为服务端自适应缩放宽度（如 1600 / 1280 / 960）。 */
     val mobileMaxWidth = preferenceStore.getInt("mienna_pc_mobile_max_width", DEFAULT_MOBILE_MAX_WIDTH)
 
-    /** 在阅读器阅读 Mienna PC 局域网作品时，翻页/读完自动回写进度到电脑端。 */
-    val autoPushProgress = preferenceStore.getBoolean("mienna_pc_auto_push_progress", true)
-
     /** 上次双向同步成功的水位时间戳（电脑端 server_time，Unix ms）。 */
     val lastSyncAt = preferenceStore.getLong("mienna_pc_last_sync_at", 0L)
-
-    /** 上次同步结果摘要，供设置页展示。 */
-    val lastSyncSummary = preferenceStore.getString("mienna_pc_last_sync_summary", "")
 
     /** 最近一次同步的未匹配路径明细（多行文本，空表示全部精准匹配）。 */
     val lastUnmatchedReport = preferenceStore.getString("mienna_pc_last_unmatched_report", "")
@@ -151,8 +145,6 @@ class MiennaPreferences(
     val cloudRelayPassphrase = preferenceStore.getString("mienna_cloud_relay_passphrase", "")
 
     val lastCloudSyncAt = preferenceStore.getLong("mienna_cloud_last_sync_at", 0L)
-
-    val lastCloudSyncSummary = preferenceStore.getString("mienna_cloud_last_sync_summary", "")
 
     /** 本地是否存在尚未推送到云端的变更（持久化防杀进程丢脏标）。 */
     val cloudPendingLocalChanges = preferenceStore.getBoolean("mienna_cloud_pending_local_changes", false)
@@ -174,8 +166,6 @@ class MiennaPreferences(
     val webdavPassword = preferenceStore.getString("mienna_relay_webdav_password", "")
 
     val lastRelaySyncAt = preferenceStore.getLong("mienna_relay_last_sync_at", 0L)
-
-    val lastRelaySyncSummary = preferenceStore.getString("mienna_relay_last_sync_summary", "")
 
     /** 手机主库局域网共享服务端端口（默认 14281，避开 PC 默认 14280）。 */
     val sharePort = preferenceStore.getInt("mienna_share_port", DEFAULT_SHARE_PORT)
@@ -259,7 +249,6 @@ class MiennaPreferences(
         // 换了新主机地址时清空旧同步水位，避免漏拉增量。
         if (prevUrl.isNotEmpty() && prevUrl != nextUrl) {
             lastSyncAt.set(0L)
-            lastSyncSummary.set("")
         }
     }
 
@@ -268,7 +257,6 @@ class MiennaPreferences(
         bearerToken.set("")
         deviceName.set("")
         lastSyncAt.set(0L)
-        lastSyncSummary.set("")
     }
 
     companion object {

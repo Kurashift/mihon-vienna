@@ -82,26 +82,6 @@ class MiennaSyncClient(
         return client.newCall(req).execute().use { it.isSuccessful }
     }
 
-    /** 拉取自 `since`（Unix ms）之后电脑端的增量变更。 */
-    fun fetchServerChanges(
-        baseUrl: String,
-        bearerToken: String,
-        since: Long,
-    ): SyncChangesResult {
-        val req = Request.Builder()
-            .url("${normalizedBase(baseUrl)}/api/v1/sync/changes?since=$since")
-            .header("Authorization", "Bearer ${bearerToken.trim()}")
-            .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
-            val raw = resp.body.string()
-            if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code}: ${raw.take(180)}")
-            }
-            return json.decodeFromString(raw)
-        }
-    }
-
     /** 单往返执行 Sync Protocol v2 双向增量合并。 */
     fun mergeBidirectional(
         baseUrl: String,
@@ -286,15 +266,6 @@ class MiennaSyncClient(
         }
     }
 
-    fun listCloudPeerFiles(
-        baseUrl: String,
-        roomId: String,
-        authToken: String,
-        certPinSha256: ByteArray? = null,
-    ): List<String> {
-        return listCloudRoom(baseUrl, roomId, authToken, certPinSha256).devices.map { it.filename }
-    }
-
     fun deleteCloudDevice(
         baseUrl: String,
         roomId: String,
@@ -474,14 +445,8 @@ class MiennaSyncClient(
             }
         }
 
-        private fun sha256Hex(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-            val sb = StringBuilder(64)
-            for (b in digest) {
-                sb.append(String.format("%02x", b))
-            }
-            return sb.toString()
-        }
+        private fun sha256Hex(input: String): String =
+            MiennaSyncMapper.sha256Hex(input.toByteArray(Charsets.UTF_8))
     }
 }
 

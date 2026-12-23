@@ -37,9 +37,11 @@ class LocalFoldersRestorer(
 
             var coverHash = existing?.customCoverHash
             val coverBytes = bf.customCover?.takeIf { it.isNotEmpty() }
-            if (coverBytes != null) {
-                runCatching { localCoverManager?.updateFolderCover(normRel, coverBytes) }
-                if (coverHash == null) {
+            if (coverBytes != null && coverHash == null) {
+                val updated = runCatching {
+                    localCoverManager?.updateFolderCover(normRel, coverBytes) != null
+                }.getOrDefault(false)
+                if (updated) {
                     coverHash = MiennaSyncMapper.sha256Hex(coverBytes)
                 }
             }

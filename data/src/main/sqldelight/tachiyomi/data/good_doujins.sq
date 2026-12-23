@@ -81,10 +81,6 @@ clearManga:
 DELETE FROM good_doujins
 WHERE manga_id = :mangaId;
 
-clearMangas:
-DELETE FROM good_doujins
-WHERE manga_id IN :mangaIds;
-
 clear:
 DELETE FROM good_doujins;
 
