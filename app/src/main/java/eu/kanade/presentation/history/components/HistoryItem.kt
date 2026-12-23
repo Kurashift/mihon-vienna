@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.manga.components.DotSeparatorText
 import eu.kanade.presentation.manga.components.MangaCover
+import eu.kanade.presentation.manga.toChapterProgressUi
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import eu.kanade.presentation.util.formatChapterNumber
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
@@ -220,21 +221,13 @@ fun HistoryItem(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 val readAt = remember(history.readAt) { history.readAt?.toTimestampString() }
-                // Whether an entry carries progress follows the updates list rule: only a chapter
-                // that was actually opened does. A finished chapter keeps showing the full ratio
-                // instead of going quiet, so the row still reads as "read to the end".
-                val progressText = when {
-                    history.chapterTotalPages <= 0L -> null
-                    history.chapterRead -> stringResource(
+                // 与作品详情页及桌面端 Mienna 保持同一进度口径：只要已知总页数就展示「已读/总页数」
+                // （未翻页为 0/N，未读封顶 N-1，已读满额 N/N），未知总页数时自动隐藏。
+                val progressText = history.toChapterProgressUi()?.let { progress ->
+                    stringResource(
                         MR.strings.chapter_progress_ratio,
-                        history.chapterTotalPages,
-                        history.chapterTotalPages,
-                    )
-                    history.chapterLastPageRead <= 0L -> null
-                    else -> stringResource(
-                        MR.strings.chapter_progress_ratio,
-                        (history.chapterLastPageRead + 1).coerceAtMost(history.chapterTotalPages),
-                        history.chapterTotalPages,
+                        progress.readPages,
+                        progress.totalPages,
                     )
                 }
                 val chapterText = if (history.chapterNumber > -1) {
