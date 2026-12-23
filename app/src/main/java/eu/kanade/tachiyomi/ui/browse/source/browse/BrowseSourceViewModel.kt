@@ -20,7 +20,6 @@ import androidx.paging.insertSeparators
 import androidx.paging.map
 import eu.kanade.core.preference.PreferenceMutableState
 import eu.kanade.core.preference.asState
-import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.chapter.interactor.SetReadStatus
 import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.domain.source.interactor.GetIncognitoState
@@ -151,7 +150,6 @@ class BrowseSourceViewModel(
     getIncognitoState: GetIncognitoState = Injekt.get(),
     private val preferenceStore: PreferenceStore = Injekt.get(),
     private val updateMangaFromRemote: UpdateMangaFromRemote = Injekt.get(),
-    private val basePreferences: BasePreferences = Injekt.get(),
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     val mangaCoverUpdateStore: MangaCoverUpdateStore = Injekt.get(),
     private val undoPill: UndoPillService = Injekt.get(),
@@ -912,9 +910,11 @@ class BrowseSourceViewModel(
             }
             val readingUrls = when (readingFilter) {
                 ReadingFilter.ALL -> null
-                ReadingFilter.UNREAD -> snapshot.allUrls.filterNotTo(HashSet()) { it in context.finishedUrls }
-                ReadingFilter.IN_PROGRESS -> context.startedUrls - context.finishedUrls
-                ReadingFilter.FINISHED -> context.finishedUrls
+                ReadingFilter.UNREAD -> snapshot.allUrls.filterNotTo(HashSet()) {
+                    it in context.finishedUrls || it in context.emptyUrls
+                }
+                ReadingFilter.IN_PROGRESS -> (context.startedUrls - context.finishedUrls) - context.emptyUrls
+                ReadingFilter.FINISHED -> context.finishedUrls - context.emptyUrls
             }
             when {
                 markUrls == null && readingUrls == null -> null
@@ -2566,11 +2566,11 @@ class BrowseSourceViewModel(
         val filteredUrls = currentFilteredMangaUrls(local).filter { localListingSnapshot.value.chapterCounts[it] != 0L }
         if (filteredUrls.isEmpty()) return null
 
-        // Resolve ids on the IO dispatcher: every lookup is a database query, so the
-        // main thread must not be blocked while shuffling through the candidates.
+        // 优先复用已维护的内存映射 mangaIdByUrl，仅对未命中的极少数 URL 回退查库，消除常态 N+1 点查。
+        val cachedIdByUrl = mangaIdByUrl.value
         val ids = withIOContext {
             filteredUrls.mapNotNull { url ->
-                mangaRepository.getMangaByUrlAndSourceId(url, sourceId)?.id
+                cachedIdByUrl[url] ?: mangaRepository.getMangaByUrlAndSourceId(url, sourceId)?.id
             }
         }
         val picked = randomSelectionCooldown.pickManga(ids)
