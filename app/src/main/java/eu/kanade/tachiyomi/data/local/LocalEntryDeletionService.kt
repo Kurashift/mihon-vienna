@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.data.local
 
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.cache.CoverCache
+import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,6 +52,7 @@ class LocalEntryDeletionService(
     private val coverManager: LocalChapterCoverManager = Injekt.get(),
     private val coverCache: CoverCache = Injekt.get(),
     private val sourceManager: SourceManager = Injekt.get(),
+    private val localFolderStore: LocalFolderStore? = runCatching { Injekt.get<LocalFolderStore>() }.getOrNull(),
 ) {
 
     private val mutex = Mutex()
@@ -280,10 +282,13 @@ class LocalEntryDeletionService(
                     done++
                     _progress.value = Progress(Progress.Phase.DELETING, done = done, total = total)
                 }
-                val outcome = if (plan.singleChapter) {
-                    deleteLoosePages(plan.pages, onFileDeleted)
-                } else {
-                    deleteTree(file, onFileDeleted)
+                val workUrl = plan.chapterUrl.substringBefore('/')
+                val outcome = withLocalChapterMutationLock(workUrl) {
+                    if (plan.singleChapter) {
+                        deleteLoosePages(plan.pages, onFileDeleted)
+                    } else {
+                        deleteTree(file, onFileDeleted)
+                    }
                 }
                 entries += plan.toEntry(outcome)
                 if (outcome == LocalDeletionOutcome.DELETED) {
@@ -384,13 +389,15 @@ class LocalEntryDeletionService(
                     plan.skipped = true
                     return@forEach
                 }
-                val outcome = when {
-                    plan.dir != null -> deleteTree(plan.dir) {
-                        done++
-                        _progress.value = Progress(Progress.Phase.DELETING, done = done, total = total)
+                val outcome = withLocalChapterMutationLock(plan.entry.url) {
+                    when {
+                        plan.dir != null -> deleteTree(plan.dir) {
+                            done++
+                            _progress.value = Progress(Progress.Phase.DELETING, done = done, total = total)
+                        }
+                        directoryIsConfirmedGone(plan.entry.url) -> LocalDeletionOutcome.DELETED
+                        else -> LocalDeletionOutcome.FAILED
                     }
-                    directoryIsConfirmedGone(plan.entry.url) -> LocalDeletionOutcome.DELETED
-                    else -> LocalDeletionOutcome.FAILED
                 }
                 reportEntries += plan.toEntry(outcome)
                 if (outcome == LocalDeletionOutcome.DELETED) {
@@ -446,6 +453,24 @@ class LocalEntryDeletionService(
             }
             // personal_list_items 与 good_doujins 已通过外键 ON DELETE CASCADE 随章节删除自动清理。
             chapterRepository.removeChaptersWithIds(chapters.map { (target, _, _) -> target.id })
+            // 清理因三层子文件夹内章节全部删空而不再有任何章节的 local_folders 记录。
+            val candidateFoldersByManga = mutableMapOf<Long, MutableSet<String>>()
+            chapters.forEach { (target, url, _) ->
+                val workUrl = url.substringBefore('/')
+                val folderRel = LocalFolderStore.extractFolderRelPath(workUrl, url)
+                if (folderRel != null) {
+                    candidateFoldersByManga.getOrPut(target.mangaId) { linkedSetOf() }.add(folderRel)
+                }
+            }
+            candidateFoldersByManga.forEach { (mangaId, folderRels) ->
+                val remaining = chapterRepository.getChapterByMangaId(mangaId)
+                val remainingFolders = remaining.mapNotNullTo(hashSetOf()) { ch ->
+                    LocalFolderStore.extractFolderRelPath(ch.url.substringBefore('/'), ch.url)
+                }
+                folderRels.filter { it !in remainingFolders }.forEach { emptyFolderRel ->
+                    localFolderStore?.deleteByRelPath(emptyFolderRel)
+                }
+            }
         }.onFailure {
             logcat(LogPriority.ERROR, it) { "Failed to clean up deleted chapters" }
         }
@@ -453,6 +478,10 @@ class LocalEntryDeletionService(
 
     private suspend fun cleanupManga(manga: MangaEntry) {
         runCatching {
+            val chapters = runCatching { chapterRepository.getChapterByMangaId(manga.id) }.getOrDefault(emptyList())
+            chapters.forEach { ch ->
+                coverManager.deleteChapterCovers(ch.id, ch.url)
+            }
             coverCache.deleteFromCache(manga.manga, deleteCustomCover = true)
             mangaRepository.deleteMangaById(manga.id)
             localSource()?.removeListingEntry(manga.url)

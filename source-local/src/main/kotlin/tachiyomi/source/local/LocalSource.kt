@@ -562,6 +562,7 @@ class LocalSource(
         lastListingRefreshAttempt = 0L
         cachedBaseDirectorySnapshot = null
         cachedBaseDirectorySnapshotTime = 0L
+        fileSystem.invalidateDirectTreeListing()
         listingRevisionInternal.update { it + 1 }
     }
 
@@ -737,7 +738,7 @@ class LocalSource(
         } else {
             resolveScannedMangaCover(name, observed)
         },
-        chapterCount = observed.state.chapterFileNames.orEmpty().size,
+        chapterCount = topLevelLocalEntryCount(observed.state.chapterFileNames.orEmpty()),
         latestChapterModified = observed.latestModified,
         coverLookedUp = true,
     )
@@ -745,6 +746,7 @@ class LocalSource(
     /** Reconcile only the directories an in-app operation changed. */
     suspend fun refreshMutatedWorks(mangaUrls: Set<String>) = withIOContext {
         if (mangaUrls.isEmpty()) return@withIOContext
+        fileSystem.invalidateDirectTreeListing()
         ensureBaseDirectoryIdentity(preferCached = true)
         val baseUri = activeBaseUri ?: return@withIOContext
         val revision = listingRevision.value
@@ -1065,6 +1067,7 @@ class LocalSource(
             }
         }
         forgetChapterNamesEntry(mangaUrl)
+        fileSystem.invalidateDirectTreeListing()
         listingRevisionInternal.update { it + 1 }
     }
 
@@ -1362,15 +1365,15 @@ class LocalSource(
                                     fileSystem.getMangaDirectorySnapshot(url)
                                 } catch (e: CancellationException) {
                                     throw e
-                                } catch (_: Exception) {
+                                } catch (e: Exception) {
+                                    logcat(LogPriority.WARN, e) { "Failed to read local chapter names for $url" }
                                     return@withPermit previous[url]
                                 }
-                                val files = snapshot.files.filter(Archive::isChapterEntry)
-                                if (snapshot.isAccessible && files.isNotEmpty() && files.size >= entry.chapterCount) {
-                                    files.mapNotNull { file ->
-                                        val name = if (file.isDirectory) file.name else file.nameWithoutExtension
-                                        name?.takeIf(String::isNotEmpty)
-                                    }
+                                val entries = chapterEntriesOf(snapshot.files, fresh = true)
+                                if (snapshot.isAccessible && entries.count > 0 && entries.count >= entry.chapterCount) {
+                                    expandSearchableChapterNames(
+                                        entries.chapterFileNames.filterNot(::isSingleChapterEntryName),
+                                    )
                                 } else {
                                     // A transient empty or partial provider response cannot erase known names.
                                     previous[url]?.takeUnless { snapshot.isConfirmedEmpty && entry.chapterCount == 0 }
@@ -1935,7 +1938,7 @@ class LocalSource(
                         val baseline = previous?.fingerprint ?: legacy?.fingerprint ?: cached?.fingerprint
                         val listingEntry = listingIndex?.entries?.get(name)
                         val changed = pending || baseline != state.fingerprint ||
-                            listingEntry?.chapterCount != state.chapterFileNames.orEmpty().size ||
+                            listingEntry?.chapterCount != topLevelLocalEntryCount(state.chapterFileNames.orEmpty()) ||
                             (listingEntry != null && !listingEntry.coverLookedUp) ||
                             (!reuseUnchangedFolders && listingEntry != null && listingEntry.coverUri == null)
                         name to FolderScan(state, observation.takeIf { changed })
@@ -2079,9 +2082,12 @@ class LocalSource(
         lastKnownSinglePages: Set<String> = emptySet(),
     ): LocalChapterObservation? {
         val lookup by lazy { fileSystem.createChapterEntryStateLookup(directory) }
-        fun confirmed(snapshot: LocalSourceFileSystem.DirectorySnapshot): LocalChapterObservation? {
+        fun confirmed(
+            snapshot: LocalSourceFileSystem.DirectorySnapshot,
+            freshChildren: Boolean,
+        ): LocalChapterObservation? {
             if (!snapshot.isAccessible) return null
-            val entries = chapterEntriesOf(snapshot.files)
+            val entries = chapterEntriesOf(snapshot.files, fresh = freshChildren)
             val names = entries.chapterFileNames
             if (entries.count == 0 && previouslyPopulated && knownNames.isEmpty() && directory.filePath == null) {
                 return null
@@ -2097,10 +2103,8 @@ class LocalSource(
                             if (name.contains('/')) {
                                 candidates.none { it in names } &&
                                     candidates.any { cand ->
-                                        runCatching {
-                                            fileSystem.resolveRelativeFile(directory, cand)?.exists() == true
-                                        }
-                                            .getOrDefault(false)
+                                        fileSystem.resolveRelativeEntryState(directory, cand) !=
+                                            LocalSourceDirectoryEntryState.MISSING
                                     }
                             } else {
                                 candidates.none { it in names } && !candidates.isConfirmedMissing(lookup)
@@ -2124,10 +2128,10 @@ class LocalSource(
             )
         }
 
-        confirmed(fileSystem.getDirectorySnapshot(directory, fresh))?.let { return it }
+        confirmed(fileSystem.getDirectorySnapshot(directory, fresh), freshChildren = fresh)?.let { return it }
         for (retryDelay in EMPTY_DIRECTORY_RETRY_DELAYS) {
             delay(retryDelay)
-            confirmed(fileSystem.getDirectorySnapshot(directory, fresh = true))?.let { return it }
+            confirmed(fileSystem.getDirectorySnapshot(directory, fresh = true), freshChildren = true)?.let { return it }
         }
         return null
     }
@@ -2433,8 +2437,8 @@ class LocalSource(
         )
     }
 
-    private fun chapterEntriesOf(files: List<UniFile>): ChapterEntries {
-        val expanded = expandChapterFileEntries(files)
+    private fun chapterEntriesOf(files: List<UniFile>, fresh: Boolean = false): ChapterEntries {
+        val expanded = expandChapterFileEntries(files, fresh = fresh)
         // Chapter entries win: a folder that has chapters of its own keeps the layout it has
         // always had, and any loose file next to them belongs to no chapter.
         return if (expanded.isNotEmpty()) {
@@ -2817,7 +2821,7 @@ class LocalSource(
             existingChapterUrls = existingChapterUrls,
         )
 
-        val currentChapterUrls = chapterEntriesOf(snapshot.files).chapterFileNames
+        val currentChapterUrls = chapterEntriesOf(snapshot.files, fresh = true).chapterFileNames
             .mapTo(linkedSetOf()) { "$mangaUrl/$it" }
 
         chapterFileSetChanged(
@@ -2837,7 +2841,7 @@ class LocalSource(
         if (!snapshot.isAccessible) {
             error("Unable to read local manga directory: ${manga.url}")
         }
-        val chapterEntries = chapterEntriesOf(snapshot.files)
+        val chapterEntries = chapterEntriesOf(snapshot.files, fresh = directorySnapshot == null)
 
         if (chapterEntries.count == 0 && existingChapters.isNotEmpty() && !snapshot.isConfirmedEmpty) {
             logcat(LogPriority.WARN) {
@@ -2920,7 +2924,7 @@ class LocalSource(
             // A folder of loose pages has no chapter entry, yet it is not empty: counting it as
             // one makes the detail screen skip the empty-directory retries that would otherwise
             // mark a perfectly readable single-chapter work as "confirmed empty".
-            chapterEntriesOf(files).count > 0
+            chapterEntriesOf(files, fresh = true).count > 0
         } else {
             files.isNotEmpty()
         }
@@ -3031,9 +3035,7 @@ class LocalSource(
                 ?.let(Format.Companion::valueOf)
                 ?: throw Exception(context.stringResource(MR.strings.chapter_not_found))
         } catch (e: Format.UnknownFormatException) {
-            throw Exception(context.stringResource(MR.strings.local_invalid_format))
-        } catch (e: Exception) {
-            throw e
+            throw Exception(context.stringResource(MR.strings.local_invalid_format), e)
         }
     }
 

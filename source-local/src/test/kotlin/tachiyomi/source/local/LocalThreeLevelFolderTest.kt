@@ -1,9 +1,15 @@
 package tachiyomi.source.local
 
+import com.hippo.unifile.UniFile
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import tachiyomi.domain.storage.service.LocalSourceDirectoryEntryState
+import tachiyomi.domain.storage.service.StorageManager
+import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.io.readDirectPathsFallback
 import java.nio.file.Files
 import java.nio.file.Path
@@ -42,5 +48,45 @@ class LocalThreeLevelFolderTest {
         assertTrue(ep1.toFile().absolutePath in paths)
         assertTrue(ep2.toFile().absolutePath in paths)
         assertTrue(cover.toFile().absolutePath in paths)
+    }
+
+    @Test
+    fun `resolveRelativeEntryState preserves UNKNOWN on transient SAF lookup`() {
+        val storageManager = mockk<StorageManager>(relaxed = true)
+        val fileSystem = LocalSourceFileSystem(storageManager)
+        val artistDir = mockk<UniFile>(relaxed = true) {
+            every { filePath } returns null
+        }
+        val seriesDir = mockk<UniFile>(relaxed = true) {
+            every { filePath } returns null
+        }
+        every { artistDir.findFile("SeriesA") } returns seriesDir
+        every { storageManager.createLocalSourceChildStateLookup(artistDir) } returns { name ->
+            if (name == "SeriesA") LocalSourceDirectoryEntryState.EXISTS else LocalSourceDirectoryEntryState.MISSING
+        }
+        every { storageManager.createLocalSourceChildStateLookup(seriesDir) } returns { name ->
+            when (name) {
+                "001.cbz" -> LocalSourceDirectoryEntryState.UNKNOWN
+                "gone.cbz" -> LocalSourceDirectoryEntryState.MISSING
+                else -> LocalSourceDirectoryEntryState.EXISTS
+            }
+        }
+
+        assertEquals(
+            LocalSourceDirectoryEntryState.UNKNOWN,
+            fileSystem.resolveRelativeEntryState(artistDir, "SeriesA/001.cbz"),
+        )
+        assertEquals(
+            LocalSourceDirectoryEntryState.MISSING,
+            fileSystem.resolveRelativeEntryState(artistDir, "SeriesA/gone.cbz"),
+        )
+        assertEquals(
+            LocalSourceDirectoryEntryState.EXISTS,
+            fileSystem.resolveRelativeEntryState(artistDir, "SeriesA/002.cbz"),
+        )
+        assertEquals(
+            LocalSourceDirectoryEntryState.MISSING,
+            fileSystem.resolveRelativeEntryState(artistDir, "../escape.cbz"),
+        )
     }
 }
