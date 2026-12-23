@@ -161,8 +161,6 @@ object SettingsMiennaScreen : SearchableSettings {
         val bearerToken by preferences.bearerToken.collectAsState()
         val deviceName by preferences.deviceName.collectAsState()
         val lastSyncAt by preferences.lastSyncAt.collectAsState()
-        val lastUnmatchedReport by preferences.lastUnmatchedReport.collectAsState()
-        val mobileMaxWidth by preferences.mobileMaxWidth.collectAsState()
 
         val cloudEnabled by preferences.cloudRelayEnabled.collectAsState()
         val cloudUrlPref by preferences.cloudRelayUrl.collectAsState()
@@ -170,11 +168,6 @@ object SettingsMiennaScreen : SearchableSettings {
         val lastCloudSyncAt by preferences.lastCloudSyncAt.collectAsState()
         val cloudPendingChanges by preferences.cloudPendingLocalChanges.collectAsState()
         val cloudLastError by preferences.cloudLastError.collectAsState()
-
-        val webdavUrlPref by preferences.webdavUrl.collectAsState()
-        val webdavUserPref by preferences.webdavUsername.collectAsState()
-        val webdavPassPref by preferences.webdavPassword.collectAsState()
-        val lastRelaySyncAt by preferences.lastRelaySyncAt.collectAsState()
 
         val isLanPaired = baseUrl.isNotBlank() && bearerToken.isNotBlank()
         var cloudUrlDraft by remember(cloudUrlPref) { mutableStateOf(cloudUrlPref) }
@@ -184,7 +177,6 @@ object SettingsMiennaScreen : SearchableSettings {
         val isCloudInputReady = cloudUrlDraft.trim().isNotEmpty() && cloudPassDraft.trim().length >= 4
         val isCloudSyncing = activeChannel == MiennaSyncChannel.CLOUD
         val isLanSyncing = activeChannel == MiennaSyncChannel.LAN
-        val isWebdavSyncing = activeChannel == MiennaSyncChannel.WEBDAV
 
         var activeTab by remember {
             mutableStateOf(
@@ -195,8 +187,6 @@ object SettingsMiennaScreen : SearchableSettings {
         var showLanPairDialog by remember { mutableStateOf(false) }
         var showCloudCodeDialog by remember { mutableStateOf(false) }
         var showQrScanner by remember { mutableStateOf(false) }
-        var showAdvancedDialog by remember { mutableStateOf(false) }
-        var showUnmatchedDialog by remember { mutableStateOf(false) }
 
         val cameraPermissionLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestPermission(),
@@ -296,28 +286,6 @@ object SettingsMiennaScreen : SearchableSettings {
             }
         }
 
-        fun runWebdavSync() {
-            if (isWebdavSyncing || !preferences.isWebdavConfigured()) return
-            scope.launch {
-                runCatching { syncService.syncViaWebdavRelay() }
-                    .onSuccess { report ->
-                        val pulled =
-                            report.pulledWorksUpdated + report.pulledChaptersUpdated + report.pulledMarksUpdated
-                        context.toast(
-                            context.stringResource(MR.strings.mienna_sync_done, report.pushedChaptersApplied, pulled),
-                        )
-                    }
-                    .onFailure { err ->
-                        context.toast(
-                            context.stringResource(
-                                MR.strings.mienna_sync_failed,
-                                err.message ?: err.javaClass.simpleName,
-                            ),
-                        )
-                    }
-            }
-        }
-
         LaunchedEffect(isLanPaired) {
             if (isLanPaired && pendingAutoVerify.compareAndSet(true, false)) {
                 activeTab = SyncTab.LAN
@@ -341,7 +309,7 @@ object SettingsMiennaScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_category_mienna_pc),
                     navigateUp = if (handleBack != null) handleBack::invoke else null,
                     actions = {
-                        IconButton(onClick = { showAdvancedDialog = true }) {
+                        IconButton(onClick = { navigator.push(SettingsMiennaAdvancedScreen) }) {
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
                                 contentDescription = stringResource(MR.strings.mienna_advanced_toggle),
@@ -393,6 +361,7 @@ object SettingsMiennaScreen : SearchableSettings {
                             },
                             onScanQr = ::openQrScanner,
                             onImportCode = { showCloudCodeDialog = true },
+                            onOpenRelayGuide = { uriHandler.openUri(MiennaPreferences.RELAY_DEPLOY_GUIDE_URL) },
                         )
 
                         SyncTab.LAN -> LanSyncTabContent(
@@ -432,6 +401,7 @@ object SettingsMiennaScreen : SearchableSettings {
                                 cm?.setPrimaryClip(ClipData.newPlainText("mienna-phone-pair", uri))
                                 context.toast(MR.strings.mienna_share_copied)
                             },
+                            onDownloadDesktop = { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) },
                         )
                     }
                 }
@@ -499,77 +469,6 @@ object SettingsMiennaScreen : SearchableSettings {
                         preferences.applyPairConfig(parsed)
                         showLanPairDialog = false
                         runVerifyLan()
-                    }
-                },
-            )
-        }
-
-        if (showAdvancedDialog) {
-            val selfFileName = remember {
-                "${MiennaSyncMapper.sanitizeFilename(preferences.getOrCreateClientId())}.json.gz"
-            }
-            AdvancedSyncDialog(
-                lanUrl = baseUrl,
-                lanToken = bearerToken,
-                mobileMaxWidth = mobileMaxWidth,
-                isLanPaired = isLanPaired,
-                isLanBusy = isLanSyncing || isTestingLan,
-                unmatchedCount = lastUnmatchedReport.lines().count { it.isNotBlank() },
-                cloudEnabled = cloudEnabled && cloudUrlPref.isNotBlank() && cloudPassPref.trim().length >= 4,
-                selfCloudFileName = selfFileName,
-                onLoadCloudDevices = { syncService.listCloudRoomDevices() },
-                onDeleteCloudDevice = { fname -> syncService.deleteCloudRoomDevice(fname) },
-                webdavUrl = webdavUrlPref,
-                webdavUser = webdavUserPref,
-                webdavPass = webdavPassPref,
-                isWebdavSyncing = isWebdavSyncing,
-                lastWebdavSyncAt = lastRelaySyncAt,
-                onDismiss = { showAdvancedDialog = false },
-                onSaveLanManual = { url, token ->
-                    preferences.baseUrl.set(MiennaPairUriParser.normalizeBaseUrl(url))
-                    preferences.bearerToken.set(token.trim())
-                    runVerifyLan()
-                },
-                onSelectQuality = { preferences.mobileMaxWidth.set(it) },
-                onFullResync = {
-                    showAdvancedDialog = false
-                    runLanSync(fullResync = true)
-                },
-                onViewUnmatched = {
-                    showAdvancedDialog = false
-                    showUnmatchedDialog = true
-                },
-                onRotateShareKey = {
-                    preferences.rotateShareToken()
-                    context.toast(MR.strings.mienna_share_token_rotated)
-                },
-                onRunWebdav = { url, user, pass ->
-                    preferences.webdavUrl.set(url.trim())
-                    preferences.webdavUsername.set(user.trim())
-                    preferences.webdavPassword.set(pass)
-                    runWebdavSync()
-                },
-                onOpenDesktopReleases = { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) },
-                onOpenRelayGuide = { uriHandler.openUri(MiennaPreferences.RELAY_DEPLOY_GUIDE_URL) },
-            )
-        }
-
-        if (showUnmatchedDialog) {
-            AlertDialog(
-                onDismissRequest = { showUnmatchedDialog = false },
-                title = { Text(text = stringResource(MR.strings.mienna_unmatched_paths)) },
-                text = {
-                    Text(
-                        text = lastUnmatchedReport.ifBlank { stringResource(MR.strings.mienna_unmatched_none) },
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState()),
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { showUnmatchedDialog = false }) {
-                        Text(text = stringResource(MR.strings.action_ok))
                     }
                 },
             )
