@@ -189,7 +189,8 @@ fun BrowseSourceContent(
                 errorState is LoadState.Error -> getErrorMessage(errorState)
                 source is LocalSource && localStorageUnavailable && !localViewFiltered ->
                     stringResource(MR.strings.local_source_refresh_unavailable)
-                source is LocalSource && localViewFiltered -> stringResource(MR.strings.local_source_no_match)
+                (source is LocalSource || source?.isMienna() == true) && localViewFiltered ->
+                    stringResource(MR.strings.local_source_no_match)
                 source is LocalSource && localConfirmedEmpty -> stringResource(MR.strings.local_source_empty)
                 else -> stringResource(MR.strings.no_results_found)
             },
@@ -276,6 +277,7 @@ fun BrowseSourceContent(
             GridCells.Fixed(effectiveColumns)
         }
 
+        val showFastScroll = source is LocalSource || source?.isMienna() == true
         when (displayMode) {
             LibraryDisplayMode.ComfortableGrid -> {
                 BrowseSourceComfortableGrid(
@@ -283,7 +285,7 @@ fun BrowseSourceContent(
                     columns = cells,
                     gridState = gridState,
                     contentPadding = contentPadding,
-                    showIndex = source is LocalSource,
+                    showIndex = showFastScroll,
                     lastReadMangaId = lastReadMangaId,
                     locateMangaId = locateMangaId,
                     favoriteIds = favoriteIds,
@@ -307,7 +309,7 @@ fun BrowseSourceContent(
                     mangaList = mangaList,
                     listState = listState,
                     contentPadding = contentPadding,
-                    showIndex = source is LocalSource,
+                    showIndex = showFastScroll,
                     lastReadMangaId = lastReadMangaId,
                     locateMangaId = locateMangaId,
                     favoriteIds = favoriteIds,
@@ -332,7 +334,7 @@ fun BrowseSourceContent(
                     columns = cells,
                     gridState = gridState,
                     contentPadding = contentPadding,
-                    showIndex = source is LocalSource,
+                    showIndex = showFastScroll,
                     lastReadMangaId = lastReadMangaId,
                     locateMangaId = locateMangaId,
                     favoriteIds = favoriteIds,
