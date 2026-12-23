@@ -70,7 +70,9 @@ import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
+import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.clickableNoIndication
 import tachiyomi.source.local.image.LocalChapterCover
 import tachiyomi.source.local.image.LocalCoverManager
@@ -258,7 +260,7 @@ fun LocalFolderInlineHeader(
     ) {
         Icon(
             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-            contentDescription = "返回作品列表",
+            contentDescription = stringResource(MR.strings.local_folder_back_to_list),
             modifier = Modifier.size(20.dp),
             tint = MaterialTheme.colorScheme.onSurface,
         )
@@ -271,7 +273,7 @@ fun LocalFolderInlineHeader(
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = "${folder.totalCount} 话",
+            text = stringResource(MR.strings.local_folder_chapter_count, folder.totalCount),
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -312,7 +314,7 @@ fun LocalFolderCoverDialog(
                         IconButton(onClick = onDismissRequest) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
-                                contentDescription = "关闭",
+                                contentDescription = stringResource(MR.strings.action_close),
                             )
                         }
                     }
@@ -321,7 +323,7 @@ fun LocalFolderCoverDialog(
                         IconButton(onClick = onPickFromChapter) {
                             Icon(
                                 imageVector = Icons.Outlined.PhotoLibrary,
-                                contentDescription = "选某话作封面",
+                                contentDescription = stringResource(MR.strings.local_folder_pick_chapter_cover),
                             )
                         }
                         Box {
@@ -337,7 +339,7 @@ fun LocalFolderCoverDialog(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Edit,
-                                    contentDescription = "编辑合集封面",
+                                    contentDescription = stringResource(MR.strings.local_folder_edit_cover),
                                 )
                             }
                             DropdownMenu(
@@ -346,14 +348,14 @@ fun LocalFolderCoverDialog(
                                 offset = DpOffset(8.dp, 0.dp),
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text(text = "从相册换图") },
+                                    text = { Text(text = stringResource(MR.strings.local_folder_pick_from_gallery)) },
                                     onClick = {
                                         expanded = false
                                         onPickFromGallery()
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(text = "还原默认封面") },
+                                    text = { Text(text = stringResource(MR.strings.local_folder_reset_cover)) },
                                     onClick = {
                                         expanded = false
                                         onResetCover()
@@ -439,7 +441,7 @@ fun PickFolderCoverChapterDialog(
     }
     AlertDialog(
         onDismissRequest = onDismissRequest,
-        title = { Text(text = "选某话作封面") },
+        title = { Text(text = stringResource(MR.strings.local_folder_pick_chapter_cover)) },
         text = {
             LazyColumn(
                 modifier = Modifier
@@ -507,7 +509,7 @@ fun PickFolderCoverChapterDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismissRequest) {
-                Text(text = "取消")
+                Text(text = stringResource(MR.strings.action_cancel))
             }
         },
     )
@@ -525,32 +527,44 @@ fun FolderSwipeConfirmDialog(
 ) {
     val title = when (action) {
         LibraryPreferences.ChapterSwipeAction.ToggleRead -> {
-            if (folder.allRead) "整组标为未读？" else "整组标为已读？"
+            stringResource(
+                if (folder.allRead) {
+                    MR.strings.local_folder_swipe_mark_unread_title
+                } else {
+                    MR.strings.local_folder_swipe_mark_read_title
+                },
+            )
         }
         LibraryPreferences.ChapterSwipeAction.AddToGoodDoujin,
         LibraryPreferences.ChapterSwipeAction.ToggleBookmark,
         -> {
-            if (folder.allGoodDoujin) "整组移出珍藏？" else "整组加入珍藏？"
+            stringResource(
+                if (folder.allGoodDoujin) {
+                    MR.strings.local_folder_swipe_remove_good_doujin_title
+                } else {
+                    MR.strings.local_folder_swipe_add_good_doujin_title
+                },
+            )
         }
-        else -> "确认整组操作？"
+        else -> stringResource(MR.strings.local_folder_swipe_confirm_title)
     }
     AlertDialog(
         onDismissRequest = onDismissRequest,
         title = { Text(text = title) },
         text = {
             Text(
-                text = "《${folder.displayTitle}》（共 ${folder.totalCount} 话）",
+                text = stringResource(MR.strings.local_folder_swipe_summary, folder.displayTitle, folder.totalCount),
                 style = MaterialTheme.typography.bodyMedium,
             )
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(text = "确认")
+                Text(text = stringResource(MR.strings.action_ok))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismissRequest) {
-                Text(text = "取消")
+                Text(text = stringResource(MR.strings.action_cancel))
             }
         },
     )
@@ -567,11 +581,11 @@ fun EditFolderTranslatedTitleDialog(
     }
     AlertDialog(
         onDismissRequest = onDismissRequest,
-        title = { Text(text = "编辑合集译名") },
+        title = { Text(text = stringResource(MR.strings.local_folder_edit_translated_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "原目录：${folder.originalTitle}",
+                    text = stringResource(MR.strings.local_folder_original_dir, folder.originalTitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -581,19 +595,19 @@ fun EditFolderTranslatedTitleDialog(
                     value = value,
                     onValueChange = { value = it },
                     singleLine = true,
-                    placeholder = { Text("留空恢复原目录名") },
+                    placeholder = { Text(stringResource(MR.strings.local_folder_translated_title_hint)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
             TextButton(onClick = { onSave(value.trim()) }) {
-                Text(text = "保存")
+                Text(text = stringResource(MR.strings.action_save))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismissRequest) {
-                Text(text = "取消")
+                Text(text = stringResource(MR.strings.action_cancel))
             }
         },
     )

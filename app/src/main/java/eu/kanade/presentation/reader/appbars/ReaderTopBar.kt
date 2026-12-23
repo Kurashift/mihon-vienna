@@ -208,8 +208,8 @@ fun ReaderTopBar(
 
         AppBarActions(
             actions = buildList {
-                // 非本地来源没有好本子爱心按钮，将「加入清单」收进溢出菜单保持顶栏简洁。
-                if (onToggleGoodDoujin == null && onOpenPersonalLists != null) {
+                // 本地来源保留长按爱心快捷打开清单，同时在溢出菜单保留显式入口避免重要操作只靠长按发现。
+                if (onOpenPersonalLists != null) {
                     add(
                         AppBar.OverflowAction(
                             title = stringResource(MR.strings.personal_list_add_to),

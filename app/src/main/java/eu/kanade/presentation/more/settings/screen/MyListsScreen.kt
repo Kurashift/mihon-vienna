@@ -236,6 +236,7 @@ class MyListsScreen(
         var pendingDeletionItems by remember { mutableStateOf<List<PersonalListItem>?>(null) }
         var pendingAddChaptersToLists by remember { mutableStateOf<List<Pair<Long, Long>>?>(null) }
         var expandedFolderPicker by remember { mutableStateOf<Pair<WorkbenchEntryUi, ChapterScope>?>(null) }
+        var pendingClearTab by remember { mutableStateOf<MyListTab?>(null) }
 
         val personalItemsByListId = remember(allPersonalItems) {
             allPersonalItems.groupBy { it.listId }
@@ -282,6 +283,9 @@ class MyListsScreen(
                 granularityFilter = granularityFilter,
                 sortMode = sortMode,
                 localDisplayMode = localDisplayMode,
+                formatChapterCount = { count ->
+                    context.stringResource(MR.strings.local_folder_chapter_count, count)
+                },
             )
         }
 
@@ -404,50 +408,7 @@ class MyListsScreen(
                                                         MR.strings.marks_list_clear
                                                     },
                                                 ),
-                                                onClick = {
-                                                    when (activeTab) {
-                                                        is MyListTab.Custom -> {
-                                                            val list = activeTab.list
-                                                            val snapshot = currentCustomItemsRaw.map { it.toDraft() }
-                                                            scope.launch {
-                                                                personalListStore.clearList(list.id)
-                                                                undoPill.show(
-                                                                    context.stringResource(
-                                                                        MR.strings.personal_list_undo_cleared,
-                                                                        list.name,
-                                                                    ),
-                                                                ) {
-                                                                    personalListStore.addDrafts(snapshot)
-                                                                }
-                                                            }
-                                                        }
-                                                        MyListTab.GoodDoujins -> {
-                                                            val cleared = goodDoujins
-                                                            scope.launch {
-                                                                goodDoujinStore.clear()
-                                                                undoPill.show(
-                                                                    context.stringResource(
-                                                                        MR.strings.undo_good_doujins_cleared,
-                                                                    ),
-                                                                ) {
-                                                                    goodDoujinStore.setAll(cleared, true)
-                                                                }
-                                                            }
-                                                        }
-                                                        MyListTab.ReadReview -> {
-                                                            val targets = readEntries
-                                                            scope.launch {
-                                                                markReadEntriesUnread(
-                                                                    context = context,
-                                                                    entries = targets,
-                                                                    chapterRepository = chapterRepository,
-                                                                    setReadStatus = setReadStatus,
-                                                                    undoPill = undoPill,
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                },
+                                                onClick = { pendingClearTab = activeTab },
                                             ),
                                         )
                                     }
@@ -671,6 +632,9 @@ class MyListsScreen(
                                 granularityFilter = WorkbenchGranularityFilter.ALL,
                                 sortMode = sortMode,
                                 localDisplayMode = localDisplayMode,
+                                formatChapterCount = { count ->
+                                    context.stringResource(MR.strings.local_folder_chapter_count, count)
+                                },
                             )
                         }
                     }
@@ -770,7 +734,6 @@ class MyListsScreen(
                         if (newIndex in 0 until tabs.size + 1) {
                             pagerState.animateScrollToPage(newIndex)
                         }
-                        context.toast(created.name)
                     }
                 },
             )
@@ -787,7 +750,6 @@ class MyListsScreen(
                     selectedIds = emptySet()
                     scope.launch {
                         personalListStore.moveItems(moving, target.id)
-                        context.toast(context.stringResource(MR.strings.personal_list_move_done, target.name))
                     }
                 },
             )
@@ -826,8 +788,86 @@ class MyListsScreen(
                         }
                         scope.launch {
                             personalListStore.addDrafts(drafts)
-                            context.toast(MR.strings.personal_list_updated)
                         }
+                    }
+                },
+            )
+        }
+
+        pendingClearTab?.let { tabToClear ->
+            val (confirmTitle, confirmMessage) = when (tabToClear) {
+                is MyListTab.Custom -> {
+                    val count = personalItemsByListId[tabToClear.list.id].orEmpty().size
+                    stringResource(MR.strings.personal_list_clear_confirm_title, tabToClear.list.name) to
+                        stringResource(MR.strings.personal_list_clear_confirm_message, count, tabToClear.list.name)
+                }
+                MyListTab.GoodDoujins -> {
+                    stringResource(MR.strings.good_doujin_clear_confirm_title) to
+                        stringResource(MR.strings.good_doujin_clear_confirm_message, goodDoujins.size)
+                }
+                MyListTab.ReadReview -> {
+                    stringResource(MR.strings.local_read_review_clear_confirm_title) to
+                        stringResource(MR.strings.local_read_review_clear_confirm_message, readEntries.size)
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { pendingClearTab = null },
+                title = { Text(text = confirmTitle) },
+                text = { Text(text = confirmMessage) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingClearTab = null
+                            when (tabToClear) {
+                                is MyListTab.Custom -> {
+                                    val list = tabToClear.list
+                                    val snapshot = personalItemsByListId[list.id].orEmpty().map { it.toDraft() }
+                                    scope.launch {
+                                        personalListStore.clearList(list.id)
+                                        undoPill.show(
+                                            context.stringResource(
+                                                MR.strings.personal_list_undo_cleared,
+                                                list.name,
+                                            ),
+                                        ) {
+                                            personalListStore.addDrafts(snapshot)
+                                        }
+                                    }
+                                }
+                                MyListTab.GoodDoujins -> {
+                                    val cleared = goodDoujins
+                                    scope.launch {
+                                        goodDoujinStore.clear()
+                                        undoPill.show(
+                                            context.stringResource(
+                                                MR.strings.undo_good_doujins_cleared,
+                                            ),
+                                        ) {
+                                            goodDoujinStore.setAll(cleared, true)
+                                        }
+                                    }
+                                }
+                                MyListTab.ReadReview -> {
+                                    val targets = readEntries
+                                    scope.launch {
+                                        markReadEntriesUnread(
+                                            context = context,
+                                            entries = targets,
+                                            chapterRepository = chapterRepository,
+                                            setReadStatus = setReadStatus,
+                                            undoPill = undoPill,
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    ) {
+                        Text(text = stringResource(MR.strings.action_ok))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingClearTab = null }) {
+                        Text(text = stringResource(MR.strings.action_cancel))
                     }
                 },
             )
@@ -845,14 +885,14 @@ class MyListsScreen(
             }
             val affectedMangas = itemsToDelete.map { it.mangaTitle }.distinct()
             DeleteLocalChaptersDialog(
-                title = stringResource(MR.strings.local_delete_marked_chapters_title, targets.size),
+                title = stringResource(MR.strings.local_delete_list_chapters_title, targets.size),
                 targets = targets,
                 subtitle = stringResource(
-                    MR.strings.local_delete_scope_marked,
+                    MR.strings.local_delete_scope_list,
                     affectedMangas.size,
                     affectedMangas.joinToString("、").ifBlank { activeTabTitle },
                 ),
-                notices = listOf(stringResource(MR.strings.local_delete_unmarked_safe)),
+                notices = listOf(stringResource(MR.strings.local_delete_unselected_safe)),
                 onDismissRequest = { pendingDeletionItems = null },
                 onConfirm = { folders ->
                     pendingDeletionItems = null
@@ -917,12 +957,12 @@ class MyListsScreen(
                             openManga(navigator, scope, context, folderEntry.mangaId, scopeForFolder)
                         },
                     ) {
-                        Text("打开作者页")
+                        Text(stringResource(MR.strings.local_folder_open_author_page))
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { expandedFolderPicker = null }) {
-                        Text("关闭")
+                        Text(stringResource(MR.strings.action_close))
                     }
                 },
             )
@@ -1086,6 +1126,7 @@ private fun buildEntriesForTab(
     granularityFilter: WorkbenchGranularityFilter,
     sortMode: WorkbenchSortMode,
     localDisplayMode: Long,
+    formatChapterCount: (Int) -> String,
 ): List<WorkbenchEntryUi> {
     fun folderMatchesQuery(folderRel: String?): Boolean {
         if (folderRel.isNullOrBlank()) return false
@@ -1289,7 +1330,13 @@ private fun buildEntriesForTab(
         }
     }
 
-    val collapsed = collapseFolderHits(raw, folderMetaByRel, folderCoverUriByRel, localDisplayMode)
+    val collapsed = collapseFolderHits(
+        entries = raw,
+        folderMetaByRel = folderMetaByRel,
+        folderCoverUriByRel = folderCoverUriByRel,
+        localDisplayMode = localDisplayMode,
+        formatChapterCount = formatChapterCount,
+    )
 
     return when (sortMode) {
         WorkbenchSortMode.RECENT -> collapsed.sortedByDescending { it.timestamp }
@@ -1316,6 +1363,7 @@ private fun collapseFolderHits(
     folderMetaByRel: Map<String, LocalFolder>,
     folderCoverUriByRel: Map<String, Uri?>,
     localDisplayMode: Long,
+    formatChapterCount: (Int) -> String,
 ): List<WorkbenchEntryUi> {
     if (entries.size < 2) return entries
     val useTranslated = localDisplayMode == tachiyomi.domain.manga.model.Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
@@ -1366,7 +1414,7 @@ private fun collapseFolderHits(
                 isLocal = true,
                 accentColor = entry.accentColor,
                 folderRelPath = rel,
-                folderBadgeText = "${group.size} 话",
+                folderBadgeText = formatChapterCount(group.size),
                 collapsedChildren = orderedChildren,
             ),
         )
@@ -1506,27 +1554,28 @@ private fun openChapterReader(
     }
 }
 
+@Suppress("UNUSED_PARAMETER")
 private fun mapReadLocalEntry(
-    chapter_id: Long,
-    manga_id: Long,
-    manga_title: String,
-    chapter_url: String,
-    chapter_name: String,
-    chapter_translated_name: String?,
-    total_pages: Long,
-    last_page_read: Long,
-    date_upload: Long,
-    last_modified_at: Long,
+    chapterId: Long,
+    mangaId: Long,
+    mangaTitle: String,
+    chapterUrl: String,
+    chapterName: String,
+    chapterTranslatedName: String?,
+    totalPages: Long,
+    lastPageRead: Long,
+    dateUpload: Long,
+    lastModifiedAt: Long,
     version: Long,
-    marked_read_at: Long,
+    markedReadAt: Long,
 ) = LocalReadEntry(
-    chapterId = chapter_id,
-    mangaId = manga_id,
-    mangaTitle = manga_title,
-    chapterUrl = chapter_url,
-    chapterName = chapter_name,
-    chapterTranslatedName = chapter_translated_name,
-    dateUpload = date_upload,
+    chapterId = chapterId,
+    mangaId = mangaId,
+    mangaTitle = mangaTitle,
+    chapterUrl = chapterUrl,
+    chapterName = chapterName,
+    chapterTranslatedName = chapterTranslatedName,
+    dateUpload = dateUpload,
     version = version,
-    finishedAt = marked_read_at,
+    finishedAt = markedReadAt,
 )

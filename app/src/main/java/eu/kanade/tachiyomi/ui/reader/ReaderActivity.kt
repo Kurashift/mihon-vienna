@@ -1041,7 +1041,7 @@ class ReaderActivity : BaseActivity() {
                     },
                     allowScopeSwitch = false,
                     onDismissRequest = { showPersonalListSheet = false },
-                    onSaved = { toast(MR.strings.personal_list_updated) },
+                    onSaved = {},
                 )
             }
         }

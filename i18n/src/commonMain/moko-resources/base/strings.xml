@@ -32,24 +32,17 @@
     <string name="label_sources">Sources</string>
     <string name="label_backup">Backup and restore</string>
     <string name="label_data_storage">Data and storage</string>
-    <string name="settings_data_management">Data management</string>
     <string name="settings_backup_restore">Backup &amp; restore</string>
-    <string name="settings_backup_restore_summary">Create, restore &amp; automatic backups</string>
     <string name="settings_storage">Storage</string>
-    <string name="settings_storage_summary">Storage location, usage &amp; cache</string>
-    <string name="settings_import_export">Import/export translated titles</string>
-    <string name="settings_import_export_summary">Library list &amp; chapter-title data</string>
     <string name="label_stats">Statistics</string>
     <string name="label_migration">Migrate</string>
     <string name="label_extensions">Extensions</string>
     <string name="label_extension_info">Extension info</string>
     <string name="label_help">Help</string>
     <string name="online_help">Online help</string>
-    <string name="background_help">Background activity help</string>
     <string name="support_mihon">Support Mihon</string>
     <string name="copy_debug_info">Copy diagnostic information</string>
     <string name="import_local_works">Import local works</string>
-    <string name="export_library_list">Export library list</string>
     <string name="local_works_settings">Local works</string>
     <string name="label_support_us">Support Mihon</string>
     <string name="more_section_reading_mode">Reading mode</string>
@@ -537,16 +530,9 @@
     <string name="reader_panel_navigator_height">Bar height</string>
     <string name="reader_panel_expand">Expand</string>
     <string name="reader_panel_collapse">Collapse</string>
-    <string name="reader_group_navigation">Navigation</string>
-    <string name="reader_group_image">Image</string>
     <string name="reader_group_zoom">Zoom</string>
-    <string name="reader_group_dual_page">Dual page</string>
-    <string name="reader_group_reading">Reading behavior</string>
     <string name="reader_group_flash">Page flash</string>
-    <string name="reader_group_other">Other</string>
     <string name="webtoon_nav">Webtoon</string>
-    <string name="audio_added_to_playlist">Added to play queue</string>
-    <string name="audio_removed_from_playlist">Removed from play queue</string>
     <string name="l_nav">L shaped</string>
     <string name="kindlish_nav">Kindle-ish</string>
     <string name="edge_nav">Edge</string>
@@ -875,7 +861,6 @@
     <string name="chapter_paused">Paused</string>
     <string name="show_title">Original title</string>
     <string name="show_chapter_number">Number</string>
-    <string name="show_translated_title">Translated title</string>
     <string name="chapter_display_original_only">Original only</string>
     <string name="chapter_display_translated_only">Translated only</string>
     <string name="chapter_display_translated_and_original">Translated + original</string>
@@ -886,7 +871,6 @@
     <string name="chapter_sort_basis_section">Sort by</string>
     <string name="chapter_display_title_section">Chapter title</string>
     <string name="chapter_display_layout_section">Layout</string>
-    <string name="chapter_title_translations">Import/export chapter title translations</string>
     <string name="chapter_title_translations_short">Import/export title translations</string>
     <string name="current_manga_chapter_title_translations">Chapter title translations for this manga</string>
     <string name="local_library_chapter_title_translations">Local library chapter title translations</string>
@@ -907,9 +891,6 @@
     <string name="edit_chapter_translated_title">Edit translated title</string>
     <string name="chapter_translated_title">Translated title</string>
     <string name="chapter_translated_title_hint">Leave blank to use the original title</string>
-    <string name="chapter_translated_title_saved">Translated title saved</string>
-    <string name="select_chapter">Select chapter</string>
-    <string name="copy_original_title">Copy original title</string>
     <string name="sort_by_source">Source order</string>
     <string name="sort_by_number">By work number</string>
     <string name="sort_by_upload_date">By upload date</string>
@@ -989,7 +970,6 @@
     <!-- Reader activity -->
     <string name="custom_filter">Custom filter</string>
     <string name="set_as_cover">Set as cover</string>
-    <string name="set_as_chapter_cover">Set as chapter cover</string>
     <string name="cover_updated">Cover updated</string>
     <string name="chapter_cover_updated">Chapter cover updated</string>
     <string name="share_page_info">%1$s: %2$s, page %3$d</string>
@@ -1258,7 +1238,6 @@
     <string name="action_unmark_duplicate">Unmark</string>
     <string name="my_lists_title">My lists</string>
     <string name="my_lists_summary">Marks and good doujins</string>
-    <string name="my_lists_entry_count">%1$d works · %2$d manga</string>
     <string name="my_lists_share_header">%1$s: %2$d entries</string>
     <string name="my_lists_export_failed">Couldn\'t export the list</string>
     <string name="marks_list_title">Marked works</string>
@@ -1273,7 +1252,6 @@
     <string name="marks_list_remove_selected_confirm">Remove the selected %1$d manga and all of their list entries? Your local files will not be touched.</string>
     <string name="marks_list_chapter_count">%1$d marked works</string>
     <string name="marks_list_no_others">No other marked works available</string>
-    <string name="marks_list_search_hint">Search by work or chapter name</string>
     <string name="marks_list_open_chapter">Open work</string>
     <string name="marks_list_clear_manga_confirm">Removes all marks for this manga from the list. Your local files are not touched.</string>
     <string name="pref_good_doujin_list_summary">Add a chapter to your good doujins.</string>
@@ -1295,15 +1273,12 @@
     <string name="personal_list_delete">Delete list</string>
     <string name="personal_list_delete_confirm">Delete “%1$s” and its %2$d entries? Your local files will not be deleted.</string>
     <string name="personal_list_name_hint">List name</string>
-    <string name="personal_list_name_empty">Name cannot be empty</string>
     <string name="personal_list_name_exists">A list with this name already exists</string>
     <string name="personal_list_color">Color</string>
     <string name="personal_list_icon">Icon</string>
     <string name="personal_list_add_to">Add to list</string>
     <string name="personal_list_action_short">Lists</string>
     <string name="personal_list_move_to">Move to</string>
-    <string name="personal_list_move_done">Moved to “%1$s”</string>
-    <string name="personal_list_updated">Lists updated</string>
     <string name="personal_list_note_hint">Note (optional)</string>
     <string name="personal_list_edit_note">Edit note</string>
     <string name="personal_list_scope_chapter">Chapter</string>
@@ -1460,7 +1435,6 @@
     <string name="local_chapter_covers_summary">Show the first image from each local chapter as a cached thumbnail</string>
     <string name="local_chapter_covers_grid">Use cover grid in local details</string>
     <string name="local_chapter_covers_grid_summary">Enabled by default; turn off to use the chapter list and drag sorting</string>
-    <string name="chapter_layout">Chapter layout</string>
     <string name="chapter_layout_list">List</string>
     <string name="chapter_layout_grid">Grid</string>
     <string name="local_chapter_covers_generate">Generate and update covers</string>
@@ -1472,14 +1446,9 @@
     <string name="local_chapter_covers_clear">Clear generated covers</string>
     <string name="local_chapter_covers_clear_confirm">Delete all generated thumbnails? Your CBZ files, library data, and reading progress will not be changed.</string>
     <string name="local_chapter_covers_cleared">Cleared %1$d covers</string>
-    <string name="local_read_review_action">Completed local chapters</string>
-    <string name="local_read_review_summary">Local chapters marked as read appear here.</string>
     <string name="local_read_review_title">Completed local chapters</string>
-    <string name="local_read_review_count">%1$d local chapters are marked as read</string>
     <string name="local_read_review_empty">No local chapters are marked as read</string>
     <string name="local_read_review_clear">Mark all as unread</string>
-    <string name="local_read_review_search_hint">Search by work or chapter name (original or translated)</string>
-    <string name="local_read_review_group_subtitle">%1$d works · latest %2$s</string>
     <string name="action_import_local_chapters">Import local chapters</string>
     <string name="action_import_local_chapters_short">Import local</string>
     <string name="action_move_to">Move to</string>
@@ -1501,9 +1470,6 @@
     <string name="local_delete_chapter_title">Delete chapter files?</string>
     <string name="local_delete_empty_folders">Also delete empty folders</string>
     <string name="local_delete_folders_kept">Folders not removed:\n%1$s</string>
-    <string name="local_delete_marked_chapters_title">Delete %1$d marked chapters?</string>
-    <string name="local_delete_unmarked_safe">Unmarked chapters will not be affected.</string>
-    <string name="local_delete_group_remains">This manga still has non-local entries and will remain in the list after deletion.</string>
     <string name="list_and_more">…and %1$d more</string>
     <string name="local_delete_progress">Deleting</string>
     <string name="local_delete_counting">Counting files</string>
@@ -1529,7 +1495,6 @@
     <string name="action_read_range_before">Before this</string>
     <string name="action_read_range_after">After this</string>
 
-    <string name="local_delete_scope_marked">Affects %1$d works: %2$s</string>
     <string name="local_import_select_folder">Select folder</string>
     <string name="local_import_select_file">Select file</string>
     <string name="local_import_work_count">Chapters: %1$d</string>
@@ -1574,9 +1539,6 @@
     <string name="undo_chapters_marked_unread">Marked %1$d chapters as unread</string>
     <string name="undo_chapters_bookmarked">Bookmarked %1$d chapters</string>
     <string name="undo_chapters_unbookmarked">Removed the bookmark from %1$d chapters</string>
-    <string name="undo_marks_added">Marked %1$d chapters</string>
-    <string name="undo_marks_removed">Unmarked %1$d chapters</string>
-    <string name="undo_marks_cleared">Cleared the marks list</string>
     <string name="undo_good_doujins_added">Added %1$d chapters to the good-doujin list</string>
     <string name="undo_good_doujins_removed">Removed %1$d chapters from the good-doujin list</string>
     <string name="undo_good_doujins_cleared">Cleared the good-doujin list</string>
@@ -1656,7 +1618,6 @@
     <string name="audio_download_batch">Download</string>
     <string name="audio_download_track">Download</string>
     <string name="audio_download_downloaded">Downloaded</string>
-    <string name="audio_download_downloading">Downloading</string>
     <string name="audio_download_offline_mode">Offline mode · showing downloaded tracks</string>
     <string name="audio_download_delete_works_title">Delete local files</string>
     <string name="audio_download_delete_works_confirm">Delete local files for %1$d works (%2$s)?</string>
@@ -1674,7 +1635,6 @@
     <string name="pref_category_mienna_pc">Multi-device sync</string>
     <string name="mienna_tab_cloud">Cloud sync</string>
     <string name="mienna_tab_lan">LAN</string>
-    <string name="mienna_status_running">Running</string>
     <string name="mienna_status_synced">Synced</string>
     <string name="mienna_status_pending">Pending sync</string>
     <string name="mienna_status_pending_hint">Local changes queued</string>
@@ -1683,10 +1643,7 @@
     <string name="mienna_device_self">This device</string>
     <string name="mienna_sync_up_to_date">Already up to date</string>
     <string name="mienna_status_off">Off</string>
-    <string name="mienna_status_connected">Connected</string>
-    <string name="mienna_status_disconnected">Not connected</string>
     <string name="mienna_open_pc_library">Open library</string>
-    <string name="mienna_not_paired">Not set</string>
     <string name="mienna_paste_pair_uri">Paste pairing code</string>
     <string name="mienna_paste_pair_uri_hint">mienna://pair?…</string>
     <string name="mienna_paste_cloud_code">Paste code</string>
@@ -1697,9 +1654,7 @@
     <string name="mienna_pair_uri_invalid">Invalid code format</string>
     <string name="mienna_base_url">Mienna address</string>
     <string name="mienna_bearer_token">Pairing key</string>
-    <string name="mienna_token_configured">Configured (%1$s…)</string>
     <string name="mienna_test_connection">Test connection</string>
-    <string name="mienna_testing_connection">Testing…</string>
     <string name="mienna_connected_to">Connected: %1$s</string>
     <string name="mienna_connection_failed">Connection failed: %1$s</string>
     <string name="mienna_mobile_max_width">Image quality</string>
@@ -1710,7 +1665,6 @@
     <string name="mienna_sync_now">Sync now</string>
     <string name="mienna_syncing">Syncing…</string>
     <string name="mienna_syncing_short">Syncing…</string>
-    <string name="mienna_never_synced">Not synced yet</string>
     <string name="mienna_sync_done">Synced · ↑%1$d ↓%2$d</string>
     <string name="mienna_sync_failed">Sync failed: %1$s</string>
     <string name="mienna_full_resync">Full re-sync</string>
@@ -1726,9 +1680,6 @@
     <string name="mienna_unmatched_count">%1$d unmatched</string>
     <string name="mienna_group_share_phone">Share this device</string>
     <string name="mienna_share_notification_title">LAN sharing active</string>
-    <string name="mienna_share_toggle">Share over LAN</string>
-    <string name="mienna_share_running">%1$s</string>
-    <string name="mienna_share_stopped">Off</string>
     <string name="mienna_share_copy_pair">Copy pairing code</string>
     <string name="mienna_share_copied">Copied</string>
     <string name="mienna_share_rotate_token">Rotate sharing key</string>
@@ -1761,4 +1712,33 @@
     <string name="action_select_shelf">Choose shelf</string>
     <string name="label_default_shelf">Default shelf</string>
     <string name="action_manage_categories">Manage</string>
+    <string name="local_folder_back_to_list">Back to list</string>
+    <string name="local_folder_chapter_count">%1$d chapters</string>
+    <string name="local_folder_progress_chapters">%1$d/%2$d chapters</string>
+    <string name="local_folder_pick_chapter_cover">Choose chapter as cover</string>
+    <string name="local_folder_edit_cover">Edit collection cover</string>
+    <string name="local_folder_pick_from_gallery">Choose from gallery</string>
+    <string name="local_folder_reset_cover">Reset to default cover</string>
+    <string name="local_folder_swipe_mark_unread_title">Mark whole collection as unread?</string>
+    <string name="local_folder_swipe_mark_read_title">Mark whole collection as read?</string>
+    <string name="local_folder_swipe_remove_good_doujin_title">Remove whole collection from Treasured?</string>
+    <string name="local_folder_swipe_add_good_doujin_title">Add whole collection to Treasured?</string>
+    <string name="local_folder_swipe_confirm_title">Confirm collection action?</string>
+    <string name="local_folder_swipe_summary">%1$s (%2$d chapters)</string>
+    <string name="local_folder_edit_translated_title">Edit collection translation</string>
+    <string name="local_folder_original_dir">Original folder: %1$s</string>
+    <string name="local_folder_translated_title_hint">Leave blank to restore original name</string>
+    <string name="local_folder_cover_update_failed">Failed to update collection cover</string>
+    <string name="local_folder_cover_read_chapter_failed">Unable to read chapter cover</string>
+    <string name="local_folder_cover_set_failed">Failed to set collection cover</string>
+    <string name="local_folder_open_author_page">Open author page</string>
+    <string name="personal_list_clear_confirm_title">Clear "%1$s"?</string>
+    <string name="personal_list_clear_confirm_message">Remove all %1$d entries from "%2$s"? Local files will not be deleted.</string>
+    <string name="good_doujin_clear_confirm_title">Clear Treasured?</string>
+    <string name="good_doujin_clear_confirm_message">Remove all %1$d entries from Treasured? Local files will not be deleted.</string>
+    <string name="local_read_review_clear_confirm_title">Mark all as unread?</string>
+    <string name="local_read_review_clear_confirm_message">Mark all %1$d read local chapters as unread?</string>
+    <string name="local_delete_list_chapters_title">Delete %1$d chapters from disk?</string>
+    <string name="local_delete_scope_list">From %1$d works (%2$s)</string>
+    <string name="local_delete_unselected_safe">Unselected chapters will not be affected.</string>
 </resources>

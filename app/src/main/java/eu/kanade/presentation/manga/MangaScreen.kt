@@ -524,7 +524,7 @@ fun MangaScreen(
             initialScope = PickerGranularity.MANGA,
             allowScopeSwitch = false,
             onDismissRequest = { showMangaPersonalListSheet = false },
-            onSaved = { context.toast(MR.strings.personal_list_updated) },
+            onSaved = {},
         )
     }
 
@@ -540,10 +540,7 @@ fun MangaScreen(
                 initialScope = PickerGranularity.CHAPTER,
                 allowScopeSwitch = false,
                 onDismissRequest = { pendingChaptersForPersonalList = null },
-                onSaved = {
-                    onAllChapterSelected(false)
-                    context.toast(MR.strings.personal_list_updated)
-                },
+                onSaved = { onAllChapterSelected(false) },
             )
         } else {
             val initialCommon = remember(chapters, chapterPersonalLists) {
@@ -566,7 +563,6 @@ fun MangaScreen(
                             targetListIds = targetIds,
                             note = note.takeIf { it.isNotBlank() },
                         )
-                        context.toast(MR.strings.personal_list_updated)
                     }
                 },
             )
@@ -2012,7 +2008,7 @@ private fun LazyListScope.sharedChapterItems(
             displayTitle!!.originalTitle
         }
         val rowProgress = if (folder != null) {
-            "${folder.readCount}/${folder.totalCount} 话"
+            stringResource(MR.strings.local_folder_progress_chapters, folder.readCount, folder.totalCount)
         } else {
             chapterProgress?.let { progress ->
                 stringResource(
@@ -2333,7 +2329,7 @@ private fun ChapterGridCard(
     }
     val chapterProgress = if (folder == null) item.chapter.toChapterProgressUi() else null
     val progressLabel = if (folder != null) {
-        "${folder.readCount}/${folder.totalCount} 话"
+        stringResource(MR.strings.local_folder_progress_chapters, folder.readCount, folder.totalCount)
     } else {
         chapterProgress?.let { progress ->
             stringResource(
