@@ -3,11 +3,14 @@ package eu.kanade.tachiyomi.data.mienna
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import logcat.LogPriority
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import tachiyomi.core.common.util.system.logcat
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.cert.CertificateException
@@ -25,6 +28,7 @@ class MiennaSyncClient(
         ignoreUnknownKeys = true
         encodeDefaults = true
     },
+    private val wifiDirectClientProvider: (() -> OkHttpClient?)? = null,
 ) {
     private val json: Json = Json(json) {
         ignoreUnknownKeys = true
@@ -36,6 +40,28 @@ class MiennaSyncClient(
 
     private fun normalizedBase(baseUrl: String): String =
         MiennaPairUriParser.normalizeBaseUrl(baseUrl)
+
+    /**
+     * 执行局域网直连请求：当目标为 RFC 1918 私网 IP 时优先走物理 Wi-Fi/以太网（绕过手机 Clash TUN），
+     * 若系统 VPN 禁止绕过或链路失败则自动回退到默认路由客户端。
+     */
+    private fun executeLanCall(req: Request): Response {
+        val wifiClient = if (MiennaLanNetwork.isDirectLanHost(req.url.host)) {
+            wifiDirectClientProvider?.invoke()
+        } else {
+            null
+        }
+        if (wifiClient != null) {
+            try {
+                return wifiClient.newCall(req).execute()
+            } catch (err: IOException) {
+                logcat(LogPriority.DEBUG, err) {
+                    "Wi-Fi 物理网卡直连 ${req.url.host} 失败，回退默认路由重试"
+                }
+            }
+        }
+        return client.newCall(req).execute()
+    }
 
     /** 校验配对 Token 并在电脑端登记当前手机设备。 */
     fun verifyPair(
@@ -50,7 +76,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer ${bearerToken.trim()}")
             .post(body.toRequestBody(jsonMedia))
             .build()
-        client.newCall(req).execute().use { resp ->
+        executeLanCall(req).use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}: ${raw.take(180)}")
@@ -79,7 +105,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer ${bearerToken.trim()}")
             .post(body.toRequestBody(jsonMedia))
             .build()
-        return client.newCall(req).execute().use { it.isSuccessful }
+        return executeLanCall(req).use { it.isSuccessful }
     }
 
     /** 单往返执行 Sync Protocol v2 双向增量合并。 */
@@ -94,7 +120,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer ${bearerToken.trim()}")
             .post(body.toRequestBody(jsonMedia))
             .build()
-        client.newCall(req).execute().use { resp ->
+        executeLanCall(req).use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}: ${raw.take(180)}")
@@ -110,7 +136,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer ${bearerToken.trim()}")
             .get()
             .build()
-        return client.newCall(req).execute().use { resp ->
+        return executeLanCall(req).use { resp ->
             if (resp.isSuccessful) resp.body.bytes() else null
         }
     }
@@ -122,7 +148,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer ${bearerToken.trim()}")
             .put(bytes.toRequestBody(webpMedia))
             .build()
-        return client.newCall(req).execute().use { it.isSuccessful }
+        return executeLanCall(req).use { it.isSuccessful }
     }
 
     // ============================================================
