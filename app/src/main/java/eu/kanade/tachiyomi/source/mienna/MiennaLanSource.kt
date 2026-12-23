@@ -4,22 +4,24 @@ import android.app.Application
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.data.mienna.MiennaChapterDto
+import eu.kanade.tachiyomi.data.mienna.MiennaChapterPagesDto
 import eu.kanade.tachiyomi.data.mienna.MiennaIdentityCache
 import eu.kanade.tachiyomi.data.mienna.MiennaLanNetwork
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
+import eu.kanade.tachiyomi.data.mienna.MiennaRemoteCatalogCache
+import eu.kanade.tachiyomi.data.mienna.MiennaWorkDetailDto
+import eu.kanade.tachiyomi.data.mienna.MiennaWorksListDto
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.UnmeteredSource
-import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import okhttp3.Headers
@@ -28,6 +30,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.domain.manga.model.Manga
+import tachiyomi.source.local.LocalSource
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.IOException
@@ -157,39 +161,27 @@ class MiennaLanSource(
         if (trimmedQuery.isNotEmpty()) {
             builder.addQueryParameter("q", trimmedQuery)
         }
-
-        var sortValue = "updated_desc"
-        filters.forEach { filter ->
-            when (filter) {
-                is SortFilter -> sortValue = filter.toApiValue()
-                is StatusFilter -> {
-                    val status = filter.toApiValue()
-                    if (status != "all") builder.addQueryParameter("status", status)
-                }
-                is FavoriteFilter -> {
-                    if (filter.state) builder.addQueryParameter("favorite_only", "true")
-                }
-                else -> Unit
-            }
-        }
-        builder.addQueryParameter("sort", sortValue)
+        builder.addQueryParameter("sort", "updated")
+        builder.addQueryParameter("sort_dir", "desc")
 
         return GET(builder.build().toString(), headers)
     }
 
     override fun searchMangaParse(response: Response): MangasPage = parseWorksPage(response)
 
-    override fun getFilterList(): FilterList = FilterList(
-        SortFilter(),
-        StatusFilter(),
-        FavoriteFilter(),
-    )
+    /** 电脑书库已全面升级为藏库同款顶部单行控制栏，不再弹出外网源式底部筛选框。 */
+    override fun getFilterList(): FilterList = FilterList()
+
+    fun buildWorkCoverUrl(workId: Long, coverVersion: Long): String {
+        val base = preferences.normalizedBaseUrl().ifEmpty { DEFAULT_PLACEHOLDER_URL }
+        return appendToken("$base/api/v1/covers/$workId?v=$coverVersion")
+    }
 
     private fun parseWorksPage(response: Response): MangasPage {
         val base = requireBaseUrl()
-        val payload = json.decodeFromString<WorksListDto>(response.body.string())
+        val payload = json.decodeFromString<MiennaWorksListDto>(response.body.string())
+        MiennaRemoteCatalogCache.recordWorks(payload.items)
         val mangas = payload.items.map { work ->
-            MiennaIdentityCache.recordWork(work.id, work.syncUid, work.relPath)
             SManga.create().apply {
                 url = "/api/v1/works/${work.id}"
                 title = work.displayTitle
@@ -213,23 +205,25 @@ class MiennaLanSource(
 
     override fun mangaDetailsParse(response: Response): SManga {
         val base = requireBaseUrl()
-        val detail = json.decodeFromString<WorkDetailDto>(response.body.string())
+        val detail = json.decodeFromString<MiennaWorkDetailDto>(response.body.string())
+        MiennaRemoteCatalogCache.recordWorkDetail(detail)
         val w = detail.work
-        MiennaIdentityCache.recordWork(w.id, w.syncUid, w.relPath)
+        val cleanTags = detail.tags
+            .map { it.displayName() }
+            .filter { it.isNotEmpty() }
+            .distinct()
         return SManga.create().apply {
             url = "/api/v1/works/${w.id}"
             title = w.displayTitle
             author = w.circle ?: w.artist
             artist = w.artist
-            genre = detail.tags.joinToString(", ") { "${it.namespace}:${it.name}" }
-            description = buildString {
-                if (!w.translatedTitle.isNullOrBlank() && w.translatedTitle != w.originalTitle) {
-                    appendLine("原名：${w.originalTitle}")
-                }
-                appendLine("路径：${w.relPath}")
-                append("篇数：${w.chapterCount} · 已读 ${w.readChapterCount}")
+            genre = cleanTags.joinToString(", ").takeIf { it.isNotEmpty() }
+            description = if (!w.translatedTitle.isNullOrBlank() && w.translatedTitle != w.originalTitle) {
+                w.originalTitle
+            } else {
+                null
             }
-            status = SManga.COMPLETED
+            status = SManga.UNKNOWN
             thumbnail_url = appendToken("$base/api/v1/covers/${w.id}?v=${w.coverVersion}")
         }
     }
@@ -240,14 +234,15 @@ class MiennaLanSource(
     }
 
     override fun chapterListParse(response: Response): List<SChapter> {
-        val chapters = json.decodeFromString<List<ChapterDto>>(response.body.string())
+        val chapters = json.decodeFromString<List<MiennaChapterDto>>(response.body.string())
         return chapters.mapIndexed { idx, ch ->
             MiennaIdentityCache.recordChapter(ch.id, ch.syncUid, ch.relPath)
             SChapter.create().apply {
                 url = "/api/v1/chapters/${ch.id}"
                 name = ch.displayTitle
                 chapter_number = (idx + 1).toFloat()
-                date_upload = ch.updatedAt
+                date_upload = ch.fileMtime.takeIf { it > 0L }?.let { if (it < 10_000_000_000L) it * 1000L else it }
+                    ?: ch.updatedAt
             }
         }.reversed()
     }
@@ -263,7 +258,7 @@ class MiennaLanSource(
 
     override fun pageListParse(response: Response): List<Page> {
         val base = requireBaseUrl()
-        val data = json.decodeFromString<ChapterPagesDto>(response.body.string())
+        val data = json.decodeFromString<MiennaChapterPagesDto>(response.body.string())
         val chapterId = data.chapter.id
         MiennaIdentityCache.recordChapter(chapterId, data.chapter.syncUid, data.chapter.relPath)
         val width = mobileMaxWidth
@@ -345,37 +340,10 @@ class MiennaLanSource(
         return "$url${sep}token=$token"
     }
 
-    private class SortFilter : Filter.Select<String>(
-        "排序",
-        arrayOf("最近更新", "最近阅读", "标题", "篇目数", "评分"),
-    ) {
-        fun toApiValue(): String = when (state) {
-            1 -> "recent_read_desc"
-            2 -> "title_asc"
-            3 -> "chapters_desc"
-            4 -> "rating_desc"
-            else -> "updated_desc"
-        }
-    }
-
-    private class StatusFilter : Filter.Select<String>(
-        "阅读状态",
-        arrayOf("全部", "未读", "在读", "已读"),
-    ) {
-        fun toApiValue(): String = when (state) {
-            1 -> "remaining"
-            2 -> "in_progress"
-            3 -> "finished"
-            else -> "all"
-        }
-    }
-
-    private class FavoriteFilter : Filter.CheckBox("仅显示电脑收藏", false)
-
     companion object {
         /** 稳定且与 LocalSource (0L) 及外部扩展 ID 隔离的内置图源 ID。 */
         const val ID: Long = 0x4D49454E4E4101L
-        private const val PAGE_SIZE = 60
+        const val PAGE_SIZE = 60
         private const val DEFAULT_PLACEHOLDER_URL = "http://127.0.0.1:14280"
     }
 }
@@ -384,55 +352,6 @@ fun tachiyomi.domain.source.model.Source.isMienna(): Boolean = id == MiennaLanSo
 
 fun eu.kanade.tachiyomi.source.Source.isMienna(): Boolean = id == MiennaLanSource.ID
 
-@Serializable
-private data class WorksListDto(
-    val items: List<WorkDto>,
-    val total: Long,
-)
+fun Manga.isMienna(): Boolean = source == MiennaLanSource.ID
 
-@Serializable
-private data class WorkDto(
-    val id: Long,
-    @SerialName("sync_uid") val syncUid: String = "",
-    @SerialName("rel_path") val relPath: String = "",
-    @SerialName("original_title") val originalTitle: String = "",
-    @SerialName("translated_title") val translatedTitle: String? = null,
-    @SerialName("display_title") val displayTitle: String,
-    val artist: String? = null,
-    val circle: String? = null,
-    @SerialName("chapter_count") val chapterCount: Long = 0,
-    @SerialName("read_chapter_count") val readChapterCount: Long = 0,
-    @SerialName("cover_version") val coverVersion: Long = 0,
-)
-
-@Serializable
-private data class TagDto(
-    val namespace: String,
-    val name: String,
-)
-
-@Serializable
-private data class WorkDetailDto(
-    val work: WorkDto,
-    val tags: List<TagDto> = emptyList(),
-)
-
-@Serializable
-private data class ChapterDto(
-    val id: Long,
-    @SerialName("sync_uid") val syncUid: String = "",
-    @SerialName("rel_path") val relPath: String = "",
-    @SerialName("display_title") val displayTitle: String,
-    @SerialName("updated_at") val updatedAt: Long = 0,
-)
-
-@Serializable
-private data class PageDto(
-    val index: Int,
-)
-
-@Serializable
-private data class ChapterPagesDto(
-    val chapter: ChapterDto,
-    val pages: List<PageDto>,
-)
+fun Manga.isLocalLike(): Boolean = source == LocalSource.ID || source == MiennaLanSource.ID

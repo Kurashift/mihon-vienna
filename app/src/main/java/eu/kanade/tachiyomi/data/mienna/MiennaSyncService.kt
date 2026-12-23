@@ -112,6 +112,7 @@ class MiennaSyncService(
     internal val coverCache: CoverCache? = null,
     internal val coverUpdateStore: MangaCoverUpdateStore? = null,
     internal val sourceManager: SourceManager? = null,
+    internal val remoteStateReconciler: MiennaRemoteStateReconciler? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val syncMutex = Mutex()
@@ -368,6 +369,8 @@ class MiennaSyncService(
 
                     val allUnmatched = mergeResult.unmatchedDetails + pullStats.unmatchedDetails
                     saveUnmatchedReport(allUnmatched)
+
+                    runCatching { remoteStateReconciler?.syncRemoteHistoryToLocalDb() }
 
                     preferences.lastSyncAt.set(mergeResult.serverTime)
                     clearPendingChangesIfUnchanged(dirtyGenAtStart)

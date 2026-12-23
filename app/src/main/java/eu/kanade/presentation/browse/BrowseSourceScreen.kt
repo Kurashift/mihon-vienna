@@ -37,6 +37,7 @@ import eu.kanade.presentation.library.components.CommonMangaItemDefaults
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceUiModel
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel
 import eu.kanade.tachiyomi.util.system.showSnackbarReplacing
@@ -78,6 +79,7 @@ fun BrowseSourceContent(
     onWebViewClick: () -> Unit,
     onHelpClick: () -> Unit,
     onLocalSourceHelpClick: () -> Unit,
+    onSwitchToLocalVault: (() -> Unit)? = null,
     onMangaClick: (Manga) -> Unit,
     onMangaLongClick: (Manga) -> Unit,
     selectedIds: Set<Long> = emptySet(),
@@ -181,6 +183,21 @@ fun BrowseSourceContent(
                         },
                     )
                 }
+            } else if (source?.isMienna() == true) {
+                listOfNotNull(
+                    EmptyScreenAction(
+                        stringRes = MR.strings.action_retry,
+                        icon = Icons.Outlined.Refresh,
+                        onClick = mangaList::refresh,
+                    ),
+                    onSwitchToLocalVault?.let { switchLocal ->
+                        EmptyScreenAction(
+                            stringRes = MR.strings.label_local_library,
+                            icon = Icons.Outlined.FolderOpen,
+                            onClick = switchLocal,
+                        )
+                    },
+                )
             } else {
                 listOf(
                     EmptyScreenAction(

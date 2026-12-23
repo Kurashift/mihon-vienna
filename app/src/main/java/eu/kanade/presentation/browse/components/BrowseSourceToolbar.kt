@@ -37,6 +37,7 @@ import eu.kanade.presentation.components.SelectionToolbar
 import eu.kanade.tachiyomi.data.search.SearchHistoryScope
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import tachiyomi.domain.library.model.LibraryDisplayMode
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
@@ -54,6 +55,7 @@ fun BrowseSourceToolbar(
     onSearchQueryChange: (String?) -> Unit,
     source: Source?,
     title: String? = null,
+    titleContentOverride: (@Composable () -> Unit)? = null,
     displayMode: LibraryDisplayMode,
     onDisplayModeChange: (LibraryDisplayMode) -> Unit,
     navigateUp: (() -> Unit)?,
@@ -88,11 +90,18 @@ fun BrowseSourceToolbar(
     // Avoid capturing unstable source in actions lambda
     val toolbarTitle = title ?: source?.name
     val isLocalSource = source is LocalSource
+    val isMiennaSource = source?.isMienna() == true
     val isConfigurableSource = source is ConfigurableSource
 
     SearchToolbar(
         navigateUp = navigateUp,
-        titleContent = { AppBarTitle(toolbarTitle) },
+        titleContent = {
+            if (titleContentOverride != null) {
+                titleContentOverride()
+            } else {
+                AppBarTitle(toolbarTitle)
+            }
+        },
         searchQuery = searchQuery,
         onChangeSearchQuery = onSearchQueryChange,
         historyKey = source?.let { SearchHistoryScope.source(it.id) },
@@ -159,16 +168,18 @@ fun BrowseSourceToolbar(
                             title = stringResource(MR.strings.label_more),
                             icon = Icons.Outlined.MoreVert,
                             content = { dismiss ->
-                                if (isLocalSource) {
-                                    onRefreshChapters?.let { refreshAction ->
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(MR.strings.action_refresh_all_chapters)) },
-                                            enabled = localMaintenanceActionsEnabled,
-                                            onClick = {
-                                                dismiss()
-                                                refreshAction()
-                                            },
-                                        )
+                                if (isLocalSource || isMiennaSource) {
+                                    if (isLocalSource) {
+                                        onRefreshChapters?.let { refreshAction ->
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(MR.strings.action_refresh_all_chapters)) },
+                                                enabled = localMaintenanceActionsEnabled,
+                                                onClick = {
+                                                    dismiss()
+                                                    refreshAction()
+                                                },
+                                            )
+                                        }
                                     }
                                     if (onOpenMultiDeviceSync != null) {
                                         val syncLabel = if (localSyncMenuState == LocalSyncMenuState.SYNCING) {
@@ -208,7 +219,7 @@ fun BrowseSourceToolbar(
                                                 ),
                                             )
                                         }
-                                    } else {
+                                    } else if (!isMiennaSource) {
                                         add(
                                             Triple(
                                                 stringResource(MR.strings.action_open_in_web_view),

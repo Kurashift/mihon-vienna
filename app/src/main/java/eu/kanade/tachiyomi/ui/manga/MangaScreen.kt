@@ -47,6 +47,8 @@ import eu.kanade.presentation.util.isTabletUi
 import eu.kanade.tachiyomi.data.audio.toWorkSnapshot
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.isLocalOrStub
+import eu.kanade.tachiyomi.source.mienna.isLocalLike
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.audio.AudioDetailScreen
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
@@ -194,7 +196,7 @@ class MangaScreen(
         // Guards against double taps: while a random pick is in flight, further
         // clicks are ignored so the navigation transition only happens once.
         var randomInProgress by remember { mutableStateOf(false) }
-        val onRandomClicked: (() -> Unit)? = if (successState.manga.isLocal()) {
+        val onRandomClicked: (() -> Unit)? = if (successState.manga.isLocalLike()) {
             {
                 if (!randomInProgress) {
                     randomInProgress = true
@@ -244,7 +246,7 @@ class MangaScreen(
         // a pick is in flight so the transition only happens once. The currently
         // open manga is excluded so the button never randomizes into itself.
         var randomGoodDoujinInProgress by remember { mutableStateOf(false) }
-        val onRandomGoodDoujinClicked: (() -> Unit)? = if (successState.manga.isLocal()) {
+        val onRandomGoodDoujinClicked: (() -> Unit)? = if (successState.manga.isLocalLike()) {
             {
                 if (!randomGoodDoujinInProgress) {
                     randomGoodDoujinInProgress = true
@@ -302,14 +304,14 @@ class MangaScreen(
                     viewModel.manga,
                     viewModel.source,
                 )
-            }.takeIf { isHttpSource },
+            }.takeIf { isHttpSource && !successState.manga.isMienna() },
             onWebViewLongClicked = {
                 copyMangaUrl(
                     context,
                     viewModel.manga,
                     viewModel.source,
                 )
-            }.takeIf { isHttpSource },
+            }.takeIf { isHttpSource && !successState.manga.isMienna() },
             onTrackingClicked = {
                 if (!successState.hasLoggedInTrackers) {
                     navigator.push(SettingsScreen(SettingsScreen.Destination.Tracking))
@@ -355,6 +357,8 @@ class MangaScreen(
             },
             onMultiBookmarkClicked = viewModel::bookmarkChapters,
             onMultiGoodDoujinClicked = viewModel::setGoodDoujinChapters,
+            onMiennaSaveWorkPersonalLists = viewModel::setMiennaWorkPersonalLists,
+            onMiennaSaveChaptersPersonalLists = viewModel::setMiennaChaptersPersonalLists,
             onMultiMarkAsReadClicked = viewModel::markChaptersRead,
             onMultiDeleteClicked = viewModel::showDeleteChapterDialog,
             onDeleteLocalChaptersClicked = viewModel::showDeleteLocalChaptersDialog,

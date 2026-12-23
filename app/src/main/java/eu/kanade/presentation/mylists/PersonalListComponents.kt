@@ -389,17 +389,22 @@ fun PersonalListBatchPickerSheet(
     store: PersonalListStore,
     title: String,
     initialSelectedListIds: Set<Long> = emptySet(),
+    listsOverride: List<PersonalList>? = null,
+    countsOverride: Map<Long, Int>? = null,
     onDismissRequest: () -> Unit,
     onConfirm: (selectedListIds: Set<Long>, note: String) -> Unit,
 ) {
-    val lists by store.lists.collectAsState()
+    val storeLists by store.lists.collectAsState()
+    val lists = listsOverride ?: storeLists
     val items by store.items.collectAsState()
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedListIds by remember { mutableStateOf(initialSelectedListIds) }
     var noteText by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
-    val countByListId = remember(items) { items.groupingBy { it.listId }.eachCount() }
+    val countByListId = remember(items, countsOverride) {
+        countsOverride ?: items.groupingBy { it.listId }.eachCount()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,

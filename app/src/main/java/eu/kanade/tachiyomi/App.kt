@@ -29,6 +29,8 @@ import eu.kanade.tachiyomi.data.coil.LocalChapterCoverKeyer
 import eu.kanade.tachiyomi.data.coil.MangaCoverFetcher
 import eu.kanade.tachiyomi.data.coil.MangaCoverKeyer
 import eu.kanade.tachiyomi.data.coil.MangaKeyer
+import eu.kanade.tachiyomi.data.coil.MiennaRemoteCoverFetcher
+import eu.kanade.tachiyomi.data.coil.MiennaRemoteCoverKeyer
 import eu.kanade.tachiyomi.data.coil.TachiyomiImageDecoder
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
@@ -184,12 +186,14 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
                 // Fetcher.Factory
                 add(BufferedSourceFetcher.Factory())
                 add(LocalChapterCoverFetcher.Factory())
+                add(MiennaRemoteCoverFetcher.Factory())
                 add(MangaCoverFetcher.MangaCoverFactory(callFactoryLazy))
                 add(MangaCoverFetcher.MangaFactory(callFactoryLazy))
                 // Keyer
                 add(MangaCoverKeyer())
                 add(MangaKeyer())
                 add(LocalChapterCoverKeyer())
+                add(MiennaRemoteCoverKeyer())
             }
 
             memoryCache(

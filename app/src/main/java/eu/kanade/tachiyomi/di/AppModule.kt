@@ -49,10 +49,13 @@ import eu.kanade.tachiyomi.data.local.LocalChapterTransferService
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
+import eu.kanade.tachiyomi.data.mienna.MiennaLanApiClient
 import eu.kanade.tachiyomi.data.mienna.MiennaLanNetwork
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
+import eu.kanade.tachiyomi.data.mienna.MiennaRemoteStateReconciler
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncClient
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
+import eu.kanade.tachiyomi.data.mienna.MiennaToLocalDownloadService
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.search.SearchHistoryStore
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -324,6 +327,32 @@ class AppModule(
             )
         }
         addSingletonFactory {
+            MiennaLanApiClient(
+                preferences = get(),
+                sourceManager = get(),
+                json = get(),
+            )
+        }
+        addSingletonFactory {
+            MiennaRemoteStateReconciler(
+                apiClient = get(),
+                mangaRepository = get(),
+                chapterRepository = get(),
+                historyRepository = get(),
+                sourceManager = get(),
+            )
+        }
+        addSingletonFactory {
+            MiennaToLocalDownloadService(
+                context = app,
+                apiClient = get(),
+                fileSystem = get(),
+                mangaRepository = get(),
+                chapterRepository = get(),
+                sourceManager = get(),
+            )
+        }
+        addSingletonFactory {
             MiennaSyncService(
                 preferences = get(),
                 client = get(),
@@ -340,6 +369,7 @@ class AppModule(
                 coverCache = get(),
                 coverUpdateStore = get(),
                 sourceManager = get(),
+                remoteStateReconciler = get(),
             )
         }
         addSingletonFactory {
