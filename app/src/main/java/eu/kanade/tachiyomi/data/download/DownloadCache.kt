@@ -177,6 +177,32 @@ class DownloadCache(
         return false
     }
 
+    data class DownloadedMangaEntry(
+        val sourceId: Long,
+        val mangaDirName: String,
+        val chapterCount: Int,
+    )
+
+    fun getDownloadedEntries(): List<DownloadedMangaEntry> {
+        renewCache()
+        val result = ArrayList<DownloadedMangaEntry>()
+        for ((sourceId, sourceDir) in rootDownloadsDir.sourceDirs) {
+            for ((mangaDirName, mangaDir) in sourceDir.mangaDirs) {
+                val count = mangaDir.chapterDirs.size
+                if (count > 0) {
+                    result.add(
+                        DownloadedMangaEntry(
+                            sourceId = sourceId,
+                            mangaDirName = mangaDirName,
+                            chapterCount = count,
+                        ),
+                    )
+                }
+            }
+        }
+        return result
+    }
+
     /**
      * Returns the amount of downloaded chapters.
      */

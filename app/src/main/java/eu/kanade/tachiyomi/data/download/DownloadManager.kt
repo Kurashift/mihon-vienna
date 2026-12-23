@@ -196,6 +196,10 @@ class DownloadManager(
         return cache.isChapterDownloaded(chapterName, chapterScanlator, chapterUrl, mangaTitle, sourceId, skipCache)
     }
 
+    fun getDownloadedEntries(): List<DownloadCache.DownloadedMangaEntry> {
+        return cache.getDownloadedEntries()
+    }
+
     /**
      * Returns the amount of downloaded chapters.
      */

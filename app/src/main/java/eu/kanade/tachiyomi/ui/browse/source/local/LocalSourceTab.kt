@@ -1,5 +1,8 @@
 package eu.kanade.tachiyomi.ui.browse.source.local
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.graphics.res.animatedVectorResource
 import androidx.compose.animation.graphics.res.rememberAnimatedVectorPainter
 import androidx.compose.animation.graphics.vector.AnimatedImageVector
@@ -8,10 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -19,6 +25,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.tab.LocalTabNavigator
 import cafe.adriel.voyager.navigator.tab.TabOptions
@@ -105,13 +113,43 @@ data object LocalSourceTab : Tab {
             }
         }
 
+        var vaultMode by rememberSaveable { mutableStateOf(LocalVaultMode.LOCAL) }
+        val downloadedViewModel = viewModel<DownloadedLibraryViewModel>()
+        val downloadedState by downloadedViewModel.state.collectAsStateWithLifecycle()
+        val vaultModeController = remember(vaultMode, downloadedState.allItems.size) {
+            LocalVaultModeController(
+                mode = vaultMode,
+                downloadedCount = downloadedState.allItems.size,
+                onSelectMode = { vaultMode = it },
+            )
+        }
+
+        BackHandler(enabled = vaultMode == LocalVaultMode.DOWNLOADED) {
+            vaultMode = LocalVaultMode.LOCAL
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .nestedScroll(scrollConnection),
         ) {
-            CompositionLocalProvider(LocalScrollToTopRequests provides localSourceScrollToTopRequests) {
-                screen.Content()
+            CompositionLocalProvider(
+                LocalScrollToTopRequests provides localSourceScrollToTopRequests,
+                LocalVaultModeState provides vaultModeController,
+            ) {
+                Crossfade(
+                    targetState = vaultMode,
+                    animationSpec = tween(durationMillis = 140),
+                    label = "local-vault-mode",
+                ) { mode ->
+                    when (mode) {
+                        LocalVaultMode.LOCAL -> screen.Content()
+                        LocalVaultMode.DOWNLOADED -> DownloadedLibraryContent(
+                            viewModel = downloadedViewModel,
+                            controller = vaultModeController,
+                        )
+                    }
+                }
             }
         }
     }

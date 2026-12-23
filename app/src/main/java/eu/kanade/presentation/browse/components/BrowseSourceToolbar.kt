@@ -55,6 +55,7 @@ fun BrowseSourceToolbar(
     onSearchQueryChange: (String?) -> Unit,
     source: Source?,
     title: String? = null,
+    titleContentOverride: (@Composable () -> Unit)? = null,
     displayMode: LibraryDisplayMode,
     onDisplayModeChange: (LibraryDisplayMode) -> Unit,
     navigateUp: (() -> Unit)?,
@@ -94,7 +95,13 @@ fun BrowseSourceToolbar(
 
     SearchToolbar(
         navigateUp = navigateUp,
-        titleContent = { AppBarTitle(toolbarTitle) },
+        titleContent = {
+            if (titleContentOverride != null) {
+                titleContentOverride()
+            } else {
+                AppBarTitle(toolbarTitle)
+            }
+        },
         searchQuery = searchQuery,
         onChangeSearchQuery = onSearchQueryChange,
         historyKey = source?.let { SearchHistoryScope.source(it.id) },

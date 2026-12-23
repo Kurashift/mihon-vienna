@@ -139,6 +139,8 @@ import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Chapter
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Listing
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.MarkFilter
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.ReadingFilter
+import eu.kanade.tachiyomi.ui.browse.source.local.LocalVaultModeState
+import eu.kanade.tachiyomi.ui.browse.source.local.LocalVaultTitleSwitcher
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
 import eu.kanade.tachiyomi.ui.local.LocalImportScreen
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -452,11 +454,17 @@ data class BrowseSourceScreen(
                         .background(MaterialTheme.colorScheme.surface)
                         .pointerInput(Unit) {},
                 ) {
+                    val vaultModeController = LocalVaultModeState.current
                     BrowseSourceToolbar(
                         searchQuery = state.toolbarQuery,
                         onSearchQueryChange = viewModel::setToolbarQuery,
                         source = viewModel.source,
                         title = if (isRoot) stringResource(MR.strings.label_local_library) else null,
+                        titleContentOverride = if (isRoot && vaultModeController != null) {
+                            { LocalVaultTitleSwitcher(controller = vaultModeController) }
+                        } else {
+                            null
+                        },
                         displayMode = viewModel.displayMode,
                         onDisplayModeChange = { viewModel.displayMode = it },
                         navigateUp = navigateUp,
