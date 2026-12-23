@@ -1,12 +1,19 @@
 package eu.kanade.tachiyomi.di
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.core.content.getSystemService
 import androidx.media3.common.util.UnstableApi
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import app.cash.sqldelight.db.SqlDriver
+import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteConcurrencyModel.MultipleReadersSingleWriter
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteConfiguration
+import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteConnectionFactory
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteDatabaseType
 import com.eygraber.sqldelight.androidx.driver.AndroidxSqliteDriver
 import com.eygraber.sqldelight.androidx.driver.FileProvider
@@ -117,12 +124,23 @@ class AppModule(
                     onDatabaseMigrationRequired,
                 )
 
+                // 全机型启用 WAL，避免后台扫描或同步写库阻塞前台列表读取；低内存设备降为 1 读连接以控内存。
+                val isLowRam = app.getSystemService<ActivityManager>()?.isLowRamDevice == true
                 AndroidxSqliteDriver(
-                    driver = BundledSQLiteDriver(),
+                    connectionFactory = object : AndroidxSqliteConnectionFactory {
+                        override val driver: SQLiteDriver = BundledSQLiteDriver()
+
+                        override fun createConnection(name: String): SQLiteConnection {
+                            return driver.open(name).apply {
+                                execSQL("PRAGMA busy_timeout = 3000")
+                            }
+                        }
+                    },
                     databaseType = AndroidxSqliteDatabaseType.FileProvider(app, "tachiyomi.db"),
                     schema = Database.Schema,
                     configuration = AndroidxSqliteConfiguration(
                         isForeignKeyConstraintsEnabled = true,
+                        concurrencyModel = MultipleReadersSingleWriter(isWal = true, walCount = if (isLowRam) 1 else 4),
                     ),
                 )
                     .also { sqlDriverRef = WeakReference(it) }
