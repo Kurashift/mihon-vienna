@@ -79,6 +79,7 @@ fun BrowseSourceContent(
     onWebViewClick: () -> Unit,
     onHelpClick: () -> Unit,
     onLocalSourceHelpClick: () -> Unit,
+    onSwitchToLocalVault: (() -> Unit)? = null,
     onMangaClick: (Manga) -> Unit,
     onMangaLongClick: (Manga) -> Unit,
     selectedIds: Set<Long> = emptySet(),
@@ -183,12 +184,19 @@ fun BrowseSourceContent(
                     )
                 }
             } else if (source?.isMienna() == true) {
-                listOf(
+                listOfNotNull(
                     EmptyScreenAction(
                         stringRes = MR.strings.action_retry,
                         icon = Icons.Outlined.Refresh,
                         onClick = mangaList::refresh,
                     ),
+                    onSwitchToLocalVault?.let { switchLocal ->
+                        EmptyScreenAction(
+                            stringRes = MR.strings.label_local_library,
+                            icon = Icons.Outlined.FolderOpen,
+                            onClick = switchLocal,
+                        )
+                    },
                 )
             } else {
                 listOf(

@@ -161,8 +161,12 @@ class BrowseSourceViewModel(
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     val mangaCoverUpdateStore: MangaCoverUpdateStore = Injekt.get(),
     private val undoPill: UndoPillService = Injekt.get(),
-    private val miennaLanApiClient: MiennaLanApiClient = Injekt.get(),
-    private val miennaRemoteStateReconciler: MiennaRemoteStateReconciler = Injekt.get(),
+    private val miennaLanApiClient: MiennaLanApiClient? = runCatching {
+        Injekt.get<MiennaLanApiClient>()
+    }.getOrNull(),
+    private val miennaRemoteStateReconciler: MiennaRemoteStateReconciler? = runCatching {
+        Injekt.get<MiennaRemoteStateReconciler>()
+    }.getOrNull(),
 ) : StateViewModel<BrowseSourceViewModel.State>(State(Listing.valueOf(listingQuery))) {
 
     companion object {
@@ -563,14 +567,16 @@ class BrowseSourceViewModel(
 
     private suspend fun refreshMiennaRemoteMetadata() = coroutineScope {
         launchIO {
-            runCatching { miennaLanApiClient.fetchPersonalLists() }
+            runCatching { miennaLanApiClient?.fetchPersonalLists() }
                 .onSuccess { list ->
-                    miennaRemotePersonalLists.value = list.map { it.toUiPersonalList() }
-                    miennaRemotePersonalListCounts.value = list.associate { it.id to it.itemCount.toInt() }
+                    if (list != null) {
+                        miennaRemotePersonalLists.value = list.map { it.toUiPersonalList() }
+                        miennaRemotePersonalListCounts.value = list.associate { it.id to it.itemCount.toInt() }
+                    }
                 }
         }
         launchIO {
-            runCatching { miennaRemoteStateReconciler.syncRemoteHistoryToLocalDb() }
+            runCatching { miennaRemoteStateReconciler?.syncRemoteHistoryToLocalDb() }
         }
         if (miennaPagingSources.isNotEmpty()) {
             miennaPagingSources.forEach { it.invalidate() }
@@ -1512,6 +1518,7 @@ class BrowseSourceViewModel(
 
     private fun buildMiennaPager(query: MiennaWorksQueryParams): Flow<PagingData<Manga>> {
         val miennaSource = source as MiennaLanSource
+        val apiClient = miennaLanApiClient ?: return emptyFlow()
         return Pager(
             PagingConfig(
                 pageSize = MiennaLanSource.PAGE_SIZE,
@@ -1520,7 +1527,7 @@ class BrowseSourceViewModel(
             ),
         ) {
             MiennaWorksPagingSource(
-                apiClient = miennaLanApiClient,
+                apiClient = apiClient,
                 miennaSource = miennaSource,
                 networkToLocalManga = networkToLocalManga,
                 query = query,
@@ -2381,7 +2388,7 @@ class BrowseSourceViewModel(
                 if (manga.source == MiennaLanSource.ID) {
                     val workId = MiennaSyncMapper.extractMiennaWorkId(manga.url)
                     if (workId != null) {
-                        runCatching { miennaLanApiClient.setWorkReadState(workId, read) }
+                        runCatching { miennaLanApiClient?.setWorkReadState(workId, read) }
                     }
                 }
             }
@@ -2744,7 +2751,7 @@ class BrowseSourceViewModel(
                 pool = "filtered",
                 worksQuery = currentMiennaWorksQuery(),
             )
-            val picked = withIOContext { runCatching { miennaLanApiClient.pickRandom(req) }.getOrNull() }
+            val picked = withIOContext { runCatching { miennaLanApiClient?.pickRandom(req) }.getOrNull() }
                 ?: return null
             return resolvePickedMiennaMangaId(miennaSource, picked.workId, picked.workTitle)
         }
@@ -2775,7 +2782,7 @@ class BrowseSourceViewModel(
                 pool = "good_doujin",
                 worksQuery = currentMiennaWorksQuery(),
             )
-            val picked = withIOContext { runCatching { miennaLanApiClient.pickRandom(req) }.getOrNull() }
+            val picked = withIOContext { runCatching { miennaLanApiClient?.pickRandom(req) }.getOrNull() }
                 ?: return RandomGoodDoujinResult(hasEntries = false, mangaId = null)
             val mangaId = resolvePickedMiennaMangaId(miennaSource, picked.workId, picked.workTitle)
             return RandomGoodDoujinResult(
@@ -2924,7 +2931,7 @@ class BrowseSourceViewModel(
                 for (mangaId in selected) {
                     val manga = mangaRepository.getMangaByIdOrNull(mangaId) ?: continue
                     val workId = MiennaSyncMapper.extractMiennaWorkId(manga.url) ?: continue
-                    runCatching { miennaLanApiClient.setWorkPersonalLists(workId, targetListIds.toList()) }
+                    runCatching { miennaLanApiClient?.setWorkPersonalLists(workId, targetListIds.toList()) }
                 }
                 refreshMiennaRemoteMetadata()
             } else {

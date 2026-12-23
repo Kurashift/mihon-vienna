@@ -32,15 +32,21 @@ import cafe.adriel.voyager.navigator.tab.LocalTabNavigator
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import eu.kanade.presentation.util.Tab
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
+import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
 import eu.kanade.tachiyomi.ui.browse.source.browse.LocalScrollToTopRequests
 import eu.kanade.tachiyomi.ui.home.HomeScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 import tachiyomi.source.local.LocalSource
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 
 /**
  * The tab itself is written into the navigator's saved state, so the request channel cannot be
@@ -52,6 +58,12 @@ data object LocalSourceTab : Tab {
 
     private val screen = BrowseSourceScreen(
         sourceId = LocalSource.ID,
+        listingQuery = null,
+        isRoot = true,
+    )
+
+    private val miennaScreen = BrowseSourceScreen(
+        sourceId = MiennaLanSource.ID,
         listingQuery = null,
         isRoot = true,
     )
@@ -113,19 +125,58 @@ data object LocalSourceTab : Tab {
             }
         }
 
-        var vaultMode by rememberSaveable { mutableStateOf(LocalVaultMode.LOCAL) }
+        val miennaPreferences = remember { Injekt.get<MiennaPreferences>() }
+        val preferenceStore = remember { Injekt.get<PreferenceStore>() }
+        val primaryModePref = remember(preferenceStore) {
+            preferenceStore.getString("local_vault_primary_mode", LocalVaultMode.LOCAL.name)
+        }
+        val miennaBaseUrl by miennaPreferences.baseUrl.collectAsState()
+        val miennaToken by miennaPreferences.bearerToken.collectAsState()
+        val miennaAvailable = miennaBaseUrl.isNotBlank() && miennaToken.isNotBlank()
+
+        val initialPrimary = remember(miennaAvailable) {
+            val saved = runCatching { LocalVaultMode.valueOf(primaryModePref.get()) }
+                .getOrDefault(LocalVaultMode.LOCAL)
+            when {
+                saved == LocalVaultMode.MIENNA && miennaAvailable -> LocalVaultMode.MIENNA
+                else -> LocalVaultMode.LOCAL
+            }
+        }
+        var primaryMode by rememberSaveable { mutableStateOf(initialPrimary) }
+        var vaultMode by rememberSaveable { mutableStateOf(initialPrimary) }
+
+        // 若用户取消了 Mienna 配对，自动回落到本地藏库，不留在不可用页面
+        val effectiveMode = if (vaultMode == LocalVaultMode.MIENNA && !miennaAvailable) {
+            LocalVaultMode.LOCAL
+        } else {
+            vaultMode
+        }
+        val effectivePrimary = if (primaryMode == LocalVaultMode.MIENNA && !miennaAvailable) {
+            LocalVaultMode.LOCAL
+        } else {
+            primaryMode
+        }
+
         val downloadedViewModel = viewModel<DownloadedLibraryViewModel>()
         val downloadedState by downloadedViewModel.state.collectAsStateWithLifecycle()
-        val vaultModeController = remember(vaultMode, downloadedState.allItems.size) {
+        val vaultModeController = remember(effectiveMode, miennaAvailable, downloadedState.allItems.size) {
             LocalVaultModeController(
-                mode = vaultMode,
+                mode = effectiveMode,
+                miennaAvailable = miennaAvailable,
                 downloadedCount = downloadedState.allItems.size,
-                onSelectMode = { vaultMode = it },
+                onSelectMode = { next ->
+                    vaultMode = next
+                    if (next == LocalVaultMode.LOCAL || next == LocalVaultMode.MIENNA) {
+                        primaryMode = next
+                        primaryModePref.set(next.name)
+                    }
+                },
             )
         }
 
-        BackHandler(enabled = vaultMode == LocalVaultMode.DOWNLOADED) {
-            vaultMode = LocalVaultMode.LOCAL
+        // 仅在临时查看「已下载」时按返回键回到主视图；停在「藏库」或「Mienna」主视图时遵守首页 Tab 常规返回行为
+        BackHandler(enabled = effectiveMode == LocalVaultMode.DOWNLOADED) {
+            vaultMode = effectivePrimary
         }
 
         Box(
@@ -138,12 +189,13 @@ data object LocalSourceTab : Tab {
                 LocalVaultModeState provides vaultModeController,
             ) {
                 Crossfade(
-                    targetState = vaultMode,
+                    targetState = effectiveMode,
                     animationSpec = tween(durationMillis = 140),
                     label = "local-vault-mode",
                 ) { mode ->
                     when (mode) {
                         LocalVaultMode.LOCAL -> screen.Content()
+                        LocalVaultMode.MIENNA -> miennaScreen.Content()
                         LocalVaultMode.DOWNLOADED -> DownloadedLibraryContent(
                             viewModel = downloadedViewModel,
                             controller = vaultModeController,

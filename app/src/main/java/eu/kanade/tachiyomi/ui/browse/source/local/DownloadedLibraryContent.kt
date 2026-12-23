@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Explore
@@ -95,17 +96,18 @@ import tachiyomi.presentation.core.screens.LoadingScreen
 
 data class LocalVaultModeController(
     val mode: LocalVaultMode,
+    val miennaAvailable: Boolean,
     val downloadedCount: Int,
     val onSelectMode: (LocalVaultMode) -> Unit,
 )
 
 /**
- * 由 [LocalSourceTab] 提供的顶栏「藏库 / 已下载」轻切换上下文，避免改变 Voyager Screen 序列化参数。
+ * 由 [LocalSourceTab] 提供的顶栏「藏库 / Mienna / 已下载」轻切换上下文，避免改变 Voyager Screen 序列化参数。
  */
 val LocalVaultModeState = staticCompositionLocalOf<LocalVaultModeController?> { null }
 
 /**
- * 极克制的「藏库 / 已下载」标题切换器：
+ * 极克制的「藏库 / Mienna / 已下载」标题切换器：
  * 保持原生标题字号与留白，仅在标题右侧附一枚柔和的小箭头，点击展开轻菜单原地切换，无胶囊或突兀色块。
  */
 @Composable
@@ -116,6 +118,7 @@ fun LocalVaultTitleSwitcher(
     var expanded by remember { mutableStateOf(false) }
     val titleText = when (controller.mode) {
         LocalVaultMode.LOCAL -> stringResource(MR.strings.label_local_library)
+        LocalVaultMode.MIENNA -> "Mienna"
         LocalVaultMode.DOWNLOADED -> stringResource(MR.strings.label_downloaded)
     }
 
@@ -167,6 +170,27 @@ fun LocalVaultTitleSwitcher(
                     controller.onSelectMode(LocalVaultMode.LOCAL)
                 },
             )
+            if (controller.miennaAvailable) {
+                DropdownMenuItem(
+                    text = { Text("Mienna") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Computer,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    modifier = if (controller.mode == LocalVaultMode.MIENNA) {
+                        Modifier.background(MaterialTheme.colorScheme.secondaryContainer)
+                    } else {
+                        Modifier
+                    },
+                    onClick = {
+                        expanded = false
+                        controller.onSelectMode(LocalVaultMode.MIENNA)
+                    },
+                )
+            }
             val downloadedLabel = if (controller.downloadedCount > 0) {
                 "${stringResource(MR.strings.label_downloaded)} (${controller.downloadedCount})"
             } else {

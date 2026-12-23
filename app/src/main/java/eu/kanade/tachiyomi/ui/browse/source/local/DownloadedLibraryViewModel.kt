@@ -30,6 +30,7 @@ import uy.kohesive.injekt.api.get
 
 enum class LocalVaultMode {
     LOCAL,
+    MIENNA,
     DOWNLOADED,
 }
 

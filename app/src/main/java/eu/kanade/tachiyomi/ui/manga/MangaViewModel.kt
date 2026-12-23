@@ -174,10 +174,18 @@ class MangaViewModel(
     private val filterChaptersForDownload: FilterChaptersForDownload = Injekt.get(),
     private val updateMangaFromRemote: UpdateMangaFromRemote = Injekt.get(),
     private val deletionService: LocalEntryDeletionService = Injekt.get(),
-    private val miennaLanApiClient: MiennaLanApiClient = Injekt.get(),
-    private val miennaRemoteStateReconciler: MiennaRemoteStateReconciler = Injekt.get(),
-    private val miennaToLocalDownloadService: MiennaToLocalDownloadService = Injekt.get(),
-    private val networkToLocalManga: NetworkToLocalManga = Injekt.get(),
+    private val miennaLanApiClient: MiennaLanApiClient? = runCatching {
+        Injekt.get<MiennaLanApiClient>()
+    }.getOrNull(),
+    private val miennaRemoteStateReconciler: MiennaRemoteStateReconciler? = runCatching {
+        Injekt.get<MiennaRemoteStateReconciler>()
+    }.getOrNull(),
+    private val miennaToLocalDownloadService: MiennaToLocalDownloadService? = runCatching {
+        Injekt.get<MiennaToLocalDownloadService>()
+    }.getOrNull(),
+    private val networkToLocalManga: NetworkToLocalManga? = runCatching {
+        Injekt.get<NetworkToLocalManga>()
+    }.getOrNull(),
     val snackbarHostState: SnackbarHostState = SnackbarHostState(),
 ) : StateViewModel<MangaViewModel.State>(State.Loading) {
 
@@ -516,18 +524,19 @@ class MangaViewModel(
         val state = successState ?: return
         try {
             if (state.manga.isMienna()) {
+                val reconciler = miennaRemoteStateReconciler ?: return
                 val reconciled = withIOContext {
-                    miennaRemoteStateReconciler.reconcileWorkDetail(state.manga)
+                    reconciler.reconcileWorkDetail(state.manga)
                 }
                 val remoteLists = withIOContext {
-                    runCatching { miennaLanApiClient.fetchPersonalLists() }
+                    runCatching { miennaLanApiClient?.fetchPersonalLists().orEmpty() }
                         .getOrDefault(emptyList())
                         .map { it.toUiPersonalList() }
                 }
                 if (reconciled != null) {
                     val freshManga = getMangaAndChapters.awaitMangaOrNull(mangaId) ?: state.manga
                     val freshChapters = getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = true)
-                    miennaToLocalDownloadService.scanPresentInLocal(freshManga, freshChapters)
+                    miennaToLocalDownloadService?.scanPresentInLocal(freshManga, freshChapters)
                     updateSuccessState { cur ->
                         cur.copy(
                             manga = freshManga,
@@ -830,8 +839,9 @@ class MangaViewModel(
     }
 
     private fun observeMiennaLocalSaves() {
+        val dlService = miennaToLocalDownloadService ?: return
         viewModelScope.launchIO {
-            miennaToLocalDownloadService.chapterStates
+            dlService.chapterStates
                 .filter { subscriberGate.isOpen }
                 .collect { stateMap ->
                     val current = successState ?: return@collect
@@ -851,7 +861,7 @@ class MangaViewModel(
                 }
         }
         viewModelScope.launchIO {
-            miennaToLocalDownloadService.events
+            dlService.events
                 .filter { subscriberGate.isOpen }
                 .collect { event ->
                     val current = successState ?: return@collect
@@ -883,7 +893,11 @@ class MangaViewModel(
     private fun List<Chapter>.toChapterListItems(manga: Manga): List<ChapterList.Item> {
         val isLocal = manga.isLocal()
         val isMienna = manga.isMienna()
-        val miennaStates = if (isMienna) miennaToLocalDownloadService.chapterStates.value else emptyMap()
+        val miennaStates = if (isMienna) {
+            miennaToLocalDownloadService?.chapterStates?.value.orEmpty()
+        } else {
+            emptyMap()
+        }
         return map { chapter ->
             if (isMienna) {
                 val saveState = miennaStates[chapter.id] ?: MiennaLocalSaveState.NotSaved
@@ -995,7 +1009,7 @@ class MangaViewModel(
                 cur.copy(goodDoujinChapterIds = nextSet)
             }
             viewModelScope.launchIO {
-                runCatching { miennaLanApiClient.setChapterGoodDoujin(remoteChapterId, nextMarked) }
+                runCatching { miennaLanApiClient?.setChapterGoodDoujin(remoteChapterId, nextMarked) }
                 undoPill.show(
                     context.stringResource(
                         if (nextMarked) MR.strings.good_doujin_added else MR.strings.good_doujin_removed,
@@ -1009,7 +1023,7 @@ class MangaViewModel(
                         }
                         cur.copy(goodDoujinChapterIds = reverted)
                     }
-                    runCatching { miennaLanApiClient.setChapterGoodDoujin(remoteChapterId, currentlyMarked) }
+                    runCatching { miennaLanApiClient?.setChapterGoodDoujin(remoteChapterId, currentlyMarked) }
                 }
             }
             return
@@ -1066,7 +1080,7 @@ class MangaViewModel(
             val currentWorkId = MiennaSyncMapper.extractMiennaWorkId(manga.url)
             val picked = withIOContext {
                 runCatching {
-                    miennaLanApiClient.pickRandom(
+                    miennaLanApiClient?.pickRandom(
                         MiennaRandomPickRequestDto(
                             pool = "filtered",
                             excludeWorkId = currentWorkId,
@@ -1074,10 +1088,11 @@ class MangaViewModel(
                     )
                 }.getOrNull()
             } ?: return null
+            val netToLocal = networkToLocalManga ?: return null
             return withIOContext {
                 val url = "/api/v1/works/${picked.workId}"
                 mangaRepository.getMangaByUrlAndSourceId(url, MiennaLanSource.ID)?.id
-                    ?: networkToLocalManga(
+                    ?: netToLocal(
                         Manga.create().copy(
                             source = MiennaLanSource.ID,
                             url = url,
@@ -1169,7 +1184,7 @@ class MangaViewModel(
             val currentWorkId = MiennaSyncMapper.extractMiennaWorkId(state.manga.url)
             val picked = withIOContext {
                 runCatching {
-                    miennaLanApiClient.pickRandom(
+                    miennaLanApiClient?.pickRandom(
                         MiennaRandomPickRequestDto(
                             pool = "good_doujin",
                             excludeWorkId = currentWorkId,
@@ -1177,10 +1192,11 @@ class MangaViewModel(
                     )
                 }.getOrNull()
             } ?: return RandomGoodDoujinResult(false, null)
+            val netToLocal = networkToLocalManga ?: return RandomGoodDoujinResult(false, null)
             val pickedMangaId = withIOContext {
                 val url = "/api/v1/works/${picked.workId}"
                 mangaRepository.getMangaByUrlAndSourceId(url, MiennaLanSource.ID)?.id
-                    ?: networkToLocalManga(
+                    ?: netToLocal(
                         Manga.create().copy(
                             source = MiennaLanSource.ID,
                             url = url,
@@ -1191,7 +1207,7 @@ class MangaViewModel(
                     ).id
             }
             return RandomGoodDoujinResult(
-                hasEntries = picked.candidateWorks > 0 || pickedMangaId != null,
+                hasEntries = true,
                 mangaId = pickedMangaId,
             )
         }
@@ -1231,7 +1247,7 @@ class MangaViewModel(
         val successState = successState ?: return
         if (successState.manga.isMienna()) {
             toggleAllSelection(false)
-            miennaToLocalDownloadService.enqueueSaveToLocal(successState.manga, chapters)
+            miennaToLocalDownloadService?.enqueueSaveToLocal(successState.manga, chapters)
             return
         }
 
@@ -1268,7 +1284,7 @@ class MangaViewModel(
             when (action) {
                 ChapterDownloadAction.START, ChapterDownloadAction.START_NOW -> {
                     toggleAllSelection(false)
-                    miennaToLocalDownloadService.enqueueSaveToLocal(manga, items.map { it.chapter })
+                    miennaToLocalDownloadService?.enqueueSaveToLocal(manga, items.map { it.chapter })
                 }
                 ChapterDownloadAction.DELETE -> {
                     viewModelScope.launch {
@@ -1411,7 +1427,7 @@ class MangaViewModel(
                 emptyList()
             }
             if (isMienna && remoteChapterIds.isNotEmpty()) {
-                runCatching { miennaLanApiClient.setChaptersReadState(remoteChapterIds, read) }
+                runCatching { miennaLanApiClient?.setChaptersReadState(remoteChapterIds, read) }
             }
 
             if (snapshot.isEmpty()) return@launchIO
@@ -1506,7 +1522,7 @@ class MangaViewModel(
             cur.copy(mangaPersonalListBadges = selected.map { it to "" })
         }
         viewModelScope.launchIO {
-            runCatching { miennaLanApiClient.setWorkPersonalLists(workId, targetListIds.toList()) }
+            runCatching { miennaLanApiClient?.setWorkPersonalLists(workId, targetListIds.toList()) }
         }
     }
 
@@ -1526,7 +1542,7 @@ class MangaViewModel(
         viewModelScope.launchIO {
             for (ch in chapters) {
                 val remoteId = MiennaSyncMapper.extractMiennaChapterId(ch.url) ?: continue
-                runCatching { miennaLanApiClient.setChapterPersonalLists(remoteId, targetListIds.toList()) }
+                runCatching { miennaLanApiClient?.setChapterPersonalLists(remoteId, targetListIds.toList()) }
             }
         }
     }
@@ -1554,7 +1570,7 @@ class MangaViewModel(
             }
             toggleAllSelection(false)
             viewModelScope.launchIO {
-                runCatching { miennaLanApiClient.setChaptersGoodDoujin(remoteIds, marked) }
+                runCatching { miennaLanApiClient?.setChaptersGoodDoujin(remoteIds, marked) }
                 if (changedCount <= 0) return@launchIO
                 undoPill.show(
                     context.stringResource(
@@ -1563,7 +1579,7 @@ class MangaViewModel(
                     ),
                 ) {
                     updateSuccessState { cur -> cur.copy(goodDoujinChapterIds = previousSet) }
-                    runCatching { miennaLanApiClient.setChaptersGoodDoujin(remoteIds, !marked) }
+                    runCatching { miennaLanApiClient?.setChaptersGoodDoujin(remoteIds, !marked) }
                 }
             }
             return

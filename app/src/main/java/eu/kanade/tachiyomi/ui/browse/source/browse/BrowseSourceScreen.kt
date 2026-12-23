@@ -139,6 +139,7 @@ import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Chapter
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Listing
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.MarkFilter
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.ReadingFilter
+import eu.kanade.tachiyomi.ui.browse.source.local.LocalVaultMode
 import eu.kanade.tachiyomi.ui.browse.source.local.LocalVaultModeState
 import eu.kanade.tachiyomi.ui.browse.source.local.LocalVaultTitleSwitcher
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
@@ -224,6 +225,7 @@ data class BrowseSourceScreen(
         }
 
         val viewModel = viewModel<BrowseSourceViewModel>(
+            key = "browse_source_$sourceId",
             factory = BrowseSourceViewModel.Factory,
             extras = CreationExtras {
                 set(BrowseSourceViewModel.SOURCE_ID_KEY, sourceId)
@@ -267,6 +269,7 @@ data class BrowseSourceScreen(
         }
 
         val navigator = LocalNavigator.currentOrThrow
+        val vaultModeController = LocalVaultModeState.current
         val isLocalSource = viewModel.source is LocalSource
         val isMiennaSource = viewModel.isMiennaSource
         val usesLocalVaultChrome = viewModel.usesLocalVaultChrome
@@ -454,7 +457,6 @@ data class BrowseSourceScreen(
                         .background(MaterialTheme.colorScheme.surface)
                         .pointerInput(Unit) {},
                 ) {
-                    val vaultModeController = LocalVaultModeState.current
                     BrowseSourceToolbar(
                         searchQuery = state.toolbarQuery,
                         onSearchQueryChange = viewModel::setToolbarQuery,
@@ -829,6 +831,11 @@ data class BrowseSourceScreen(
                     onWebViewClick = onWebViewClick,
                     onHelpClick = { uriHandler.openUri(Constants.URL_HELP) },
                     onLocalSourceHelpClick = onHelpClick,
+                    onSwitchToLocalVault = if (isRoot && isMiennaSource && vaultModeController != null) {
+                        { vaultModeController.onSelectMode(LocalVaultMode.LOCAL) }
+                    } else {
+                        null
+                    },
                     onMangaClick = { manga ->
                         if (selectionMode) {
                             viewModel.toggleSelection(manga.id)
