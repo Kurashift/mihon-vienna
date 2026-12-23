@@ -1701,6 +1701,10 @@
     <string name="mienna_link_desktop_releases">Desktop releases</string>
     <string name="mienna_link_relay_guide">Cloud sync server deployment</string>
     <string name="mienna_download_desktop_hint">Need the desktop app? Get Mienna</string>
+    <string name="mienna_status_checking">Checking connection…</string>
+    <string name="mienna_status_offline">Offline · Enable LAN sharing on PC</string>
+    <string name="mienna_share_waiting">Waiting · %1$s</string>
+    <string name="mienna_probe_refresh">Check connection</string>
     <string name="mienna_manual_lan_connect">Manual LAN connection</string>
     <string name="mienna_not_configured">Not configured</string>
     <string name="mienna_cloud_snapshots_subtitle">Manages cloud relay cache only; local data is unaffected</string>

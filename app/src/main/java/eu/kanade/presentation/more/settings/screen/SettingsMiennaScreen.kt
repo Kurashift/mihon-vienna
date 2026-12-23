@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
@@ -168,8 +169,14 @@ object SettingsMiennaScreen : SearchableSettings {
         val lastCloudSyncAt by preferences.lastCloudSyncAt.collectAsState()
         val cloudPendingChanges by preferences.cloudPendingLocalChanges.collectAsState()
         val cloudLastError by preferences.cloudLastError.collectAsState()
+        val hasUsedDesktop by preferences.hasUsedDesktopCompanion.collectAsState()
 
         val isLanPaired = baseUrl.isNotBlank() && bearerToken.isNotBlank()
+        val showDownloadDesktopHint = !isLanPaired &&
+            !hasUsedDesktop &&
+            lastSyncAt <= 0L &&
+            lastCloudSyncAt <= 0L &&
+            !cloudEnabled
         var cloudUrlDraft by remember(cloudUrlPref) { mutableStateOf(cloudUrlPref) }
         var cloudPassDraft by remember(cloudPassPref) { mutableStateOf(cloudPassPref) }
         var showCloudPass by remember { mutableStateOf(false) }
@@ -184,6 +191,8 @@ object SettingsMiennaScreen : SearchableSettings {
             )
         }
         var isTestingLan by remember { mutableStateOf(false) }
+        var isProbingLan by remember(isLanPaired, baseUrl, bearerToken) { mutableStateOf(isLanPaired) }
+        var lanOnline by remember(isLanPaired, baseUrl, bearerToken) { mutableStateOf(false) }
         var showLanPairDialog by remember { mutableStateOf(false) }
         var showCloudCodeDialog by remember { mutableStateOf(false) }
         var showQrScanner by remember { mutableStateOf(false) }
@@ -210,15 +219,31 @@ object SettingsMiennaScreen : SearchableSettings {
             }
         }
 
+        fun runProbeLan() {
+            if (!preferences.isConfigured()) {
+                isProbingLan = false
+                lanOnline = false
+                return
+            }
+            scope.launch {
+                isProbingLan = true
+                lanOnline = runCatching { syncService.probeLanReachable() }.getOrDefault(false)
+                isProbingLan = false
+            }
+        }
+
         fun runVerifyLan() {
             if (isTestingLan || !preferences.isConfigured()) return
             scope.launch {
                 isTestingLan = true
+                isProbingLan = true
                 runCatching { syncService.verifyPair() }
                     .onSuccess { res ->
+                        lanOnline = true
                         context.toast(context.stringResource(MR.strings.mienna_connected_to, res.deviceName))
                     }
                     .onFailure { err ->
+                        lanOnline = false
                         context.toast(
                             context.stringResource(
                                 MR.strings.mienna_connection_failed,
@@ -226,6 +251,7 @@ object SettingsMiennaScreen : SearchableSettings {
                             ),
                         )
                     }
+                isProbingLan = false
                 isTestingLan = false
             }
         }
@@ -235,6 +261,7 @@ object SettingsMiennaScreen : SearchableSettings {
             scope.launch {
                 runCatching { syncService.syncBidirectional(fullResync = fullResync) }
                     .onSuccess { report ->
+                        lanOnline = true
                         val pushed =
                             report.pushedWorksApplied + report.pushedChaptersApplied + report.pushedMarksApplied
                         val pulled =
@@ -286,10 +313,15 @@ object SettingsMiennaScreen : SearchableSettings {
             }
         }
 
-        LaunchedEffect(isLanPaired) {
+        LaunchedEffect(isLanPaired, baseUrl, bearerToken) {
             if (isLanPaired && pendingAutoVerify.compareAndSet(true, false)) {
                 activeTab = SyncTab.LAN
                 runVerifyLan()
+            } else if (isLanPaired) {
+                runProbeLan()
+            } else {
+                isProbingLan = false
+                lanOnline = false
             }
         }
 
@@ -309,6 +341,12 @@ object SettingsMiennaScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_category_mienna_pc),
                     navigateUp = if (handleBack != null) handleBack::invoke else null,
                     actions = {
+                        IconButton(onClick = { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = stringResource(MR.strings.mienna_companion_download_title),
+                            )
+                        }
                         IconButton(onClick = { navigator.push(SettingsMiennaAdvancedScreen) }) {
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
@@ -331,7 +369,7 @@ object SettingsMiennaScreen : SearchableSettings {
                 SyncModeSegmentedSwitch(
                     selected = activeTab,
                     cloudActive = cloudEnabled,
-                    lanActive = isLanPaired || shareState.running,
+                    lanActive = (isLanPaired && lanOnline) || shareState.running,
                     onSelect = { activeTab = it },
                 )
 
@@ -366,20 +404,26 @@ object SettingsMiennaScreen : SearchableSettings {
 
                         SyncTab.LAN -> LanSyncTabContent(
                             isPaired = isLanPaired,
+                            lanOnline = lanOnline,
+                            isCheckingLan = isProbingLan || isTestingLan,
                             deviceName = deviceName.ifBlank { "Mienna" },
                             baseUrl = baseUrl,
                             isSyncing = isLanSyncing,
                             lastSyncAt = lastSyncAt,
                             shareRunning = shareState.running,
                             shareUrl = shareState.baseUrl,
+                            showDownloadDesktopHint = showDownloadDesktopHint,
                             onScanQr = ::openQrScanner,
                             onPastePairCode = { showLanPairDialog = true },
                             onOpenLibrary = {
                                 (navigator.parent ?: navigator).push(BrowseSourceScreen(MiennaLanSource.ID, null))
                             },
                             onSyncLan = { runLanSync(fullResync = false) },
+                            onRefreshProbe = ::runProbeLan,
                             onDisconnect = {
                                 preferences.clearPairing()
+                                lanOnline = false
+                                isProbingLan = false
                                 context.toast(MR.strings.mienna_unpaired)
                             },
                             onToggleShare = { checked ->

@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +70,7 @@ fun BrowseSourceToolbar(
     onChapterTitleTranslations: (() -> Unit)? = null,
     localSyncMenuState: LocalSyncMenuState = LocalSyncMenuState.OFF,
     onOpenMultiDeviceSync: (() -> Unit)? = null,
+    hideListingActions: Boolean = false,
     onClearHistoryClick: () -> Unit,
     onSearch: (String) -> Unit,
     scrollBehavior: TopAppBarScrollBehavior? = null,
@@ -102,8 +104,9 @@ fun BrowseSourceToolbar(
                 AppBarTitle(toolbarTitle)
             }
         },
-        searchQuery = searchQuery,
+        searchQuery = if (hideListingActions) null else searchQuery,
         onChangeSearchQuery = onSearchQueryChange,
+        searchEnabled = !hideListingActions,
         historyKey = source?.let { SearchHistoryScope.source(it.id) },
         onSearch = onSearch,
         onClickCloseSearch = navigateUp ?: { onSearchQueryChange(null) },
@@ -118,6 +121,18 @@ fun BrowseSourceToolbar(
                                 onClick = onOpenSources,
                             ),
                         )
+                    }
+                    if (hideListingActions) {
+                        if (onOpenMultiDeviceSync != null) {
+                            add(
+                                AppBar.Action(
+                                    title = stringResource(MR.strings.pref_category_mienna_pc),
+                                    icon = Icons.Outlined.Sync,
+                                    onClick = onOpenMultiDeviceSync,
+                                ),
+                            )
+                        }
+                        return@buildList
                     }
                     if (isLocalSource) {
                         add(

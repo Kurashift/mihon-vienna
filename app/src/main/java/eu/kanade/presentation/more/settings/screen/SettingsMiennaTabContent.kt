@@ -9,12 +9,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -74,7 +68,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -258,37 +251,11 @@ internal fun LivePulseIndicator(
         }
         return
     }
-    val transition = rememberInfiniteTransition(label = "cloud-pulse")
-    val ringScale by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 2.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulse-scale",
-    )
-    val ringAlpha by transition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulse-alpha",
-    )
     val dotColor = MaterialTheme.colorScheme.tertiary
     Box(
         modifier = Modifier.size(18.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .scale(ringScale)
-                .clip(CircleShape)
-                .background(dotColor.copy(alpha = ringAlpha)),
-        )
         Box(
             modifier = Modifier
                 .size(8.dp)
@@ -518,16 +485,20 @@ internal fun CloudSyncTabContent(
 @Composable
 internal fun LanSyncTabContent(
     isPaired: Boolean,
+    lanOnline: Boolean,
+    isCheckingLan: Boolean,
     deviceName: String,
     baseUrl: String,
     isSyncing: Boolean,
     lastSyncAt: Long,
     shareRunning: Boolean,
     shareUrl: String,
+    showDownloadDesktopHint: Boolean,
     onScanQr: () -> Unit,
     onPastePairCode: () -> Unit,
     onOpenLibrary: () -> Unit,
     onSyncLan: () -> Unit,
+    onRefreshProbe: () -> Unit,
     onDisconnect: () -> Unit,
     onToggleShare: (Boolean) -> Unit,
     onCopyShareCode: () -> Unit,
@@ -556,7 +527,10 @@ internal fun LanSyncTabContent(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        LivePulseIndicator(active = isPaired, syncing = isSyncing)
+                        LivePulseIndicator(
+                            active = isPaired && lanOnline,
+                            syncing = isSyncing || isCheckingLan,
+                        )
                         Column {
                             Text(
                                 text = if (isPaired) deviceName else stringResource(MR.strings.mienna_connect_desktop),
@@ -566,10 +540,11 @@ internal fun LanSyncTabContent(
                             )
                             if (isPaired) {
                                 Text(
-                                    text = if (lastSyncAt > 0L) {
-                                        relativeTimeSpanString(lastSyncAt)
-                                    } else {
-                                        baseUrl
+                                    text = when {
+                                        isCheckingLan -> stringResource(MR.strings.mienna_status_checking)
+                                        !lanOnline -> stringResource(MR.strings.mienna_status_offline)
+                                        lastSyncAt > 0L -> relativeTimeSpanString(lastSyncAt)
+                                        else -> baseUrl
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -581,12 +556,24 @@ internal fun LanSyncTabContent(
                     }
 
                     if (isPaired) {
-                        IconButton(onClick = onDisconnect) {
-                            Icon(
-                                imageVector = Icons.Outlined.LinkOff,
-                                contentDescription = stringResource(MR.strings.mienna_disconnect),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onRefreshProbe,
+                                enabled = !isCheckingLan && !isSyncing,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = stringResource(MR.strings.mienna_probe_refresh),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(onClick = onDisconnect) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LinkOff,
+                                    contentDescription = stringResource(MR.strings.mienna_disconnect),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -640,24 +627,26 @@ internal fun LanSyncTabContent(
                             Text(text = stringResource(MR.strings.mienna_paste_pair_uri))
                         }
                     }
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        TextButton(
-                            onClick = onDownloadDesktop,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    if (showDownloadDesktopHint) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = stringResource(MR.strings.mienna_download_desktop_hint),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                            )
+                            TextButton(
+                                onClick = onDownloadDesktop,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(MR.strings.mienna_download_desktop_hint),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -694,7 +683,7 @@ internal fun LanSyncTabContent(
                             )
                             if (shareRunning) {
                                 Text(
-                                    text = shareUrl,
+                                    text = stringResource(MR.strings.mienna_share_waiting, shareUrl),
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
