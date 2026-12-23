@@ -172,6 +172,8 @@ internal fun AdvancedSyncDialog(
     onViewUnmatched: () -> Unit,
     onRotateShareKey: () -> Unit,
     onRunWebdav: (String, String, String) -> Unit,
+    onOpenDesktopReleases: () -> Unit,
+    onOpenRelayGuide: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var urlDraft by remember(lanUrl) { mutableStateOf(lanUrl) }
@@ -448,6 +450,23 @@ internal fun AdvancedSyncDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+
+                HorizontalDivider()
+
+                // 获取 Mienna 相关链接
+                Text(
+                    text = stringResource(MR.strings.mienna_companion_download_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenDesktopReleases) {
+                        Text(text = stringResource(MR.strings.mienna_link_desktop_releases))
+                    }
+                    OutlinedButton(onClick = onOpenRelayGuide) {
+                        Text(text = stringResource(MR.strings.mienna_link_relay_guide))
                     }
                 }
             }

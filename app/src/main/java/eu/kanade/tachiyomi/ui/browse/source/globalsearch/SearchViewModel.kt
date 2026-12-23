@@ -5,8 +5,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.produceState
 import androidx.lifecycle.viewModelScope
 import eu.kanade.domain.source.service.SourcePreferences
+import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -38,6 +40,7 @@ abstract class SearchViewModel(
     private val networkToLocalManga: NetworkToLocalManga = Injekt.get(),
     private val getManga: GetManga = Injekt.get(),
     private val preferences: SourcePreferences = Injekt.get(),
+    private val miennaPreferences: MiennaPreferences? = runCatching { Injekt.get<MiennaPreferences>() }.getOrNull(),
 ) : StateViewModel<SearchViewModel.State>(initialState) {
 
     private val coroutineDispatcher = Dispatchers.IO.limitedParallelism(5)
@@ -85,6 +88,7 @@ abstract class SearchViewModel(
             enabledLanguages = enabledLanguages,
             disabledSources = disabledSources,
             pinnedSources = pinnedSources,
+            miennaConfigured = miennaPreferences?.isConfigured() == true,
         )
     }
 
@@ -225,11 +229,15 @@ internal fun filterEnabledGlobalSearchSources(
     enabledLanguages: Set<String>,
     disabledSources: Set<String>,
     pinnedSources: Set<String>,
+    miennaConfigured: Boolean = false,
 ): List<Source> {
     return sources
-        // 与 GetEnabledSources 一致：本地图源 lang = "other"，默认不在 enabledLanguages 里，
-        // 若按语言过滤会把它从全局搜索中彻底排除。
-        .filter { (it.isLocal() || it.lang in enabledLanguages) && "${it.id}" !in disabledSources }
+        // 与 GetEnabledSources 一致：本地藏库与 Mienna 均属 lang = "other"，默认不在 enabledLanguages 里；
+        // Mienna 仅在已配对后参与全局搜索，避免未配对用户搜索时出现噪音。
+        .filter {
+            (it.isLocal() || (it.isMienna() && miennaConfigured) || it.lang in enabledLanguages) &&
+                "${it.id}" !in disabledSources
+        }
         .sortedWith(
             compareBy(
                 { "${it.id}" !in pinnedSources },

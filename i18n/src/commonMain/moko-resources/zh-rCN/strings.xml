@@ -244,7 +244,7 @@
     <string name="unknown_error">未知错误</string>
     <string name="updating_category">正在更新分类</string>
     <string name="no_more_results">没有更多结果</string>
-    <string name="local_source">本地图源</string>
+    <string name="local_source">本地藏库</string>
     <string name="other_source">其他</string>
     <string name="action_global_search_hint">全局搜索…</string>
     <string name="latest">最新</string>
@@ -1542,6 +1542,11 @@
     <string name="mienna_connect_desktop">连接 Mienna</string>
     <string name="mienna_cloud_footnote">仅同步阅读数据，不含漫画文件</string>
     <string name="mienna_lan_footnote">支持直连阅读、互传文件与同步</string>
+    <string name="mienna_status_unpaired">未配对</string>
+    <string name="mienna_unpaired_empty_message">连接电脑端 Mienna，局域网直读电脑书库并同步阅读进度</string>
+    <string name="mienna_action_go_pair">去配对</string>
+    <string name="mienna_link_desktop_releases">下载桌面端</string>
+    <string name="mienna_link_relay_guide">云中继部署</string>
     <string name="export_lists_section_collections">作品库</string>
     <string name="export_lists_deselect_all">取消全选</string>
     <string name="export_lists_empty">暂无可导出的清单</string>

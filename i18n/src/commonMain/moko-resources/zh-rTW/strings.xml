@@ -282,7 +282,7 @@
     <string name="clear_database_completed">已刪除項目</string>
     <string name="unknown_error">不明的錯誤</string>
     <string name="no_more_results">沒有更多結果</string>
-    <string name="local_source">本機來源</string>
+    <string name="local_source">本地藏庫</string>
     <string name="other_source">其他</string>
     <string name="browse">探索</string>
     <string name="ongoing">連載中</string>
@@ -1538,6 +1538,11 @@
     <string name="mienna_connect_desktop">連線 Mienna</string>
     <string name="mienna_cloud_footnote">僅同步閱讀資料，不含漫畫檔案</string>
     <string name="mienna_lan_footnote">支援直連閱讀、互傳檔案與同步</string>
+    <string name="mienna_status_unpaired">未配對</string>
+    <string name="mienna_unpaired_empty_message">連線電腦端 Mienna，區域網路直讀電腦書庫並同步閱讀進度</string>
+    <string name="mienna_action_go_pair">前往配對</string>
+    <string name="mienna_link_desktop_releases">下載桌面端</string>
+    <string name="mienna_link_relay_guide">雲中繼部署</string>
     <string name="export_lists_section_collections">作品庫</string>
     <string name="export_lists_deselect_all">取消全選</string>
     <string name="export_lists_empty">暫無可匯出的清單</string>

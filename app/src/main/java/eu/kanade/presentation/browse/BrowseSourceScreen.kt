@@ -9,7 +9,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.SnackbarDuration
@@ -80,6 +82,9 @@ fun BrowseSourceContent(
     onHelpClick: () -> Unit,
     onLocalSourceHelpClick: () -> Unit,
     onSwitchToLocalVault: (() -> Unit)? = null,
+    miennaUnpaired: Boolean = false,
+    onOpenMiennaPair: (() -> Unit)? = null,
+    onDownloadMiennaDesktop: (() -> Unit)? = null,
     onMangaClick: (Manga) -> Unit,
     onMangaLongClick: (Manga) -> Unit,
     selectedIds: Set<Long> = emptySet(),
@@ -148,6 +153,30 @@ fun BrowseSourceContent(
     val gridState = scrollState.grid
     val listState = scrollState.list
 
+    if (source?.isMienna() == true && miennaUnpaired) {
+        EmptyScreen(
+            modifier = Modifier.padding(contentPadding),
+            message = stringResource(MR.strings.mienna_unpaired_empty_message),
+            actions = listOfNotNull(
+                onOpenMiennaPair?.let { pair ->
+                    EmptyScreenAction(
+                        stringRes = MR.strings.mienna_action_go_pair,
+                        icon = Icons.Outlined.Link,
+                        onClick = pair,
+                    )
+                },
+                onDownloadMiennaDesktop?.let { download ->
+                    EmptyScreenAction(
+                        stringRes = MR.strings.mienna_companion_download_title,
+                        icon = Icons.Outlined.Download,
+                        onClick = download,
+                    )
+                },
+            ),
+        )
+        return
+    }
+
     if (mangaList.itemCount == 0 && mangaList.loadState.refresh is LoadState.Loading) {
         LoadingScreen(Modifier.padding(contentPadding))
         return
@@ -190,6 +219,13 @@ fun BrowseSourceContent(
                         icon = Icons.Outlined.Refresh,
                         onClick = mangaList::refresh,
                     ),
+                    onOpenMiennaPair?.let { pair ->
+                        EmptyScreenAction(
+                            stringRes = MR.strings.pref_category_mienna_pc,
+                            icon = Icons.Outlined.Link,
+                            onClick = pair,
+                        )
+                    },
                     onSwitchToLocalVault?.let { switchLocal ->
                         EmptyScreenAction(
                             stringRes = MR.strings.label_local_library,

@@ -6,13 +6,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
+import eu.kanade.tachiyomi.source.mienna.isMienna
 import eu.kanade.tachiyomi.util.system.LocaleHelper
 import tachiyomi.domain.source.model.Source
+import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.padding
+import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 import tachiyomi.presentation.core.util.secondaryItemAlpha
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.net.URI
 
 @Composable
 fun BaseSourceItem(
@@ -25,8 +35,12 @@ fun BaseSourceItem(
     action: @Composable RowScope.(Source) -> Unit = {},
     content: @Composable RowScope.(Source, String?) -> Unit = defaultContent,
 ) {
-    val sourceLangString = LocaleHelper.getSourceDisplayName(source.lang, LocalContext.current).takeIf {
-        showLanguageInContent
+    val sourceLangString = if (source.isMienna()) {
+        rememberMiennaSourceSubtitle()
+    } else {
+        LocaleHelper.getSourceDisplayName(source.lang, LocalContext.current).takeIf {
+            showLanguageInContent
+        }
     }
     BaseBrowseItem(
         modifier = modifier,
@@ -63,5 +77,28 @@ private val defaultContent: @Composable RowScope.(Source, String?) -> Unit = { s
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+    }
+}
+
+@Composable
+private fun rememberMiennaSourceSubtitle(): String {
+    val prefs = remember { runCatching { Injekt.get<MiennaPreferences>() }.getOrNull() }
+        ?: return stringResource(MR.strings.mienna_status_unpaired)
+    val baseUrl by prefs.baseUrl.collectAsState()
+    val token by prefs.bearerToken.collectAsState()
+    val deviceName by prefs.deviceName.collectAsState()
+    if (baseUrl.isBlank() || token.isBlank()) {
+        return stringResource(MR.strings.mienna_status_unpaired)
+    }
+    val host = remember(baseUrl) {
+        val normalized = baseUrl.trim()
+        runCatching { URI(normalized).host?.takeIf { it.isNotBlank() } }.getOrNull()
+            ?: normalized.removePrefix("http://").removePrefix("https://").substringBefore('/').substringBefore(':')
+    }
+    val cleanName = deviceName.trim()
+    return when {
+        cleanName.isNotEmpty() && host.isNotEmpty() -> "$cleanName · $host"
+        host.isNotEmpty() -> host
+        else -> cleanName.ifEmpty { stringResource(MR.strings.mienna_status_unpaired) }
     }
 }

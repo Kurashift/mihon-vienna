@@ -38,7 +38,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
@@ -342,12 +341,6 @@ object SettingsMiennaScreen : SearchableSettings {
                     title = stringResource(MR.strings.pref_category_mienna_pc),
                     navigateUp = if (handleBack != null) handleBack::invoke else null,
                     actions = {
-                        IconButton(onClick = { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Download,
-                                contentDescription = stringResource(MR.strings.mienna_companion_download_title),
-                            )
-                        }
                         IconButton(onClick = { showAdvancedDialog = true }) {
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
@@ -556,6 +549,8 @@ object SettingsMiennaScreen : SearchableSettings {
                     preferences.webdavPassword.set(pass)
                     runWebdavSync()
                 },
+                onOpenDesktopReleases = { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) },
+                onOpenRelayGuide = { uriHandler.openUri(MiennaPreferences.RELAY_DEPLOY_GUIDE_URL) },
             )
         }
 

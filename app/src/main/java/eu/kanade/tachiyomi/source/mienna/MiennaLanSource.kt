@@ -47,9 +47,9 @@ class MiennaLanSource(
 ) : HttpSource(), UnmeteredSource, ConfigurableSource {
 
     override val id: Long = ID
-    override val name: String = "Mienna PC"
-    override val lang: String = "all"
-    override val supportsLatest: Boolean = true
+    override val name: String = "Mienna"
+    override val lang: String = "other"
+    override val supportsLatest: Boolean = false
 
     private val json = Json { ignoreUnknownKeys = true }
 
