@@ -601,7 +601,7 @@ class BrowseSourceViewModel(
         // The url -> id translation for selection and the random pool. Only the local source needs
         // it: its listing comes from the file system and is matched against the database by url,
         // while a remote listing is already made of database rows.
-        val mangaIdsByUrl = if (source is LocalSource) {
+        val mangaIdsByUrl = if (usesLocalVaultChrome) {
             async { mangaRepository.getMangaIdsBySourceId(sourceId) }
         } else {
             null
