@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.data.audio
 
 import android.os.SystemClock
-import android.util.Log
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.network.DELETE
 import eu.kanade.tachiyomi.network.GET
@@ -27,6 +26,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import logcat.LogPriority
 import okhttp3.CacheControl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -444,19 +444,11 @@ class KikoeruApi(
      * collect into playlists.
      */
     suspend fun fetchNeighbors(workId: Long): List<Work> = withIOContext {
-        val startedAt = SystemClock.elapsedRealtime()
         val direct = requestNeighbors(workId)
-        Log.e("AUDIO_DIAG", "direct workId=$workId size=${direct.size} ms=${SystemClock.elapsedRealtime() - startedAt}")
         if (direct.isNotEmpty()) return@withIOContext direct
         val sibling = siblingEditionId(workId)
-        Log.e("AUDIO_DIAG", "sibling workId=$workId -> $sibling ms=${SystemClock.elapsedRealtime() - startedAt}")
         if (sibling == null || sibling == workId) return@withIOContext emptyList()
-        requestNeighbors(sibling).also {
-            Log.e(
-                "AUDIO_DIAG",
-                "fallback sibling=$sibling size=${it.size} ms=${SystemClock.elapsedRealtime() - startedAt}",
-            )
-        }
+        requestNeighbors(sibling)
     }
 
     private suspend fun requestNeighbors(workId: Long): List<Work> {
@@ -516,7 +508,7 @@ class KikoeruApi(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("AUDIO_DIAG", "editions fail workId=$workId ${e::class.simpleName}: ${e.message}")
+            logcat(LogPriority.WARN, e) { "Failed to fetch editions for workId=$workId" }
             emptyList()
         }
     }

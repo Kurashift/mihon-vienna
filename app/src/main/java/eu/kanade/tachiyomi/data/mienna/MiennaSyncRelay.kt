@@ -1,57 +1,10 @@
 package eu.kanade.tachiyomi.data.mienna
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.os.Build
-import eu.kanade.domain.manga.model.toSManga
-import eu.kanade.tachiyomi.data.cache.CoverCache
-import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
-import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
-import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
-import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.PersonalList
-import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
-import eu.kanade.tachiyomi.data.manga.PersonalListStore
-import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
-import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import logcat.LogPriority
-import tachiyomi.core.common.util.system.logcat
-import tachiyomi.domain.category.model.Category
-import tachiyomi.domain.category.repository.CategoryRepository
-import tachiyomi.domain.chapter.model.Chapter
-import tachiyomi.domain.chapter.model.ChapterUpdate
-import tachiyomi.domain.chapter.repository.ChapterRepository
-import tachiyomi.domain.history.model.HistoryUpdate
-import tachiyomi.domain.history.model.PermanentReadingRecord
-import tachiyomi.domain.history.repository.HistoryRepository
-import tachiyomi.domain.manga.model.Manga
-import tachiyomi.domain.manga.model.MangaUpdate
-import tachiyomi.domain.manga.repository.MangaRepository
-import tachiyomi.domain.source.service.SourceManager
-import tachiyomi.source.local.LocalSource
-import tachiyomi.source.local.image.LocalChapterCoverManager
-import tachiyomi.source.local.image.LocalCoverManager
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.util.Collections
-import java.util.Date
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 internal fun MiennaSyncService.loadConsumedPeerDigests(): MutableMap<String, String> {
@@ -75,6 +28,7 @@ internal fun MiennaSyncService.saveConsumedPeerDigests(map: Map<String, String>)
 internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Boolean = false): MiennaSyncReport =
     syncMutex.withLock {
         setActiveSyncChannel(MiennaSyncChannel.CLOUD)
+        val dirtyGenAtStart = currentDirtyGeneration()
         try {
             withContext(Dispatchers.IO) {
                 val endpoint = MiennaSyncClient.parseCloudUrlAndPin(preferences.cloudRelayUrl.get())
@@ -229,8 +183,6 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                         applyIncomingState(
                             allMangas = allMangas,
                             mangaById = mangaById,
-                            allChapters = allChapters,
-                            historyByChapterId = historyByChapterId,
                             serverWorks = peerWorks,
                             serverFolders = peerFolders,
                             serverChapters = peerChapters,
@@ -370,7 +322,7 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
 
                 saveUnmatchedReport(allUnmatched)
                 preferences.cloudRelayEnabled.set(true)
-                preferences.cloudPendingLocalChanges.set(false)
+                clearPendingChangesIfUnchanged(dirtyGenAtStart)
                 val partialFailure = skippedReasons.isNotEmpty()
                 if (!partialFailure) {
                     preferences.lastCloudSyncAt.set(now)
@@ -378,14 +330,6 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                 } else {
                     preferences.cloudLastError.set("部分设备包拉取失败（${skippedReasons.first()}），下次将自动重试")
                 }
-                preferences.lastCloudSyncSummary.set(
-                    if (skippedUpload && pulledTotal == 0) {
-                        "已是最新（无需传输）"
-                    } else {
-                        "上传 $pushedChapters 篇 · 回写 $pulledTotal 项" +
-                            if (allUnmatched.isNotEmpty()) " · 未匹配 ${allUnmatched.size}" else ""
-                    },
-                )
                 MiennaSyncReport(
                     serverTime = now,
                     pushedWorksApplied = pushedWorks,
@@ -407,6 +351,8 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
                     skippedPeerReasons = skippedReasons,
                 )
             }
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: Throwable) {
             val (_, friendly) = MiennaSyncClient.classifyCloudError(err)
             preferences.cloudLastError.set(friendly)
@@ -423,6 +369,7 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
 internal suspend fun MiennaSyncService.syncViaWebdavRelayImpl(): MiennaSyncReport =
     syncMutex.withLock {
         setActiveSyncChannel(MiennaSyncChannel.WEBDAV)
+        val dirtyGenAtStart = currentDirtyGeneration()
         try {
             withContext(Dispatchers.IO) {
                 val base = preferences.webdavUrl.get().trim().trimEnd('/')
@@ -447,12 +394,7 @@ internal suspend fun MiennaSyncService.syncViaWebdavRelayImpl(): MiennaSyncRepor
                 )
 
                 preferences.lastRelaySyncAt.set(report.serverTime)
-                val pulledTotal = report.pulledWorksUpdated + report.pulledChaptersUpdated +
-                    report.pulledMarksUpdated + report.pulledCollectionsUpdated
-                preferences.lastRelaySyncSummary.set(
-                    "上传 ${report.pushedChaptersApplied} 篇 · 回写 $pulledTotal 项" +
-                        if (report.unmatchedDetails.isNotEmpty()) " · 未匹配 ${report.unmatchedDetails.size}" else "",
-                )
+                clearPendingChangesIfUnchanged(dirtyGenAtStart)
                 report
             }
         } finally {
@@ -567,8 +509,6 @@ internal suspend fun MiennaSyncService.runRelayTransportSync(
         val stats = applyIncomingState(
             allMangas = allMangas,
             mangaById = mangaById,
-            allChapters = allChapters,
-            historyByChapterId = historyByChapterId,
             serverWorks = peerWorks,
             serverFolders = peerFolders,
             serverChapters = peerChapters,

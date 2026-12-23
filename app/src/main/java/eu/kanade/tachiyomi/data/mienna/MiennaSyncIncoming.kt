@@ -1,60 +1,17 @@
 package eu.kanade.tachiyomi.data.mienna
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.os.Build
 import eu.kanade.domain.manga.model.toSManga
-import eu.kanade.tachiyomi.data.cache.CoverCache
-import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.LocalFolder
-import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
-import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
-import eu.kanade.tachiyomi.data.manga.MangaMark
-import eu.kanade.tachiyomi.data.manga.PersonalList
-import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
-import eu.kanade.tachiyomi.data.manga.PersonalListStore
-import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
 import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import logcat.LogPriority
-import tachiyomi.core.common.util.system.logcat
-import tachiyomi.domain.category.model.Category
-import tachiyomi.domain.category.repository.CategoryRepository
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
-import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.model.HistoryUpdate
-import tachiyomi.domain.history.model.PermanentReadingRecord
-import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
-import tachiyomi.domain.manga.repository.MangaRepository
-import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.source.local.LocalSource
-import tachiyomi.source.local.image.LocalChapterCoverManager
-import tachiyomi.source.local.image.LocalCoverManager
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.util.Collections
 import java.util.Date
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
 
 internal data class PullApplyStats(
     val worksUpdated: Int,
@@ -70,8 +27,6 @@ internal data class PullApplyStats(
 internal suspend fun MiennaSyncService.applyIncomingState(
     allMangas: List<Manga>,
     mangaById: Map<Long, Manga>,
-    allChapters: List<Chapter>,
-    historyByChapterId: Map<Long, ChapterHistorySummary>,
     serverWorks: List<ServerWorkSnapshot>,
     serverFolders: List<ServerFolderSnapshot> = emptyList(),
     serverChapters: List<ServerChapterSnapshot>,
@@ -115,7 +70,6 @@ internal suspend fun MiennaSyncService.applyIncomingState(
     val chapterApply = applyServerChapters(
         localChapters = freshChapters,
         mangaById = mangaById,
-        workIdentityIndex = workApply.syncUidByMangaId,
         historyByChapterId = freshHistoryByChapterId,
         serverChapters = serverChapters,
         explicitUnreadRelPaths = explicitUnreadRelPaths,
@@ -606,7 +560,6 @@ internal data class ChapterApplyResult(
 internal suspend fun MiennaSyncService.applyServerChapters(
     localChapters: List<Chapter>,
     mangaById: Map<Long, Manga>,
-    workIdentityIndex: Map<Long, String>,
     historyByChapterId: Map<Long, ChapterHistorySummary>,
     serverChapters: List<ServerChapterSnapshot>,
     explicitUnreadRelPaths: Set<String>,

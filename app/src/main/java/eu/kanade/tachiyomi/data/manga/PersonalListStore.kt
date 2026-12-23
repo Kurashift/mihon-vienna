@@ -391,6 +391,12 @@ class PersonalListStore(
                     }
                 }
             }
+            val listById = readLists().associateBy { it.id }
+            val mangaIdSet = mangaIds.toHashSet()
+            val activeItems = readItems().filter {
+                it.chapterId == null && it.mangaId in mangaIdSet && it.listId in targetListIds
+            }
+            clearActiveItemsTombstonesLocked(activeItems, listById)
             refreshLocked()
         }
     }
@@ -476,6 +482,10 @@ class PersonalListStore(
                     }
                 }
             }
+            val listById = readLists().associateBy { it.id }
+            val draftKeys = drafts.mapTo(HashSet()) { Triple(it.listId, it.mangaId, it.chapterId) }
+            val activeItems = readItems().filter { Triple(it.listId, it.mangaId, it.chapterId) in draftKeys }
+            clearActiveItemsTombstonesLocked(activeItems, listById)
             refreshLocked()
         }
     }
@@ -626,10 +636,6 @@ class PersonalListStore(
             next[itemKey] = deletedAt
             writeTombstonesLocked(pref, state.copy(deletedItems = next))
         }
-    }
-
-    suspend fun clearExternalListTombstone(slug: String?, name: String) = withWriteLock {
-        removeListTombstoneLocked(slug, name)
     }
 
     suspend fun clearExternalItemTombstone(

@@ -1,58 +1,18 @@
 package eu.kanade.tachiyomi.data.mienna
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.os.Build
-import eu.kanade.domain.manga.model.toSManga
-import eu.kanade.tachiyomi.data.cache.CoverCache
-import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
-import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
-import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.manga.PersonalListItemDraft
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
-import eu.kanade.tachiyomi.data.manga.RandomSelectionCooldown
-import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.category.model.Category
-import tachiyomi.domain.category.repository.CategoryRepository
 import tachiyomi.domain.chapter.model.Chapter
-import tachiyomi.domain.chapter.model.ChapterUpdate
-import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.history.model.HistoryUpdate
 import tachiyomi.domain.history.model.PermanentReadingRecord
-import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.manga.model.Manga
-import tachiyomi.domain.manga.model.MangaUpdate
-import tachiyomi.domain.manga.repository.MangaRepository
-import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.source.local.LocalSource
-import tachiyomi.source.local.image.LocalChapterCoverManager
-import tachiyomi.source.local.image.LocalCoverManager
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.util.Collections
 import java.util.Date
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
 
 internal suspend fun MiennaSyncService.applyServerMarks(
     serverMarks: List<MarkSyncRecord>,
@@ -76,11 +36,18 @@ internal suspend fun MiennaSyncService.applyServerMarks(
         mark.relPath?.let(MiennaSyncMapper::normalizeRelPath)?.takeIf { it.isNotEmpty() }?.let { rel ->
             chapterLookup["rel:$rel"]?.let(candidates::addAll)
         }
+        val goodDoujinByChapterId = goodDoujinStore.snapshot().associateByTo(HashMap()) { it.chapterId }
+        val (_, personalItems) = personalListStore.snapshot()
+        val defaultPersonalByChapterId = defaultMarksListId?.let { listId ->
+            personalItems
+                .filter { it.listId == listId && it.chapterId != null }
+                .associateByTo(HashMap()) { it.chapterId!! }
+        } ?: HashMap()
         for (ch in candidates) {
             val parent = mangaById[ch.mangaId] ?: continue
             if (mark.listType == "good_doujin") {
                 if (parent.source != LocalSource.ID) continue
-                val existing = goodDoujinStore.marks.value.firstOrNull { it.chapterId == ch.id }
+                val existing = goodDoujinByChapterId[ch.id]
                 val entry = MangaMark(
                     mangaId = parent.id,
                     mangaTitle = parent.title,
@@ -91,21 +58,20 @@ internal suspend fun MiennaSyncService.applyServerMarks(
                 if (mark.deletedAt != null) {
                     if (existing != null && mark.updatedAt >= existing.markedAt) {
                         goodDoujinStore.remove(entry)
+                        goodDoujinByChapterId.remove(ch.id)
                         updated++
                     }
                 } else if (existing == null) {
                     goodDoujinStore.add(entry)
+                    goodDoujinByChapterId[ch.id] = entry
                     updated++
                 }
             } else {
-                val existing = defaultMarksListId?.let { listId ->
-                    personalListStore.items.value.firstOrNull {
-                        it.listId == listId && it.chapterId == ch.id
-                    }
-                }
+                val existing = defaultPersonalByChapterId[ch.id]
                 if (mark.deletedAt != null) {
                     if (existing != null && mark.updatedAt >= existing.addedAt) {
                         personalListStore.removeItems(listOf(existing.id))
+                        defaultPersonalByChapterId.remove(ch.id)
                         updated++
                     }
                 } else if (existing == null) {

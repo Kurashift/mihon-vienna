@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import logcat.LogPriority
+import tachiyomi.core.common.util.system.logcat
 import java.io.Serializable as JavaSerializable
 
 /** A single playable audio track together with the work it belongs to. */
@@ -55,6 +57,7 @@ class AudioHistoryStore(
         return try {
             json.decodeFromString<List<AudioHistoryEntry>>(raw)
         } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) { "Failed to decode audio history; returning empty list" }
             emptyList()
         }
     }

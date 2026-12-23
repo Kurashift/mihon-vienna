@@ -66,11 +66,7 @@ class LocalFolderStore(
         return list
     }
 
-    suspend fun getAll(): List<LocalFolder> {
-        val list = database.local_foldersQueries.getAll().awaitAsList().map(::mapRow)
-        _folders.value = list
-        return list
-    }
+    suspend fun getAll(): List<LocalFolder> = refresh()
 
     suspend fun getByMangaId(mangaId: Long): List<LocalFolder> {
         return database.local_foldersQueries.getByMangaId(mangaId).awaitAsList().map(::mapRow)
@@ -257,10 +253,6 @@ class LocalFolderStore(
             val folderName = remainder.substring(0, slashIdx).trim()
             if (folderName.isEmpty()) return null
             return "$normManga/$folderName"
-        }
-
-        fun extractFolderName(mangaUrl: String, chapterUrl: String): String? {
-            return extractFolderRelPath(mangaUrl, chapterUrl)?.substringAfterLast('/')
         }
 
         /** 用于作者顶层计数与三段公平随机：多话文件夹折叠为 1 个顶层条目。 */

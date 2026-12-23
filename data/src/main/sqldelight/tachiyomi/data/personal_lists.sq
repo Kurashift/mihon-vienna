@@ -64,9 +64,9 @@ ORDER BY I.added_at DESC, I._id DESC;
 
 watchChanges:
 SELECT
-    (SELECT count(*) || ':' || coalesce(sum(_id + sort_order + length(name) + length(color_key) + length(icon_key)), 0) FROM personal_lists)
+    (SELECT count(*) || ':' || coalesce(group_concat(_id || ',' || sort_order || ',' || name || ',' || color_key || ',' || icon_key, ';'), '') FROM personal_lists)
     || '|' ||
-    (SELECT count(*) || ':' || coalesce(sum(_id + list_id + manga_id + chapter_key + added_at + length(note)), 0) FROM personal_list_items);
+    (SELECT count(*) || ':' || coalesce(group_concat(_id || ',' || list_id || ',' || manga_id || ',' || chapter_key || ',' || added_at || ',' || note, ';'), '') FROM personal_list_items);
 
 insertList:
 INSERT INTO personal_lists(slug, name, color_key, icon_key, sort_order, created_at)
