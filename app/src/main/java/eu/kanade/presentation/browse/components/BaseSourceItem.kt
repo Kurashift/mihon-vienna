@@ -22,7 +22,6 @@ import tachiyomi.presentation.core.util.collectAsState
 import tachiyomi.presentation.core.util.secondaryItemAlpha
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import java.net.URI
 
 @Composable
 fun BaseSourceItem(
@@ -82,23 +81,14 @@ private val defaultContent: @Composable RowScope.(Source, String?) -> Unit = { s
 
 @Composable
 private fun rememberMiennaSourceSubtitle(): String {
+    val unpaired = stringResource(MR.strings.mienna_status_unpaired)
     val prefs = remember { runCatching { Injekt.get<MiennaPreferences>() }.getOrNull() }
-        ?: return stringResource(MR.strings.mienna_status_unpaired)
+        ?: return "Mienna · $unpaired"
     val baseUrl by prefs.baseUrl.collectAsState()
     val token by prefs.bearerToken.collectAsState()
-    val deviceName by prefs.deviceName.collectAsState()
-    if (baseUrl.isBlank() || token.isBlank()) {
-        return stringResource(MR.strings.mienna_status_unpaired)
-    }
-    val host = remember(baseUrl) {
-        val normalized = baseUrl.trim()
-        runCatching { URI(normalized).host?.takeIf { it.isNotBlank() } }.getOrNull()
-            ?: normalized.removePrefix("http://").removePrefix("https://").substringBefore('/').substringBefore(':')
-    }
-    val cleanName = deviceName.trim()
-    return when {
-        cleanName.isNotEmpty() && host.isNotEmpty() -> "$cleanName · $host"
-        host.isNotEmpty() -> host
-        else -> cleanName.ifEmpty { stringResource(MR.strings.mienna_status_unpaired) }
+    return if (baseUrl.isBlank() || token.isBlank()) {
+        "Mienna · $unpaired"
+    } else {
+        "Mienna"
     }
 }

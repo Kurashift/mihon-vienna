@@ -1694,6 +1694,7 @@
     <string name="mienna_connect_desktop">Connect Mienna</string>
     <string name="mienna_cloud_footnote">Syncs reading data only, not comic files</string>
     <string name="mienna_lan_footnote">Supports direct reading, file transfer, and sync</string>
+    <string name="mienna_source_name">PC library</string>
     <string name="mienna_status_unpaired">Not paired</string>
     <string name="mienna_unpaired_empty_message">Connect to Mienna on your PC to browse your desktop library over LAN and sync reading progress</string>
     <string name="mienna_action_go_pair">Pair now</string>
