@@ -489,6 +489,9 @@
     <string name="pref_loop_local_chapters">Loop local collections</string>
     <string name="pref_loop_local_chapters_summary">Seamlessly loop between the first and last works in local collections</string>
     <string name="reader_all_chapters_read">All chapters read</string>
+    <string name="reader_remote_progress_finished">Another device finished this chapter</string>
+    <string name="reader_remote_progress_page">Another device reached %1$d/%2$d</string>
+    <string name="reader_remote_progress_go">Go</string>
     <string name="pref_reader_navigation">Navigation</string>
     <string name="pref_read_with_volume_keys">Volume keys</string>
     <string name="pref_read_with_volume_keys_inverted">Invert volume keys</string>
