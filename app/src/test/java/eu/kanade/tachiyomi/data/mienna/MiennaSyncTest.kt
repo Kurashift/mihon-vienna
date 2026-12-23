@@ -7,6 +7,11 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 
 class MiennaSyncTest {
 
@@ -572,5 +577,56 @@ class MiennaSyncTest {
         assertEquals("import_date", m2)
         assertEquals("desc", d2)
         assertEquals("translated_only", dm2)
+    }
+
+    @Test
+    fun `lan ip detector prefers wlan over clash tun fake-ip and cellular rmnet`() {
+        val candidates = listOf(
+            LanInterfaceCandidate(name = "tun0", ip = "172.19.0.1", prefixLength = 30),
+            LanInterfaceCandidate(name = "mihomo0", ip = "198.18.0.1", prefixLength = 30),
+            LanInterfaceCandidate(name = "rmnet_data5", ip = "10.167.135.188", prefixLength = 29),
+            LanInterfaceCandidate(name = "wlan0", ip = "192.168.1.110", prefixLength = 24),
+        )
+        assertEquals("192.168.1.110", MiennaLanNetwork.selectPreferredLanIp(candidates))
+
+        // 即使路由器使用 172.16 网段、蜂窝网使用 10.x，依然应优先选择 wlan0
+        val corpWifiCandidates = listOf(
+            LanInterfaceCandidate(name = "rmnet_data0", ip = "10.20.30.40", prefixLength = 24),
+            LanInterfaceCandidate(name = "tun1", ip = "172.19.0.1", prefixLength = 30),
+            LanInterfaceCandidate(name = "wlan0", ip = "172.16.8.42", prefixLength = 24),
+        )
+        assertEquals("172.16.8.42", MiennaLanNetwork.selectPreferredLanIp(corpWifiCandidates))
+
+        // 无 Wi-Fi 时拒绝 198.18.0.0/15 与蜂窝网，允许回退 Tailscale 组网地址
+        val overlayOnly = listOf(
+            LanInterfaceCandidate(name = "tun0", ip = "198.18.0.1", prefixLength = 30),
+            LanInterfaceCandidate(name = "rmnet_data5", ip = "10.167.135.188", prefixLength = 29),
+            LanInterfaceCandidate(name = "tailscale0", ip = "100.92.15.8", prefixLength = 32),
+        )
+        assertEquals("100.92.15.8", MiennaLanNetwork.selectPreferredLanIp(overlayOnly))
+    }
+
+    @Test
+    fun `direct lan host and proxy selector bypass proxy only for rfc1918 private ips`() {
+        assertTrue(MiennaLanNetwork.isDirectLanHost("192.168.1.109"))
+        assertTrue(MiennaLanNetwork.isDirectLanHost("10.0.0.8"))
+        assertTrue(MiennaLanNetwork.isDirectLanHost("172.20.10.2"))
+
+        // Tailscale、Clash TUN 虚拟段、公网 IP 与域名不得强制绕过 VPN/代理
+        assertFalse(MiennaLanNetwork.isDirectLanHost("100.92.15.8"))
+        assertFalse(MiennaLanNetwork.isDirectLanHost("198.18.0.1"))
+        assertFalse(MiennaLanNetwork.isDirectLanHost("8.8.8.8"))
+        assertFalse(MiennaLanNetwork.isDirectLanHost("relay.example.com"))
+
+        val fakeProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", 7890))
+        val delegate = object : ProxySelector() {
+            override fun select(uri: URI?): MutableList<Proxy> = mutableListOf(fakeProxy)
+            override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: java.io.IOException?) = Unit
+        }
+        val selector = MiennaLanNetwork.createLanBypassProxySelector(delegate)
+
+        assertEquals(listOf(Proxy.NO_PROXY), selector.select(URI.create("http://192.168.1.109:14280/api/v1/works")))
+        assertEquals(listOf(fakeProxy), selector.select(URI.create("https://relay.example.com/v1/rooms/abc")))
+        assertEquals(listOf(fakeProxy), selector.select(URI.create("http://100.92.15.8:14280/api/v1/works")))
     }
 }

@@ -49,6 +49,7 @@ import eu.kanade.tachiyomi.data.local.LocalChapterTransferService
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
+import eu.kanade.tachiyomi.data.mienna.MiennaLanNetwork
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncClient
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncService
@@ -313,8 +314,14 @@ class AppModule(
                 .readTimeout(20.seconds)
                 .writeTimeout(20.seconds)
                 .callTimeout(30.seconds)
+                .proxySelector(MiennaLanNetwork.createLanBypassProxySelector())
                 .build()
-            MiennaSyncClient(client = lanClient, json = get())
+            val wifiDirectHolder = MiennaLanNetwork.LanDirectClientHolder(app, lanClient)
+            MiennaSyncClient(
+                client = lanClient,
+                json = get(),
+                wifiDirectClientProvider = { wifiDirectHolder.getWifiDirectClient() },
+            )
         }
         addSingletonFactory {
             MiennaSyncService(

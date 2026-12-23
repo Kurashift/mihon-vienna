@@ -1,9 +1,11 @@
 package eu.kanade.tachiyomi.source.mienna
 
+import android.app.Application
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.data.mienna.MiennaIdentityCache
+import eu.kanade.tachiyomi.data.mienna.MiennaLanNetwork
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
 import eu.kanade.tachiyomi.network.GET
@@ -19,11 +21,13 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import logcat.LogPriority
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.IOException
@@ -62,10 +66,22 @@ class MiennaLanSource(
         return builder
     }
 
-    override val client: OkHttpClient by lazy {
+    private val baseLanClient: OkHttpClient by lazy {
         network.client.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .proxySelector(MiennaLanNetwork.createLanBypassProxySelector())
+            .build()
+    }
+
+    private val wifiDirectHolder: MiennaLanNetwork.LanDirectClientHolder? by lazy {
+        runCatching { Injekt.get<Application>() }.getOrNull()?.let { app ->
+            MiennaLanNetwork.LanDirectClientHolder(app, baseLanClient)
+        }
+    }
+
+    override val client: OkHttpClient by lazy {
+        baseLanClient.newBuilder()
             .addInterceptor { chain ->
                 val req = chain.request()
                 val token = bearerToken
@@ -73,6 +89,19 @@ class MiennaLanSource(
                     req.newBuilder().header("Authorization", "Bearer $token").build()
                 } else {
                     req
+                }
+                if (MiennaLanNetwork.isDirectLanHost(next.url.host)) {
+                    val wifiClient = wifiDirectHolder?.getWifiDirectClient()
+                    if (wifiClient != null && !chain.call().isCanceled()) {
+                        try {
+                            return@addInterceptor wifiClient.newCall(next).execute()
+                        } catch (err: IOException) {
+                            if (chain.call().isCanceled()) throw err
+                            logcat(LogPriority.DEBUG, err) {
+                                "MiennaLanSource Wi-Fi 直连 ${next.url.host} 失败，回退默认路由"
+                            }
+                        }
+                    }
                 }
                 chain.proceed(next)
             }

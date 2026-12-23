@@ -1,8 +1,6 @@
 package eu.kanade.tachiyomi.data.mienna
 
 import tachiyomi.core.common.preference.PreferenceStore
-import java.net.Inet4Address
-import java.net.NetworkInterface
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -265,24 +263,7 @@ class MiennaPreferences(
         const val MIENNA_PC_RELEASES_URL = "https://github.com/Kurashift/Mienna-pc/releases"
         const val RELAY_DEPLOY_GUIDE_URL = "https://github.com/Kurashift/Mienna-pc/tree/main/deploy/relay"
 
-        /** 探测手机当前优先局域网 IPv4（优先 192.168 / 10 / 172.16-31 / 100.64-127）。 */
-        fun detectLocalLanIp(): String {
-            var fallback: String? = null
-            runCatching {
-                val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
-                for (iface in interfaces.toList()) {
-                    if (!iface.isUp || iface.isLoopback) continue
-                    for (addr in iface.inetAddresses.toList()) {
-                        if (addr !is Inet4Address || addr.isLoopbackAddress) continue
-                        val ip = addr.hostAddress ?: continue
-                        if (ip.startsWith("192.168.") || ip.startsWith("10.")) {
-                            return ip
-                        }
-                        if (fallback == null) fallback = ip
-                    }
-                }
-            }
-            return fallback ?: "127.0.0.1"
-        }
+        /** 探测手机当前优先局域网 IPv4（自动排除 Clash TUN / 198.18.0.0/15 与移动蜂窝网，优先 Wi-Fi）。 */
+        fun detectLocalLanIp(): String = MiennaLanNetwork.detectLocalLanIp()
     }
 }
