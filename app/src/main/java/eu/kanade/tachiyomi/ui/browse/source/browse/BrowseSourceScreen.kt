@@ -430,13 +430,14 @@ data class BrowseSourceScreen(
         val miennaCloudEnabled by miennaPreferences.cloudRelayEnabled.collectAsState()
         val miennaLanUrl by miennaPreferences.baseUrl.collectAsState()
         val miennaLanToken by miennaPreferences.bearerToken.collectAsState()
+        val miennaLanPaired = miennaLanUrl.isNotBlank() && miennaLanToken.isNotBlank()
         val miennaActiveChannel by miennaSyncService.activeSyncChannel.collectAsStateWithLifecycle()
         val miennaShareState by miennaLanServer.state.collectAsStateWithLifecycle()
         val localSyncMenuState = when {
             miennaActiveChannel != null -> LocalSyncMenuState.SYNCING
             miennaCloudEnabled ||
                 miennaShareState.running ||
-                (miennaLanUrl.isNotBlank() && miennaLanToken.isNotBlank()) -> LocalSyncMenuState.ACTIVE
+                miennaLanPaired -> LocalSyncMenuState.ACTIVE
             else -> LocalSyncMenuState.OFF
         }
         // The first-use coach marks for the bottom-start FAB: only the local library carries the
@@ -510,7 +511,7 @@ data class BrowseSourceScreen(
                         },
                     )
 
-                    if (usesLocalVaultChrome) {
+                    if (usesLocalVaultChrome && (!isMiennaSource || miennaLanPaired)) {
                         val displayedListing = (state.listing as? Listing.Search)
                             ?.takeIf { !it.query.isNullOrBlank() }
                             ?.previousListing
@@ -833,6 +834,17 @@ data class BrowseSourceScreen(
                     onLocalSourceHelpClick = onHelpClick,
                     onSwitchToLocalVault = if (isRoot && isMiennaSource && vaultModeController != null) {
                         { vaultModeController.onSelectMode(LocalVaultMode.LOCAL) }
+                    } else {
+                        null
+                    },
+                    miennaUnpaired = isMiennaSource && !miennaLanPaired,
+                    onOpenMiennaPair = if (isMiennaSource) {
+                        { navigator.push(SettingsScreen(SettingsScreen.Destination.Mienna)) }
+                    } else {
+                        null
+                    },
+                    onDownloadMiennaDesktop = if (isMiennaSource) {
+                        { uriHandler.openUri(MiennaPreferences.MIENNA_PC_RELEASES_URL) }
                     } else {
                         null
                     },

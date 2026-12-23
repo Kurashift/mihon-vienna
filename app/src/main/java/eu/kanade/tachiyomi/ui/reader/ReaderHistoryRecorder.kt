@@ -38,6 +38,7 @@ internal class ReaderHistoryRecorder(
     fun save(
         chapterId: Long,
         incognito: Boolean,
+        resolveTargetChapterId: (suspend () -> Long)? = null,
         flushProgress: suspend () -> Unit = {},
     ): Job? {
         val endedAt = now()
@@ -45,7 +46,6 @@ internal class ReaderHistoryRecorder(
         startedAt = null
         if (incognito) return null
 
-        val update = HistoryUpdate(chapterId, Date(endedAt), duration)
         val previousSave = pendingSave
         return scope.launch {
             previousSave?.join()
@@ -54,8 +54,14 @@ internal class ReaderHistoryRecorder(
             } catch (error: Exception) {
                 onError(error)
             }
+            val targetChapterId = try {
+                resolveTargetChapterId?.invoke() ?: chapterId
+            } catch (error: Exception) {
+                onError(error)
+                chapterId
+            }
             try {
-                upsert(update)
+                upsert(HistoryUpdate(targetChapterId, Date(endedAt), duration))
             } catch (error: Exception) {
                 onError(error)
             }

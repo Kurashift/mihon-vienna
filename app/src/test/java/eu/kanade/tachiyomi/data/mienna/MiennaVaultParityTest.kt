@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.mienna
 
+import eu.kanade.tachiyomi.source.mienna.MiennaLanSource
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.MarkFilter
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.ReadingFilter
@@ -7,6 +8,8 @@ import eu.kanade.tachiyomi.ui.browse.source.browse.LocalDateAxis
 import eu.kanade.tachiyomi.ui.browse.source.browse.MiennaBrowseMapper
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.manga.model.Manga
 import tachiyomi.source.local.LocalSource
 
 class MiennaVaultParityTest {
@@ -54,6 +57,54 @@ class MiennaVaultParityTest {
             "PC Only/ep1.cbz",
             localChapterReadAt.keys,
         ) shouldBe false
+
+        // 账本出站去重：仅跳过已有本地镜像的 MiennaLanSource 冗余记录
+        val miennaUrlToRel = mapOf(
+            "/api/v1/chapters/10" to "Nyuu Koubou/ch1.cbz",
+            "/api/v1/chapters/20" to "PC Only/ep1.cbz",
+        )
+        MiennaDualLibraryGuardrails.shouldSkipMiennaLedgerOutgoing(
+            sourceId = MiennaLanSource.ID,
+            chapterUrl = "/api/v1/chapters/10",
+            miennaChapterUrlToRel = miennaUrlToRel,
+            localChapterRelPaths = localChapterReadAt.keys,
+        ) shouldBe true
+        MiennaDualLibraryGuardrails.shouldSkipMiennaLedgerOutgoing(
+            sourceId = MiennaLanSource.ID,
+            chapterUrl = "/api/v1/chapters/20",
+            miennaChapterUrlToRel = miennaUrlToRel,
+            localChapterRelPaths = localChapterReadAt.keys,
+        ) shouldBe false
+        MiennaDualLibraryGuardrails.shouldSkipMiennaLedgerOutgoing(
+            sourceId = LocalSource.ID,
+            chapterUrl = "/api/v1/chapters/10",
+            miennaChapterUrlToRel = miennaUrlToRel,
+            localChapterRelPaths = localChapterReadAt.keys,
+        ) shouldBe false
+    }
+
+    @Test
+    fun `dual library guardrails prefer local mirror candidates on incoming sync while keeping pc only items`() {
+        val localManga = Manga.create().copy(id = 1L, source = LocalSource.ID, url = "Work A")
+        val miennaMirror = Manga.create().copy(id = 2L, source = MiennaLanSource.ID, url = "/api/v1/works/2")
+        val miennaOnly = Manga.create().copy(id = 3L, source = MiennaLanSource.ID, url = "/api/v1/works/3")
+        val mangaById = mapOf(1L to localManga, 2L to miennaMirror, 3L to miennaOnly)
+
+        MiennaDualLibraryGuardrails.preferLocalMirrorWorks(listOf(localManga, miennaMirror)) shouldBe listOf(localManga)
+        MiennaDualLibraryGuardrails.preferLocalMirrorWorks(listOf(miennaOnly)) shouldBe listOf(miennaOnly)
+
+        val localCh = Chapter.create().copy(id = 11L, mangaId = 1L, url = "Work A/ch1.cbz")
+        val miennaMirrorCh = Chapter.create().copy(id = 22L, mangaId = 2L, url = "/api/v1/chapters/22")
+        val miennaOnlyCh = Chapter.create().copy(id = 33L, mangaId = 3L, url = "/api/v1/chapters/33")
+
+        MiennaDualLibraryGuardrails.preferLocalMirrorChapters(
+            listOf(localCh, miennaMirrorCh),
+            mangaById,
+        ) shouldBe listOf(localCh)
+        MiennaDualLibraryGuardrails.preferLocalMirrorChapters(
+            listOf(miennaOnlyCh),
+            mangaById,
+        ) shouldBe listOf(miennaOnlyCh)
     }
 
     @Test

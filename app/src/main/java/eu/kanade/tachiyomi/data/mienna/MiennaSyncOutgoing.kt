@@ -92,18 +92,26 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
     }
 
     val localChapterLastReadAtByRel = HashMap<String, Long>()
+    val miennaChapterUrlToRel = HashMap<String, String>()
     for (ch in allChapters) {
         val parent = mangaById[ch.mangaId] ?: continue
-        if (parent.source != LocalSource.ID) continue
-        val norm = MiennaSyncMapper.normalizeRelPath(ch.url)
-        if (norm.isEmpty()) continue
-        val hist = historyByChapterId[ch.id]
-        val ts = maxOf(hist?.lastReadAt ?: 0L, ch.markedReadAt)
-        val prev = localChapterLastReadAtByRel[norm]
-        if (prev == null || ts > prev) {
-            localChapterLastReadAtByRel[norm] = ts
+        if (parent.source == LocalSource.ID) {
+            val norm = MiennaSyncMapper.normalizeRelPath(ch.url)
+            if (norm.isEmpty()) continue
+            val hist = historyByChapterId[ch.id]
+            val ts = maxOf(hist?.lastReadAt ?: 0L, ch.markedReadAt)
+            val prev = localChapterLastReadAtByRel[norm]
+            if (prev == null || ts > prev) {
+                localChapterLastReadAtByRel[norm] = ts
+            }
+        } else if (parent.source == MiennaLanSource.ID) {
+            val rel = resolveChapterIdentity(ch, parent)?.relPath.orEmpty()
+            if (rel.isNotEmpty()) {
+                miennaChapterUrlToRel[ch.url] = rel
+            }
         }
     }
+    val localChapterRelPaths = localChapterLastReadAtByRel.keys
 
     val chapters = ArrayList<ChapterSyncDelta>()
     val durations = ArrayList<DurationBucketSyncRecord>()
@@ -164,6 +172,11 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         val ch = chapterById[mark.chapterId] ?: continue
         val parent = mangaById[ch.mangaId] ?: continue
         val identity = resolveChapterIdentity(ch, parent) ?: continue
+        if (parent.source == MiennaLanSource.ID &&
+            MiennaDualLibraryGuardrails.shouldSuppressMiennaHistoryWrite(identity.relPath, localChapterRelPaths)
+        ) {
+            continue
+        }
         marks.add(
             MarkSyncRecord(
                 chapterSyncUid = identity.syncUid.ifEmpty { null },
@@ -236,6 +249,11 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         if (chapterId != null) {
             val ch = chapterById[chapterId] ?: continue
             val chIdentity = resolveChapterIdentity(ch, parent) ?: continue
+            if (parent.source == MiennaLanSource.ID &&
+                MiennaDualLibraryGuardrails.shouldSuppressMiennaHistoryWrite(chIdentity.relPath, localChapterRelPaths)
+            ) {
+                continue
+            }
             PersonalListStore.tombstoneItemKeyFromRel(listKey, workIdentity.relPath, chIdentity.relPath)
                 ?.let(activeItemKeys::add)
             personalListItems.add(
@@ -266,6 +284,11 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
                 )
             }
         } else {
+            if (parent.source == MiennaLanSource.ID &&
+                MiennaDualLibraryGuardrails.shouldSkipMiennaWorkOutgoing(workIdentity.relPath, localWorkRelPaths)
+            ) {
+                continue
+            }
             PersonalListStore.tombstoneItemKeyFromRel(listKey, workIdentity.relPath, null)
                 ?.let(activeItemKeys::add)
             personalListItems.add(
@@ -317,9 +340,18 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         )
     }
 
-    // 永久阅读账本（含本地源与线上源历史记录与隐藏态）
+    // 永久阅读账本（含本地源与线上源历史记录与隐藏态；跳过已有本地镜像的 MiennaLanSource 冗余账本）
     val ledgerRecords = permanentRecords.mapNotNull { rec ->
         if (rec.recordKey.isBlank() || rec.workKey.isBlank()) return@mapNotNull null
+        if (MiennaDualLibraryGuardrails.shouldSkipMiennaLedgerOutgoing(
+                sourceId = rec.sourceId,
+                chapterUrl = rec.chapterUrl,
+                miennaChapterUrlToRel = miennaChapterUrlToRel,
+                localChapterRelPaths = localChapterRelPaths,
+            )
+        ) {
+            return@mapNotNull null
+        }
         val normMangaUrl = if (rec.sourceId == LocalSource.ID) {
             MiennaSyncMapper.normalizeRelPath(rec.mangaUrl)
         } else {
@@ -360,6 +392,11 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         .mapNotNull { (mangaId, pickedAt) ->
             val manga = mangaById[mangaId] ?: return@mapNotNull null
             val identity = resolveMangaIdentity(manga) ?: return@mapNotNull null
+            if (manga.source == MiennaLanSource.ID &&
+                MiennaDualLibraryGuardrails.shouldSkipMiennaWorkOutgoing(identity.relPath, localWorkRelPaths)
+            ) {
+                return@mapNotNull null
+            }
             RandomCooldownSyncRecord(
                 workSyncUid = identity.syncUid.ifEmpty { null },
                 workRelPath = identity.relPath.ifEmpty { null },
@@ -381,6 +418,11 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
     val collectionItems = ArrayList<CollectionItemSyncRecord>()
     for (manga in allMangas) {
         val identity = resolveMangaIdentity(manga) ?: continue
+        if (manga.source == MiennaLanSource.ID &&
+            MiennaDualLibraryGuardrails.shouldSkipMiennaWorkOutgoing(identity.relPath, localWorkRelPaths)
+        ) {
+            continue
+        }
         val cats = categoryRepository.getCategoriesByMangaId(manga.id).filterNot { it.isSystemCategory }
         for (cat in cats) {
             collectionItems.add(
