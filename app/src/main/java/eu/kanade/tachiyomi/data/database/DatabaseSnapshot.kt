@@ -27,6 +27,7 @@ object DatabaseSnapshot {
     private const val SQLITE_HEADER_MAGIC_SIZE = 16
     private const val SQLITE_HEADER_SIZE = 100
     private const val USER_VERSION_OFFSET = 60L
+    private val WAL_SIDE_SUFFIXES = listOf("-wal", "-shm")
 
     /**
      * 数据库版本低于当前 schema 时复制一份快照。
@@ -51,22 +52,43 @@ object DatabaseSnapshot {
         versionCode: Int,
         onMigrationRequired: () -> Unit,
     ) {
-        val database = app.getDatabasePath(DATABASE_NAME)
+        snapshotDatabase(
+            database = app.getDatabasePath(DATABASE_NAME),
+            backupDirectory = File(app.filesDir, BACKUP_DIR),
+            versionCode = versionCode,
+            targetSchemaVersion = Database.Schema.version,
+            onMigrationRequired = onMigrationRequired,
+        )
+    }
+
+    internal fun snapshotDatabase(
+        database: File,
+        backupDirectory: File,
+        versionCode: Int,
+        targetSchemaVersion: Long,
+        onMigrationRequired: () -> Unit = {},
+    ) {
         if (!database.exists()) return
 
         val userVersion = readUserVersion(database) ?: return
-        if (userVersion >= Database.Schema.version) return
+        if (userVersion >= targetSchemaVersion) return
 
         onMigrationRequired()
 
-        val directory = File(app.filesDir, BACKUP_DIR)
-        val target = File(directory, "$BACKUP_PREFIX$versionCode.db")
+        val target = File(backupDirectory, "$BACKUP_PREFIX$versionCode.db")
         // 同一个版本重复启动（比如上次迁移失败）时保留第一份，那份才是迁移前的状态。
         if (target.exists()) return
 
-        directory.mkdirs()
+        backupDirectory.mkdirs()
         database.copyTo(target, overwrite = false)
-        prune(directory)
+        // WAL 模式下未 checkpoint 的最新写入位于同目录 -wal/-shm 侧伴文件，需与主库成套留存。
+        WAL_SIDE_SUFFIXES.forEach { suffix ->
+            val sidecar = File("${database.path}$suffix")
+            if (sidecar.exists()) {
+                sidecar.copyTo(File("${target.path}$suffix"), overwrite = false)
+            }
+        }
+        prune(backupDirectory)
     }
 
     /**
@@ -93,7 +115,12 @@ object DatabaseSnapshot {
 
         backups.sortedByDescending { it.versionCodeFromName() }
             .drop(KEEP)
-            .forEach { it.delete() }
+            .forEach { staleDb ->
+                staleDb.delete()
+                WAL_SIDE_SUFFIXES.forEach { suffix ->
+                    File("${staleDb.path}$suffix").delete()
+                }
+            }
     }
 
     private fun File.versionCodeFromName(): Int =
