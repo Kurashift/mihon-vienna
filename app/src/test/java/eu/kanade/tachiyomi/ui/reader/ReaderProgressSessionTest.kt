@@ -39,6 +39,15 @@ class ReaderProgressSessionTest {
     }
 
     @Test
+    fun `initial page without user settle is never used for exit flush`() {
+        val session = ReaderProgressSession()
+        session.recordInitial(chapterId = 1, pageIndex = 58)
+
+        assertEquals(58, session.getSettled(chapterId = 1))
+        assertNull(session.getForExit(chapterId = 1))
+    }
+
+    @Test
     fun `new chapter entry cannot reuse a previous visit settled page`() {
         val session = ReaderProgressSession()
         session.recordSettled(chapterId = 1, pageIndex = 6)

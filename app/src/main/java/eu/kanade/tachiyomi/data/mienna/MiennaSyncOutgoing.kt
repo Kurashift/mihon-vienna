@@ -653,6 +653,11 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
         null
     }
 
+    // 区分「真实阅读进度时间」与「仅打开未翻页时间」：
+    // 未读且未翻页（lastPageRead == 0）时只上报 lastOpenedAt，不冒充 lastReadAt，
+    // 防止同步中途手机误点未翻页把 PC 端真实翻页进度冲掉（同时照常进入跨端阅读历史）。
+    val hasRealReadProgress = chapter.read || chapter.lastPageRead > 0L
+
     return ChapterSyncDelta(
         syncUid = identity.syncUid.ifEmpty { null },
         relPath = identity.relPath.ifEmpty { null },
@@ -662,7 +667,7 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
         isRead = chapter.read,
         bookmark = chapter.bookmark,
         bookmarkUpdatedAt = updatedAt.coerceAtLeast(1L),
-        lastReadAt = lastReadAt.takeIf { it > 0L },
+        lastReadAt = lastReadAt.takeIf { it > 0L && hasRealReadProgress },
         markedReadAt = chapter.markedReadAt.takeIf { it > 0L },
         lastOpenedAt = lastReadAt.takeIf { it > 0L },
         historyHiddenAt = if (historyHidden) visibilityTs else null,

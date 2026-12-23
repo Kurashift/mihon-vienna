@@ -214,6 +214,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val randomTargetWarmupMutex = Mutex()
     private var preloadedJump = RandomJumpPreloadCache.take(mangaId, initialChapterId)
     private val chapterReadingSessions = ConcurrentHashMap<Long, ChapterReadingSession>()
+    private val chapterProgressBaselines = ConcurrentHashMap<Long, ChapterProgressBaseline>()
     private val chapterProgressMutex = Mutex()
     private val chapterProgressSequence = AtomicLong()
     private val latestChapterProgressSequences = ConcurrentHashMap<Long, Long>()
@@ -357,6 +358,15 @@ class ReaderViewModel @JvmOverloads constructor(
         readerPreferences.loopLocalChapters.changes()
             .drop(1)
             .onEach { refreshAdjacentChapters() }
+            .launchIn(viewModelScope)
+
+        miennaSyncService.remoteChapterRevision
+            .drop(1)
+            .onEach {
+                val currId = state.value.currentChapter?.chapter?.id ?: return@onEach
+                val latest = withIOContext { chapterRepository.getChapterById(currId) } ?: return@onEach
+                inspectRemoteChapterProgress(latest)
+            }
             .launchIn(viewModelScope)
 
         if (hasValidArgs) {
@@ -522,6 +532,12 @@ class ReaderViewModel @JvmOverloads constructor(
                 )
             }
         }
+        chapter.chapter.id?.let { cid ->
+            chapterProgressBaselines[cid] = ChapterProgressBaseline(
+                read = chapter.chapter.read,
+                lastPageRead = chapter.chapter.last_page_read.toLong(),
+            )
+        }
 
         val chapterPos = chapterList.indexOf(chapter)
         val (prevChapter, nextChapter) = resolveAdjacentChapters(
@@ -556,6 +572,9 @@ class ReaderViewModel @JvmOverloads constructor(
                     inPersonalLists = currMangaId != null && personalListStore.items.value.any { item ->
                         item.mangaId == currMangaId &&
                             (item.chapterId == null || item.chapterId == currChapterId)
+                    },
+                    remoteProgressPrompt = it.remoteProgressPrompt?.takeIf { prompt ->
+                        prompt.chapterId == currChapterId
                     },
                 )
             }
@@ -928,6 +947,21 @@ class ReaderViewModel @JvmOverloads constructor(
         val lastIndex = readerChapter.pages?.lastIndex ?: return
         val chapterId = readerChapter.chapter.id ?: return
         val totalPages = lastIndex + 1
+
+        // 乐观 CAS 保护（对称 PC 端 ReaderView / queries.rs）：
+        // 若数据库中的已读态或页码在加载/上次落盘后已被跨端同步推进，拒绝旧窗口内存反向覆盖，
+        // 转为在阅读器底部弹出跨端进度轻提示，交由用户一键跳转或留在当前页。
+        val baseline = chapterProgressBaselines[chapterId]
+        if (baseline != null) {
+            val dbChapter = chapterRepository.getChapterById(chapterId)
+            if (dbChapter != null &&
+                (dbChapter.read != baseline.read || dbChapter.lastPageRead != baseline.lastPageRead)
+            ) {
+                inspectRemoteChapterProgress(dbChapter)
+                return
+            }
+        }
+
         if (readerChapter.chapter.read) {
             readerChapter.chapter.last_page_read = totalPages
             updateChapter.awaitReaderProgress(
@@ -937,6 +971,10 @@ class ReaderViewModel @JvmOverloads constructor(
                 completed = false,
                 // 已经是已读态，读完时间保持原值，这里传什么都写不进去。
                 completedAt = completedTimestamp(),
+            )
+            chapterProgressBaselines[chapterId] = ChapterProgressBaseline(
+                read = true,
+                lastPageRead = totalPages.toLong(),
             )
             return
         }
@@ -969,6 +1007,17 @@ class ReaderViewModel @JvmOverloads constructor(
             // 正常滑到最后一页读完的那一刻，和详情页手动标记已读记录同一个时间口径。
             completedAt = completedTimestamp(),
         )
+        chapterProgressBaselines[chapterId] = ChapterProgressBaseline(
+            read = readerChapter.chapter.read,
+            lastPageRead = readerChapter.chapter.last_page_read.toLong(),
+        )
+        mutableState.update { st ->
+            if (st.remoteProgressPrompt?.chapterId == chapterId) {
+                st.copy(remoteProgressPrompt = null)
+            } else {
+                st
+            }
+        }
 
         if (manga?.source == MiennaLanSource.ID) {
             miennaSyncService.pushReaderProgressAsync(
@@ -1875,6 +1924,104 @@ class ReaderViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun inspectRemoteChapterProgress(remote: Chapter) {
+        val current = state.value.currentChapter ?: return
+        val currId = current.chapter.id ?: return
+        if (remote.id != currId) return
+
+        val baseline = chapterProgressBaselines[currId]
+        if (baseline != null &&
+            baseline.read == remote.read &&
+            baseline.lastPageRead == remote.lastPageRead
+        ) {
+            return
+        }
+        // 对端页码与当前已翻到的页码一致且均未读时，静默对齐基线不打扰阅读
+        if (!remote.read && remote.lastPageRead.toInt() == state.value.currentPage) {
+            chapterProgressBaselines[currId] = ChapterProgressBaseline(
+                read = remote.read,
+                lastPageRead = remote.lastPageRead,
+            )
+            mutableState.update { it.copy(remoteProgressPrompt = null) }
+            return
+        }
+        val totalPages = (current.pages?.size ?: remote.totalPages.toInt()).coerceAtLeast(1)
+        mutableState.update {
+            it.copy(
+                remoteProgressPrompt = RemoteProgressPrompt(
+                    chapterId = remote.id,
+                    read = remote.read,
+                    lastPageRead = remote.lastPageRead,
+                    totalPages = totalPages,
+                ),
+            )
+        }
+    }
+
+    fun acceptRemoteProgressPrompt() {
+        val prompt = state.value.remoteProgressPrompt ?: return
+        val current = state.value.currentChapter ?: return
+        val currId = current.chapter.id ?: return
+        if (currId != prompt.chapterId) {
+            mutableState.update { it.copy(remoteProgressPrompt = null) }
+            return
+        }
+        val totalPages = current.pages?.size ?: return
+        if (totalPages <= 0) return
+
+        val targetIndex = if (prompt.read) {
+            totalPages - 1
+        } else {
+            (prompt.lastPageRead.toInt() - 1).coerceIn(0, totalPages - 1)
+        }
+        current.chapter.read = prompt.read
+        current.chapter.last_page_read = if (prompt.read) totalPages else targetIndex + 1
+        chapterProgressBaselines[currId] = ChapterProgressBaseline(
+            read = prompt.read,
+            lastPageRead = prompt.lastPageRead,
+        )
+        chapterReadingSessions[currId] = ChapterReadingSession(
+            totalPages = totalPages,
+            entryDirection = ChapterEntryDirection.Direct,
+            alreadyRead = prompt.read,
+            lastPageRead = current.chapter.last_page_read,
+        )
+        progressSession.beginEntry(currId)
+        progressSession.recordInitial(currId, targetIndex)
+        mutableState.update { it.copy(remoteProgressPrompt = null) }
+
+        val notice = if (prompt.read) {
+            "已同步至已读末页"
+        } else {
+            "已跳至第 ${targetIndex + 1} / $totalPages 页"
+        }
+        eventChannel.trySend(Event.MoveToPage(targetIndex, notice))
+    }
+
+    fun keepCurrentPageForRemotePrompt() {
+        val prompt = state.value.remoteProgressPrompt ?: return
+        if (state.value.currentChapter?.chapter?.id == prompt.chapterId) {
+            chapterProgressBaselines[prompt.chapterId] = ChapterProgressBaseline(
+                read = prompt.read,
+                lastPageRead = prompt.lastPageRead,
+            )
+        }
+        mutableState.update { it.copy(remoteProgressPrompt = null) }
+    }
+
+    private data class ChapterProgressBaseline(
+        val read: Boolean,
+        val lastPageRead: Long,
+    )
+
+    @Immutable
+    data class RemoteProgressPrompt(
+        val chapterId: Long,
+        val read: Boolean,
+        val lastPageRead: Long,
+        val totalPages: Int,
+    )
+
     @Immutable
     data class State(
         val manga: Manga? = null,
@@ -1895,6 +2042,7 @@ class ReaderViewModel @JvmOverloads constructor(
         val menuVisible: Boolean = false,
         @IntRange(from = -100, to = 100) val brightnessOverlayValue: Int = 0,
         val pendingPageDeletionCount: Int = 0,
+        val remoteProgressPrompt: RemoteProgressPrompt? = null,
     ) {
         val currentChapter: ReaderChapter?
             get() = viewerChapters?.currChapter
@@ -1922,6 +2070,7 @@ class ReaderViewModel @JvmOverloads constructor(
         data class CopyImage(val uri: Uri) : Event
         data class PageDeletionFailed(val count: Int) : Event
         data object AllChaptersRead : Event
+        data class MoveToPage(val pageIndex: Int, val notice: String) : Event
     }
 }
 

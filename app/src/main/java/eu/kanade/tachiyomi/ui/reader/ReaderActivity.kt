@@ -27,19 +27,26 @@ import android.widget.Toast
 import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -412,6 +419,10 @@ class ReaderActivity : BaseActivity() {
                     ReaderViewModel.Event.AllChaptersRead -> {
                         transientNoticeState.show(stringResource(MR.strings.reader_all_chapters_read))
                     }
+                    is ReaderViewModel.Event.MoveToPage -> {
+                        moveToPageIndex(event.pageIndex)
+                        transientNoticeState.show(event.notice)
+                    }
                 }
             }
             .launchIn(lifecycleScope)
@@ -473,6 +484,61 @@ class ReaderActivity : BaseActivity() {
                 onPressedChange = viewModel::setPageDeletionPressed,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
+
+            // 跨端新进度轻提示胶囊（对称 PC 端 Kindle Whispersync 体验）
+            state.remoteProgressPrompt?.let { prompt ->
+                val label = if (prompt.read) {
+                    "另一端已读完本篇"
+                } else {
+                    val pageNum = prompt.lastPageRead.toInt().coerceIn(1, prompt.totalPages)
+                    "另一端已读到第 $pageNum / ${prompt.totalPages} 页"
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    ),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 56.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Button(
+                            onClick = viewModel::acceptRemoteProgressPrompt,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (prompt.read) "跳至末页" else "跳转",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        TextButton(
+                            onClick = viewModel::keepCurrentPageForRemotePrompt,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "留在当前页",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
 
             TransientNoticeHost(
                 state = transientNoticeState,

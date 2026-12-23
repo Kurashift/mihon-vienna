@@ -51,7 +51,9 @@ Mihon Vienna —— 基于 Mihon 的个人分支，Android 应用（Kotlin + Com
 
 ## 改动原则
 
-- **跨端协议对齐**：改动 `app/src/main/java/eu/kanade/tachiyomi/data/mienna/`（多端同步、`MiennaLanServer`）、`source/mienna/MiennaLanSource.kt`、译名导入导出格式或自定义封面同步语义时，先对照桌面姊妹项目（`D:\DATA\Mienna-pc` / `Kurashift/Mienna-pc`）的 `docs/lan-sync-protocol.md` 与对应实现，避免单边改协议造成不兼容。
+- **姊妹项目双端对称演进（强制提醒）**：本项目与 Windows 桌面端姊妹项目 [Mienna](https://github.com/Kurashift/Mienna-pc)（本机位于 `D:\DATA\Mienna-pc`）共用同一套书库与多端同步体验。凡涉及**多端同步合并规则、阅读进度防误覆盖/跨端跳转提示、书库筛选/计数口径、三层目录、译名/封面/个人清单/历史时长口径**等跨端共有能力，**绝不能只顾一边**：
+  - 规划与动手前必须先对照桌面端对应实现（`D:\DATA\Mienna-pc` 的 `docs/lan-sync-protocol.md`、`crates/mienna-core/src/sync/`、`crates/mienna-core/src/db/`、`src/components/ReaderView.tsx` 等）；
+  - 默认两端同步对称落地，避免长期单边演进导致体验割裂或隐藏冲突；若因发版/安装节奏需要暂缓另一端，必须在方案与总结中明确提醒用户，并确保协议与行为 100% 向后兼容。
 - 先追踪完整链路（数据生产者 → 稳定身份 → 事务 → 缓存与索引 → 仓库与状态流 → 分页与筛选 → 备份恢复 → 界面入口），再做最小完整的根因修改。
 - 不要在未理解状态模型时叠加防御性补丁；已有路径能承载时不要另建平行实现或第二份事实来源。
 - 调整方向后，删除被取代的恢复分支、重复扫描、临时状态流和已无用途的兼容代码。功能没做完的"半成品读写链"（只有写入方没有读取方）不要留在仓库里。

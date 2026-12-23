@@ -208,6 +208,16 @@ object MiennaSyncMapper {
             localTotalPages = local.totalPages,
             serverLastOpenedAt = serverLastOpenedAt.takeIf { it > 0L },
         )
+        // 对称 PC 端 `crates/mienna-core/src/sync/mod.rs`：
+        // - `serverActivityAt` 继续用于更新历史排序时间，覆盖仅打开看一眼与已读复读场景；
+        // - 决定未读 `lastPageRead` 胜负时区分「真实翻页时间」与「仅打开未翻页时间」：
+        //   本机无页码（lastPageRead == 0）或对端无翻页（lastReadAt == 0 && page == 0）时，不以打开时间压倒对端真实页码。
+        val serverProgressTs = when {
+            serverLastReadAt > 0L -> serverLastReadAt
+            serverLastPage1Based > 0L -> serverLastOpenedAt
+            else -> 0L
+        }
+        val localProgressTs = if (local.lastPageRead > 0L) local.lastReadAtMs else 0L
 
         val clampedHistoryVisUpdatedAt = clampRemoteTs(server.historyVisibilityUpdatedAt, nowMs)
         val remoteHistoryHidden = server.historyHiddenAt != null &&
@@ -227,8 +237,9 @@ object MiennaSyncMapper {
                 nextMarkedReadAt = 0L
             } else if (!server.isRead) {
                 val takeServerProgress = when {
-                    serverActivityAt > local.lastReadAtMs -> serverLastPage1Based > 0L
-                    serverActivityAt == local.lastReadAtMs -> serverLastPage1Based > local.lastPageRead
+                    serverLastPage1Based == 0L && local.lastPageRead > 0L -> false
+                    serverProgressTs > localProgressTs -> serverLastPage1Based > 0L
+                    serverProgressTs == localProgressTs -> serverLastPage1Based > local.lastPageRead
                     else -> false
                 }
                 if (takeServerProgress && serverLastPage1Based != local.lastPageRead) {
@@ -260,8 +271,9 @@ object MiennaSyncMapper {
             }
         } else if (!local.read && !server.isRead) {
             val takeServerProgress = when {
-                serverActivityAt > local.lastReadAtMs -> serverLastPage1Based > 0L
-                serverActivityAt == local.lastReadAtMs -> serverLastPage1Based > local.lastPageRead
+                serverLastPage1Based == 0L && local.lastPageRead > 0L -> false
+                serverProgressTs > localProgressTs -> serverLastPage1Based > 0L
+                serverProgressTs == localProgressTs -> serverLastPage1Based > local.lastPageRead
                 else -> false
             }
             if (takeServerProgress && serverLastPage1Based != local.lastPageRead) {

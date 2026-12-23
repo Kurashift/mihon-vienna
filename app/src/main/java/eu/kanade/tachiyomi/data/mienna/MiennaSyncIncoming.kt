@@ -120,6 +120,10 @@ internal suspend fun MiennaSyncService.applyIncomingState(
         mangaLookup = matchedMangaByKey,
     )
 
+    if (chaptersUpdated > 0) {
+        notifyRemoteChaptersApplied()
+    }
+
     return PullApplyStats(
         worksUpdated = worksUpdated,
         chaptersUpdated = chaptersUpdated,
