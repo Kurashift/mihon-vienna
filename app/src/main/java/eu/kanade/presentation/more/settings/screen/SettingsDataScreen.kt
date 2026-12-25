@@ -129,4 +129,53 @@ object SettingsDataScreen : SearchableSettings {
             file?.displayablePath
         } ?: stringResource(MR.strings.invalid_location, storageDir)
     }
+
+    @Composable
+    fun storageLocationFolderName(
+        storageDirPref: tachiyomi.core.common.preference.Preference<String>,
+    ): String? {
+        val context = LocalContext.current
+        val storageDir by storageDirPref.collectAsState()
+
+        if (storageDir == storageDirPref.defaultValue()) {
+            return null
+        }
+
+        return remember(storageDir) {
+            val file = UniFile.fromUri(context, storageDir.toUri()) ?: return@remember null
+            extractStorageFolderName(
+                fileName = file.name,
+                displayablePath = file.displayablePath,
+            )
+        }
+    }
+}
+
+internal fun extractStorageFolderName(
+    fileName: String?,
+    displayablePath: String?,
+): String? {
+    val normalizedPath = displayablePath
+        ?.trim()
+        ?.replace('\\', '/')
+        ?.trimEnd('/')
+    val isPrimaryStorageRoot = normalizedPath != null &&
+        (
+            normalizedPath.equals("/storage/emulated/0", ignoreCase = true) ||
+                normalizedPath.endsWith(":")
+            )
+    if (isPrimaryStorageRoot) return null
+
+    val directName = fileName?.trim()?.takeIf { candidate ->
+        candidate.isNotEmpty() && !candidate.contains(':') && !candidate.contains('/') && !candidate.contains('\\')
+    }
+    if (directName != null && directName != "0") return directName
+
+    val pathLeaf = normalizedPath
+        ?.substringAfterLast('/')
+        ?.trim()
+        ?.takeIf { candidate ->
+            candidate.isNotEmpty() && !candidate.contains(':') && candidate != "0"
+        }
+    return pathLeaf
 }

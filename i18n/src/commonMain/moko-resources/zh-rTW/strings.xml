@@ -968,7 +968,8 @@
     <string name="action_bar_up_description">向上瀏覽</string>
     <string name="action_bar_home">回到清單</string>
     <string name="pref_storage_location">儲存位置</string>
-    <string name="pref_storage_location_info">存放備份、下載與本機書櫃（本機書櫃位於 local 資料夾內）。</string>
+    <string name="pref_storage_location_info">存放備份、下載與本機書櫃（本機書櫃位於所選目錄的 local 子資料夾內）。</string>
+    <string name="pref_storage_location_info_with_path">存放備份、下載與本機書櫃（本機書櫃位於 %1$s/local）。</string>
     <string name="onboarding_storage_action_select">選擇資料夾</string>
     <string name="pref_onboarding_guide">新手上路精靈</string>
     <string name="onboarding_guides_new_user">初探 %s？我們建議你參考入門指南</string>
