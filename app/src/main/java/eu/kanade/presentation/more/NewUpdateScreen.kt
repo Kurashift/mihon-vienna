@@ -1,5 +1,6 @@
 package eu.kanade.presentation.more
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,274 +10,316 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.NewReleases
-import androidx.compose.material3.AlertDialogDefaults
-import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import com.mikepenz.markdown.model.markdownDimens
 import eu.kanade.presentation.manga.components.MarkdownRender
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import eu.kanade.tachiyomi.data.updater.AppUpdateProgress
+import kotlinx.coroutines.delay
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import tachiyomi.i18n.MR
-import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 
-private val DialogCornerRadius = 28.dp
+/** 启动自动弹出时短暂屏蔽外部点击，防止弹窗落到用户正在抬起的手指下被误关。 */
+private const val OUTSIDE_DISMISS_ARM_DELAY_MILLIS = 400L
+
+private val WebOnlySectionHeadingRegex = Regex(
+    pattern = """^\s*#{1,3}\s*(下载哪个包|下载说明|本版未验证|升级与降级)\s*$""",
+)
+
+private val HorizontalRuleRegex = Regex("""^\s*([-*_])\1{2,}\s*$""")
 
 /**
- * Ceiling for the dialog on wide screens, so it does not stretch into a single line of text on a
- * tablet or in landscape. The width itself is requested by the content — see [NewUpdateContent].
+ * 裁剪 GitHub Release 正文中仅供网页端阅读的段落（如 ABI 下载表及旧版的「本版未验证」「升级与降级」），
+ * 避免在手机应用内更新抽屉里占用大段篇幅。
  */
-private val DialogMaxWidth = 640.dp
+internal fun trimReleaseNotesForInApp(raw: String): String {
+    if (raw.isBlank()) return ""
+    val lines = raw.replace("\r\n", "\n").lines()
+    val cutIndex = lines.indexOfFirst { WebOnlySectionHeadingRegex.matches(it) }
+    val kept = if (cutIndex == -1) lines else lines.subList(0, cutIndex)
+    var end = kept.size
+    while (end > 0) {
+        val line = kept[end - 1]
+        if (line.isBlank() || HorizontalRuleRegex.matches(line)) {
+            end--
+        } else {
+            break
+        }
+    }
+    return kept.subList(0, end).joinToString("\n").trim()
+}
 
 /**
- * Share of the screen the dialog asks for.
+ * 统一的应用内更新底部抽屉，覆盖启动自动提示、手动检查更新与原位下载进度。
  *
- * It has to ask: without [DialogProperties.usePlatformDefaultWidth] turned off, the window is sized
- * by the platform dialog theme at roughly two thirds of the screen, and any width set inside is only
- * an upper bound that the window never grows to meet. The release notes are the reason this matters
- * — they carry Markdown tables, and at the default width their second column was cut off entirely.
- */
-private const val DIALOG_WIDTH_FRACTION = 0.95f
-
-/** Padding between the card edge and its content, notes and button row alike. */
-private val ContentHorizontalPadding = 16.dp
-
-/**
- * The dialog that announces a new release, and shows what is in it.
- *
- * The body is whatever the release notes say, rendered as Markdown. Anything that has to be read
- * before installing therefore belongs *in those notes*, written in plain Markdown: this dialog is
- * drawn by the version already on the device, so a warning only reaches the people it is for if the
- * release they are running can already render it.
+ * 默认以约半屏高度打开，首屏直接展示摘要与核心变化，底部操作区始终固定在拇指位；
+ * 用户向上滑动阅读全文时平滑展开至最高 85% 屏高。下载或校验期间原位切换底栏为进度条并屏蔽外部关闭。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NewUpdateScreen(
+fun UpdateBottomSheet(
     versionName: String,
     changelogInfo: String,
     progress: AppUpdateProgress?,
-    onDownload: () -> Unit,
-    onCancelDownload: () -> Unit,
-    onDismissDownload: () -> Unit,
+    showPromptActions: Boolean,
+    onPrimary: () -> Unit,
+    onCancel: () -> Unit,
     onOpenInBrowser: () -> Unit,
-    onRejectUpdate: () -> Unit,
+    onDismiss: () -> Unit,
+    onSkipVersion: (() -> Unit)? = null,
+    onDisablePrompt: (() -> Unit)? = null,
 ) {
-    BasicAlertDialog(
-        onDismissRequest = onRejectUpdate,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        NewUpdateContent(
-            versionName = versionName,
-            changelogInfo = changelogInfo,
-            downloading = progress != null,
-            onDownload = onDownload,
-            onOpenInBrowser = onOpenInBrowser,
-            onRejectUpdate = onRejectUpdate,
-        )
-    }
-
-    // Separate dialog rather than a bar under the notes: the notes can run several screens, and a
-    // progress bar at the bottom of them is off screen exactly when it matters.
-    if (progress != null && progress != AppUpdateProgress.Installing) {
-        UpdateProgressDialog(
-            versionName = versionName,
-            progress = progress,
-            onPrimary = onDownload,
-            onCancel = onCancelDownload,
-            onDismiss = onDismissDownload,
-        )
-    }
-}
-
-@Composable
-private fun NewUpdateContent(
-    versionName: String,
-    changelogInfo: String,
-    downloading: Boolean,
-    onDownload: () -> Unit,
-    onOpenInBrowser: () -> Unit,
-    onRejectUpdate: () -> Unit,
-) {
-    val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.85f
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth(DIALOG_WIDTH_FRACTION)
-            .widthIn(max = DialogMaxWidth)
-            .heightIn(max = maxHeight),
-        shape = RoundedCornerShape(DialogCornerRadius),
-        color = AlertDialogDefaults.containerColor,
-        tonalElevation = AlertDialogDefaults.TonalElevation,
-    ) {
-        Column {
-            UpdateHeader(versionName = versionName)
-
-            Column(
-                modifier = Modifier
-                    .weight(weight = 1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                if (changelogInfo.isNotBlank()) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = ContentHorizontalPadding,
-                                vertical = MaterialTheme.padding.medium,
-                            ),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ) {
-                        MarkdownRender(
-                            content = changelogInfo,
-                            flavour = remember { GFMFlavourDescriptor() },
-                            // Narrower cells than the library's 160dp default, which is sized for a
-                            // full-width page: a two column table asked for 320dp, and a table that
-                            // does not fit is put in a horizontally scrolling box that the card's
-                            // rounded corners then clip — the second column simply vanished.
-                            dimens = markdownDimens(tableCellWidth = 120.dp),
-                            modifier = Modifier.padding(MaterialTheme.padding.medium),
-                        )
-                    }
-                }
-
-                TextButton(
-                    onClick = onOpenInBrowser,
-                    modifier = Modifier.padding(start = MaterialTheme.padding.medium),
-                ) {
-                    Text(text = stringResource(MR.strings.update_check_open))
-                    Spacer(modifier = Modifier.width(MaterialTheme.padding.extraSmall))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        horizontal = ContentHorizontalPadding,
-                        vertical = MaterialTheme.padding.medium,
-                    ),
-                horizontalArrangement = Arrangement.spacedBy(
-                    space = MaterialTheme.padding.small,
-                    alignment = Alignment.End,
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onRejectUpdate) {
-                    Text(text = stringResource(MR.strings.action_not_now))
-                }
-                Button(onClick = onDownload, enabled = !downloading) {
-                    Text(text = stringResource(MR.strings.update_download_and_install))
-                }
-            }
+    val busy = progress.isBusy()
+    var outsideDismissArmed by remember(showPromptActions) { mutableStateOf(!showPromptActions) }
+    LaunchedEffect(showPromptActions) {
+        if (showPromptActions) {
+            delay(OUTSIDE_DISMISS_ARM_DELAY_MILLIS)
+            outsideDismissArmed = true
         }
     }
+
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target ->
+            if (target == SheetValue.Hidden) {
+                !busy && outsideDismissArmed
+            } else {
+                true
+            }
+        },
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!busy && outsideDismissArmed) {
+                onDismiss()
+            }
+        },
+        sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !busy),
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+    ) {
+        UpdateSheetContent(
+            versionName = versionName,
+            changelogInfo = changelogInfo,
+            progress = progress,
+            showPromptActions = showPromptActions,
+            onPrimary = onPrimary,
+            onCancel = onCancel,
+            onOpenInBrowser = onOpenInBrowser,
+            onSkipVersion = onSkipVersion,
+            onDisablePrompt = onDisablePrompt,
+        )
+    }
 }
 
 @Composable
-private fun UpdateHeader(
+private fun UpdateSheetContent(
     versionName: String,
-    modifier: Modifier = Modifier,
+    changelogInfo: String,
+    progress: AppUpdateProgress?,
+    showPromptActions: Boolean,
+    onPrimary: () -> Unit,
+    onCancel: () -> Unit,
+    onOpenInBrowser: () -> Unit,
+    onSkipVersion: (() -> Unit)?,
+    onDisablePrompt: (() -> Unit)?,
 ) {
-    Box(
-        modifier = modifier
+    val busy = progress.isBusy()
+    val primaryLabel = updatePrimaryLabel(progress)
+    val trimmedNotes = remember(changelogInfo) { trimReleaseNotesForInApp(changelogInfo) }
+    val scrollState = rememberScrollState()
+    var expanded by remember { mutableStateOf(false) }
+
+    // 用户开始向上浏览长日志时，平滑撑开到 85% 屏高；短日志天然按内容包裹不受影响。
+    LaunchedEffect(scrollState.value) {
+        if (!expanded && scrollState.value > 0) {
+            expanded = true
+        }
+    }
+
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val collapsedMaxHeight = (screenHeight * 0.54f).coerceAtLeast(320.dp)
+    val expandedMaxHeight = screenHeight * 0.85f
+    val targetMaxHeight by animateDpAsState(
+        targetValue = if (expanded) expandedMaxHeight else collapsedMaxHeight,
+        label = "UpdateSheetMaxHeight",
+    )
+    val sheetContainerColor = BottomSheetDefaults.ContainerColor
+
+    Column(
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(
-                RoundedCornerShape(
-                    topStart = DialogCornerRadius,
-                    topEnd = DialogCornerRadius,
-                ),
-            )
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primaryContainer,
-                        MaterialTheme.colorScheme.tertiaryContainer,
-                    ),
-                ),
-            )
-            .padding(
-                horizontal = MaterialTheme.padding.large,
-                vertical = MaterialTheme.padding.large,
-            ),
-        contentAlignment = Alignment.Center,
+            .heightIn(max = targetMaxHeight),
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Surface(
-                modifier = Modifier.size(56.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        // 紧凑顶栏：标题 + 版本胶囊 + 浏览器外链
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.NewReleases,
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp),
-                        tint = MaterialTheme.colorScheme.primary,
+                Text(
+                    text = stringResource(MR.strings.update_available_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = versionName,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(MaterialTheme.padding.medium))
-
-            Text(
-                text = stringResource(MR.strings.update_check_notification_update_available),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                textAlign = TextAlign.Center,
-            )
-
-            Spacer(modifier = Modifier.height(MaterialTheme.padding.small))
-
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-            ) {
-                Text(
-                    text = versionName,
-                    modifier = Modifier.padding(
-                        horizontal = MaterialTheme.padding.medium,
-                        vertical = MaterialTheme.padding.extraSmall,
-                    ),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+            IconButton(onClick = onOpenInBrowser) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = stringResource(MR.strings.update_check_open),
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        // 无嵌套正文区，底部在可继续下滑时显示柔和渐隐遮罩
+        if (trimmedNotes.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .padding(bottom = 16.dp),
+                ) {
+                    MarkdownRender(
+                        content = trimmedNotes,
+                        flavour = remember { GFMFlavourDescriptor() },
+                        dimens = markdownDimens(tableCellWidth = 120.dp),
+                    )
+                }
+
+                if (scrollState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, sheetContainerColor),
+                                ),
+                            ),
+                    )
+                }
+            }
+        } else {
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        )
+
+        // 底栏固定操作区：空闲态为全宽主按钮 + 轻量次级动作，下载态原位切为进度条 + 停止
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (progress != null && progress != AppUpdateProgress.Ready && progress != AppUpdateProgress.Installing) {
+                UpdateProgressBlock(progress = progress)
+            }
+
+            if (busy) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(text = stringResource(MR.strings.update_download_stop))
+                }
+            } else {
+                if (primaryLabel != null) {
+                    Button(
+                        onClick = onPrimary,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = primaryLabel)
+                    }
+                }
+                if (showPromptActions && onSkipVersion != null && onDisablePrompt != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = onSkipVersion) {
+                            Text(
+                                text = stringResource(MR.strings.update_available_skip_version),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = onDisablePrompt) {
+                            Text(
+                                text = stringResource(MR.strings.update_available_disable),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -284,27 +327,34 @@ private fun UpdateHeader(
 
 @PreviewLightDark
 @Composable
-private fun NewUpdateScreenPreview() {
+private fun UpdateSheetContentPreview() {
     TachiyomiPreviewTheme {
         Surface {
-            NewUpdateContent(
-                versionName = "v0.99.9",
+            UpdateSheetContent(
+                versionName = "v2.4.6",
                 changelogInfo = """
-                    ## 装之前先备份
+                    > 简化更新弹窗为贴底抽屉，整理「关于」页结构。
 
-                    这一版不能直接覆盖安装，需要先卸载再重装。
+                    ## 更新内容
 
-                    | 步骤 | 操作 |
+                    - **底部抽屉更新弹窗** —— 启动提示、更新日志与下载进度合三为一。
+                    - **关于页整理** —— 分组更清晰，新增 Mienna 电脑版入口。
+
+                    ---
+
+                    ## 下载哪个包
+
+                    | 文件 | 用途 |
                     | --- | --- |
-                    | 1 | 设置 → 数据与存储 → 创建备份 |
-                    | 2 | 卸载旧版 |
-                    | 3 | 安装新版 |
-                    | 4 | 从备份恢复 |
+                    | `arm64-v8a` | 手机 / 平板 |
                 """.trimIndent(),
+                progress = null,
+                showPromptActions = true,
+                onPrimary = {},
+                onCancel = {},
                 onOpenInBrowser = {},
-                downloading = false,
-                onDownload = {},
-                onRejectUpdate = {},
+                onSkipVersion = {},
+                onDisablePrompt = {},
             )
         }
     }

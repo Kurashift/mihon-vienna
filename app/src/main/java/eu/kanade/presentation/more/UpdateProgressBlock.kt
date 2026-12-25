@@ -17,11 +17,7 @@ import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 
 /**
- * The one place an update's state is turned into words.
- *
- * Two surfaces offer the download — the start-up prompt and the release-notes dialog — and they
- * have to agree on what "downloading", "needs permission" and "this package is older than what you
- * have" look like. Keeping the rendering here is what stops the two from drifting apart.
+ * Renders the in-app update download/install state inside [UpdateBottomSheet].
  */
 @Composable
 internal fun UpdateProgressBlock(progress: AppUpdateProgress, modifier: Modifier = Modifier) {
@@ -29,9 +25,6 @@ internal fun UpdateProgressBlock(progress: AppUpdateProgress, modifier: Modifier
     Column(modifier = modifier.fillMaxWidth()) {
         when (progress) {
             is AppUpdateProgress.Downloading -> {
-                Spacer(Modifier.height(12.dp))
-                // An unknown total (no Content-Length) falls back to an indeterminate bar rather
-                // than a bar that sits at 0 and looks stuck.
                 if (progress.total > 0) {
                     LinearProgressIndicator(
                         progress = { (progress.downloaded.toFloat() / progress.total).coerceIn(0f, 1f) },
@@ -51,12 +44,13 @@ internal fun UpdateProgressBlock(progress: AppUpdateProgress, modifier: Modifier
                     } else {
                         Formatter.formatShortFileSize(context, progress.downloaded)
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             AppUpdateProgress.Verifying -> {
-                Spacer(Modifier.height(12.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = stringResource(MR.strings.update_download_verifying),
                     style = MaterialTheme.typography.labelSmall,
@@ -64,7 +58,6 @@ internal fun UpdateProgressBlock(progress: AppUpdateProgress, modifier: Modifier
                 )
             }
             AppUpdateProgress.NeedsPermission -> {
-                Spacer(Modifier.height(12.dp))
                 Text(
                     text = stringResource(MR.strings.update_install_permission),
                     style = MaterialTheme.typography.bodySmall,
@@ -72,7 +65,6 @@ internal fun UpdateProgressBlock(progress: AppUpdateProgress, modifier: Modifier
                 )
             }
             is AppUpdateProgress.Downgrade -> {
-                Spacer(Modifier.height(12.dp))
                 Text(
                     text = stringResource(
                         MR.strings.update_install_downgrade,
@@ -84,9 +76,6 @@ internal fun UpdateProgressBlock(progress: AppUpdateProgress, modifier: Modifier
                 )
             }
             is AppUpdateProgress.Failed -> {
-                Spacer(Modifier.height(12.dp))
-                // The transport's own text stays in the log: "HTTP 503" or a checksum mismatch is
-                // not something a reader can act on, and the recovery is the same either way.
                 Text(
                     text = stringResource(MR.strings.update_download_failed),
                     style = MaterialTheme.typography.bodySmall,
@@ -104,7 +93,7 @@ internal fun AppUpdateProgress?.isBusy(): Boolean =
 
 /**
  * Label for the button that starts, retries or finishes the install, or null when there is no
- * action to offer: a download in flight (the button is 取消 then) and a package older than the
+ * action to offer: a download in flight (the button is 停止下载 then) and a package older than the
  * installed build (Android cannot install it).
  */
 @Composable
