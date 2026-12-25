@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.data.mienna
 
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalListStore
+import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.manga.model.Manga
 
 // ============================================================
@@ -239,17 +241,34 @@ internal suspend fun MiennaLanServer.handleListWorks(req: HttpRequest): HttpResp
     }
 
     val asc = sortDir == "asc" || (sortDir == null && (sort == "title" || sort == "title_asc"))
+    val titleComparator = Comparator<JsonObject> { a, b ->
+        val ta = a["display_title"]?.jsonPrimitive?.content.orEmpty()
+        val tb = b["display_title"]?.jsonPrimitive?.content.orEmpty()
+        ta.compareToCaseInsensitiveNaturalOrder(tb)
+    }
     filtered = when (sort) {
-        "title", "title_asc" -> filtered.sortedBy {
-            it["display_title"]?.jsonPrimitive?.content?.lowercase().orEmpty()
-        }
-        "last_read", "recent_read_desc" -> filtered.sortedBy { it["last_read_at"]?.jsonPrimitive?.longOrNull ?: 0L }
-        "last_opened" -> filtered.sortedBy { it["last_opened_at"]?.jsonPrimitive?.longOrNull ?: 0L }
-        "finished_at" -> filtered.sortedBy { it["finished_at"]?.jsonPrimitive?.longOrNull ?: 0L }
-        "good_doujin_at" -> filtered.sortedBy { it["good_doujin_at"]?.jsonPrimitive?.longOrNull ?: 0L }
-        "flagged_at" -> filtered.sortedBy { it["flagged_at"]?.jsonPrimitive?.longOrNull ?: 0L }
-        "chapters", "chapters_desc" -> filtered.sortedBy { it["chapter_count"]?.jsonPrimitive?.longOrNull ?: 0L }
-        else -> filtered.sortedBy { it["updated_at"]?.jsonPrimitive?.longOrNull ?: 0L }
+        "title", "title_asc" -> filtered.sortedWith(titleComparator)
+        "last_read", "recent_read_desc" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["last_read_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "last_opened" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["last_opened_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "finished_at" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["finished_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "good_doujin_at" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["good_doujin_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "flagged_at" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["flagged_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "chapters", "chapters_desc" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["chapter_count"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        else -> filtered.sortedWith(
+            compareBy<JsonObject> { it["updated_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
     }.let { if (asc) it else it.reversed() }
 
     val total = filtered.size
@@ -272,7 +291,7 @@ internal suspend fun MiennaLanServer.handleWorkDetail(workId: Long): HttpRespons
     val manga = mangaRepository.getMangaByIdOrNull(workId)
         ?: return jsonError(404, "Not Found", "未找到作品 id=$workId")
     val ctx = loadLocalLibraryContext()
-    val chapters = ctx.chaptersByManga[manga.id].orEmpty().sortedBy { it.sourceOrder }
+    val chapters = ctx.chaptersByManga[manga.id].orEmpty().sortedWith(getChapterSort(manga))
     val cats = categoryRepository.getCategoriesByMangaId(manga.id).filterNot { it.isSystemCategory }
     return jsonOk(
         buildJsonObject {
@@ -289,14 +308,17 @@ internal suspend fun MiennaLanServer.handleWorkChapters(workId: Long): HttpRespo
     val manga = mangaRepository.getMangaByIdOrNull(workId)
         ?: return jsonError(404, "Not Found", "未找到作品 id=$workId")
     val ctx = loadLocalLibraryContext()
-    val chapters = ctx.chaptersByManga[manga.id].orEmpty().sortedBy { it.sourceOrder }
+    val chapters = ctx.chaptersByManga[manga.id].orEmpty().sortedWith(getChapterSort(manga))
     return jsonOk(JsonArray(chapters.map { buildChapterJson(it, manga, ctx) }))
 }
 
 internal suspend fun MiennaLanServer.handleListChaptersFlat(req: HttpRequest): HttpResponse {
     val ctx = loadLocalLibraryContext()
     val q = req.query["q"]?.trim()?.lowercase().orEmpty()
+    val status = req.query["status"]?.trim()?.lowercase().orEmpty()
     val markMode = req.query["mark_mode"]?.trim()?.lowercase().orEmpty()
+    val sort = req.query["sort"]?.trim()?.lowercase().orEmpty()
+    val sortDir = req.query["sort_dir"]?.trim()?.lowercase()
     val limit = (req.query["limit"]?.toIntOrNull() ?: 60).coerceIn(1, 500)
     val offset = (req.query["offset"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
 
@@ -329,10 +351,49 @@ internal suspend fun MiennaLanServer.handleListChaptersFlat(req: HttpRequest): H
         put("flagged", all.count { it["is_flagged"]?.jsonPrimitive?.booleanOrNull == true })
         put("favorite", 0)
     }
+
+    var filtered = all.filter { item ->
+        val isRead = item["is_read"]?.jsonPrimitive?.booleanOrNull == true
+        val readPage = item["read_page"]?.jsonPrimitive?.intOrNull ?: 0
+        when (status) {
+            "remaining", "unread" -> !isRead
+            "in_progress", "reading" -> !isRead && readPage >= 2
+            "finished", "read" -> isRead
+            else -> true
+        }
+    }
+    val asc = sortDir == "asc" || (sortDir == null && (sort == "title" || sort == "title_asc"))
+    val titleComparator = Comparator<JsonObject> { a, b ->
+        val ta = a["display_title"]?.jsonPrimitive?.content.orEmpty()
+        val tb = b["display_title"]?.jsonPrimitive?.content.orEmpty()
+        ta.compareToCaseInsensitiveNaturalOrder(tb)
+    }
+    filtered = when (sort) {
+        "title", "title_asc" -> filtered.sortedWith(titleComparator)
+        "last_read", "recent_read_desc" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["last_read_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "last_opened" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["last_opened_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "finished_at" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["marked_read_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "good_doujin_at" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["good_doujin_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        "flagged_at" -> filtered.sortedWith(
+            compareBy<JsonObject> { it["flagged_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+        else -> filtered.sortedWith(
+            compareBy<JsonObject> { it["updated_at"]?.jsonPrimitive?.longOrNull ?: 0L }.then(titleComparator),
+        )
+    }.let { if (asc) it else it.reversed() }
+
     return jsonOk(
         buildJsonObject {
-            put("items", JsonArray(all.drop(offset).take(limit)))
-            put("total", all.size)
+            put("items", JsonArray(filtered.drop(offset).take(limit)))
+            put("total", filtered.size)
             put("counts", counts)
         },
     )

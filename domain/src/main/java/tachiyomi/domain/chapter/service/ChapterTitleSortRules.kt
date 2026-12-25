@@ -8,7 +8,8 @@ import java.math.BigInteger
  */
 internal object ChapterTitleSortRules {
 
-    fun sortKey(title: String): String {
+    fun sortKey(rawTitle: String): String {
+        val title = normalizeFullwidthDigits(rawTitle)
         val candidates = markerPatterns
             .flatMap { pattern ->
                 pattern.regex.findAll(title)
@@ -27,6 +28,17 @@ internal object ChapterTitleSortRules {
             prefix = prefix.dropLast(1)
         }
         return insertSubtitleZeroHalf(prefix) + marker.sortToken
+    }
+
+    private fun normalizeFullwidthDigits(title: String): String {
+        if (title.none { it in '\uFF10'..'\uFF19' }) return title
+        val sb = StringBuilder(title.length)
+        for (ch in title) {
+            sb.append(
+                if (ch in '\uFF10'..'\uFF19') ('0'.code + (ch.code - 0xFF10)).toChar() else ch,
+            )
+        }
+        return sb.toString()
     }
 
     private fun unnumberedTitleKey(title: String): String {
