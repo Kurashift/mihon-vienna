@@ -195,7 +195,7 @@ Windows 桌面端姊妹项目：[Mienna](https://github.com/Kurashift/Mienna-pc)
 ## 反馈与支持
 
 如果 Mihon Vienna 帮到了你，点个 **Star** 就是最大的更新动力。  
-遇到闪退、奇怪的排序，或者有顺手的交互想法，欢迎直接来 [Issues](https://github.com/Kurashift/mihon-vienna/issues) 说话——不用拘泥格式，能看懂就行。
+遇到闪退、奇怪的排序，或者有顺手的交互想法，欢迎直接来 [Issues](https://github.com/Kurashift/mihon-vienna/issues) 反馈。
 
 ## 免责声明
 
