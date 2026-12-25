@@ -124,8 +124,11 @@ class LocalChapterTransferService(
         /** Listed fine, but nothing inside is a book or a supported archive. */
         NoContent,
 
-        /** The folder is the local library, so importing it would copy the library onto itself. */
+        /** The folder is the local library itself or lives inside it. */
         InsideLibrary,
+
+        /** The folder is an ancestor of the local library (for example, the storage root). */
+        ContainsLibrary,
     }
 
     /**
@@ -149,11 +152,11 @@ class LocalChapterTransferService(
             )
         val displayName = file.name.orEmpty().ifBlank { uri.lastPathSegment.orEmpty() }
 
-        // The local source already reads that folder in place, so importing it would copy the
-        // library onto itself. Reported rather than silently skipped: the user picked this path
-        // deliberately and needs to know why it did nothing.
-        if (overlapsLocalLibrary(file)) {
-            return@withContext SourceInspection(displayName, rejection = SourceRejection.InsideLibrary)
+        // The local source already reads the library folder in place, while picking one of its
+        // ancestors would either copy the library onto itself or confuse the storage root with a
+        // separate comic folder. Keep the two cases distinct so the error points at the right fix.
+        libraryOverlapRejection(file)?.let { rejection ->
+            return@withContext SourceInspection(displayName, rejection = rejection)
         }
 
         // A provider can decline to list a folder it will not grant access to. Treating that as
@@ -192,24 +195,27 @@ class LocalChapterTransferService(
     }
 
     /**
-     * Whether [file] is the local library folder or one of its ancestors.
-     *
-     * Importing either copies the library onto itself, which the picker never means: the local
-     * source already indexes that folder in place. A folder *inside* the library is refused too,
-     * because its contents are already local manga — importing one would only add a duplicate.
+     * Classifies how [file] overlaps the local library, if at all.
      *
      * Comparison is by document-id segments and only within one provider. Document ids are
      * provider-defined, and cloud providers often use ids without separators; those collapse to a
      * single segment, so the check degrades to exact equality instead of guessing at a prefix.
      */
-    private fun overlapsLocalLibrary(file: UniFile): Boolean {
+    private fun libraryOverlapRejection(file: UniFile): SourceRejection? {
         val picked = documentSegments(file.uri)
         val library = listOfNotNull(
             documentSegments(fileSystem.getBaseDirectory()?.uri),
             documentSegments(fileSystem.getBaseDirectoryIdentityUri()?.toUri()),
         )
-        return library.any { overlapsPath(it, picked) }
+        val rejections = library.mapNotNull { classifyLibraryOverlap(library = it, picked = picked) }
+        return when {
+            SourceRejection.InsideLibrary in rejections -> SourceRejection.InsideLibrary
+            SourceRejection.ContainsLibrary in rejections -> SourceRejection.ContainsLibrary
+            else -> null
+        }
     }
+
+    private fun overlapsLocalLibrary(file: UniFile): Boolean = libraryOverlapRejection(file) != null
 
     /**
      * Document id split into path segments, or null when [uri] is not a document URI.
@@ -231,18 +237,26 @@ class LocalChapterTransferService(
     }
 
     /**
-     * True when the two document-id segment paths contain one another.
-     *
-     * Both directions count as a clash: picking the library folder would copy the library onto
-     * itself, and picking something inside it would re-import works the local source already
-     * reads in place. Either way the pick is refused rather than silently duplicated.
+     * Distinguishes picking the library itself or a folder inside it from picking one of its
+     * ancestors (such as the storage root when the user mistakenly pointed storage at a comic
+     * folder).
      */
-    internal fun overlapsPath(a: List<String>?, b: List<String>?): Boolean {
-        if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
-        val shorter = if (a.size <= b.size) a else b
-        val longer = if (a.size <= b.size) b else a
-        return longer.subList(0, shorter.size) == shorter
+    internal fun classifyLibraryOverlap(library: List<String>?, picked: List<String>?): SourceRejection? {
+        if (library.isNullOrEmpty() || picked.isNullOrEmpty()) return null
+        return when {
+            picked.size >= library.size && picked.subList(0, library.size) == library ->
+                SourceRejection.InsideLibrary
+            picked.size < library.size && library.subList(0, picked.size) == picked ->
+                SourceRejection.ContainsLibrary
+            else -> null
+        }
     }
+
+    /**
+     * True when the two document-id segment paths contain one another.
+     */
+    internal fun overlapsPath(a: List<String>?, b: List<String>?): Boolean =
+        classifyLibraryOverlap(library = a, picked = b) != null
 
     suspend fun moveChapters(
         chapters: List<Chapter>,

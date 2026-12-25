@@ -1,0 +1,19 @@
+name: 报个 Bug
+description: 遇到闪退、卡顿或显示异常，直接说现象就行
+labels:
+  - bug
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 遇到了什么问题
+      placeholder: 简单说说在哪个页面、点了什么之后出了问题
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图或补充（选填）
+      placeholder: 可以直接粘贴截图，或者补充更多细节
+    validations:
+      required: false

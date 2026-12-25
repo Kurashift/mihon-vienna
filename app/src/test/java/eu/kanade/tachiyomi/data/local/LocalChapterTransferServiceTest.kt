@@ -146,6 +146,31 @@ class LocalChapterTransferServiceTest {
     }
 
     @Test
+    fun `classifyLibraryOverlap distinguishes library contents from ancestor folders`() {
+        val library = listOf("primary:Comics", "local")
+        assertEquals(
+            LocalChapterTransferService.SourceRejection.InsideLibrary,
+            service.classifyLibraryOverlap(library = library, picked = listOf("primary:Comics", "local")),
+        )
+        assertEquals(
+            LocalChapterTransferService.SourceRejection.InsideLibrary,
+            service.classifyLibraryOverlap(library = library, picked = listOf("primary:Comics", "local", "Author")),
+        )
+        assertEquals(
+            LocalChapterTransferService.SourceRejection.ContainsLibrary,
+            service.classifyLibraryOverlap(library = library, picked = listOf("primary:Comics")),
+        )
+        assertNull(
+            service.classifyLibraryOverlap(library = library, picked = listOf("primary:Comics", "downloads")),
+        )
+        assertNull(
+            service.classifyLibraryOverlap(library = library, picked = listOf("primary:Comics", "local2")),
+        )
+        assertNull(service.classifyLibraryOverlap(library = null, picked = listOf("primary:Comics")))
+        assertNull(service.classifyLibraryOverlap(library = library, picked = null))
+    }
+
+    @Test
     fun `a sibling folder does not clash`() {
         assertFalse(
             service.overlapsPath(

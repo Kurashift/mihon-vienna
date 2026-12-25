@@ -1015,5 +1015,7 @@ private fun LocalChapterTransferService.SourceRejection.reasonText(): String {
             stringResource(MR.strings.local_import_reject_no_content)
         LocalChapterTransferService.SourceRejection.InsideLibrary ->
             stringResource(MR.strings.local_import_reject_inside_library)
+        LocalChapterTransferService.SourceRejection.ContainsLibrary ->
+            stringResource(MR.strings.local_import_reject_contains_library)
     }
 }

@@ -70,6 +70,12 @@ object SettingsStorageScreen : SearchableSettings {
     ): List<Preference> {
         val context = LocalContext.current
         val pickStorageLocation = SettingsDataScreen.storageLocationPicker(storagePreferences.baseStorageDirectory)
+        val storageFolderName = SettingsDataScreen.storageLocationFolderName(storagePreferences.baseStorageDirectory)
+        val storageLocationInfo = if (storageFolderName != null) {
+            stringResource(MR.strings.pref_storage_location_info_with_path, storageFolderName)
+        } else {
+            stringResource(MR.strings.pref_storage_location_info)
+        }
 
         return listOf(
             Preference.PreferenceItem.TextPreference(
@@ -83,7 +89,7 @@ object SettingsStorageScreen : SearchableSettings {
                     }
                 },
             ),
-            Preference.PreferenceItem.InfoPreference(stringResource(MR.strings.pref_storage_location_info)),
+            Preference.PreferenceItem.InfoPreference(storageLocationInfo),
         )
     }
 

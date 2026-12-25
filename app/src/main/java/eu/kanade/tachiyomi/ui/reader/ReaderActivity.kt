@@ -1419,7 +1419,8 @@ class ReaderActivity : BaseActivity() {
     private fun loadNextChapter() {
         lifecycleScope.launch {
             viewModel.loadNextChapter()
-            moveToPageIndex(0)
+            val targetIndex = viewModel.state.value.currentChapter?.requestedPage?.coerceAtLeast(0) ?: 0
+            moveToPageIndex(targetIndex)
         }
     }
 
@@ -1430,7 +1431,8 @@ class ReaderActivity : BaseActivity() {
     private fun loadPreviousChapter() {
         lifecycleScope.launch {
             viewModel.loadPreviousChapter()
-            moveToPageIndex(0)
+            val targetIndex = viewModel.state.value.currentChapter?.requestedPage?.coerceAtLeast(0) ?: 0
+            moveToPageIndex(targetIndex)
         }
     }
 

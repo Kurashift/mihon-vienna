@@ -408,7 +408,7 @@
     <string name="logout_success">你已登出</string>
     <string name="logout">登出</string>
     <string name="last_used_source">最近使用</string>
-    <string name="local_source_help_guide">本機來源指南</string>
+    <string name="local_source_help_guide">本機書櫃指南</string>
     <string name="information_webview_outdated">請更新 WebView 應用程式以獲得更好的相容性</string>
     <string name="information_webview_required">應用程式運作需要 WebView</string>
     <string name="action_select_inverse">反向選擇</string>
@@ -555,7 +555,7 @@
     <string name="audio_categories">分類</string>
     <string name="audio_playlist">播放佇列</string>
     <string name="audio_playlist_empty">佇列還是空的</string>
-    <string name="audio_playlist_empty_hint">佇列為空。在作品頁把音軌加入佇列吧</string>
+    <string name="audio_playlist_empty_hint">佇列為空，可在作品頁加入音軌</string>
     <string name="audio_playlist_remove">移出佇列</string>
     <string name="audio_playlist_remove_work">整部移出佇列</string>
     <string name="audio_playlist_work_tracks">%1$d 首</string>
@@ -602,7 +602,7 @@
     <string name="audio_account_password_hint">至少 5 個字元</string>
     <string name="audio_account_password_mismatch">兩次輸入的密碼不一致</string>
     <string name="audio_account_password_changed">密碼已修改</string>
-    <string name="audio_account_action_failed">操作沒有成功，請再試一次</string>
+    <string name="audio_account_action_failed">操作失敗，請重試</string>
     <string name="audio_account_load_failed">帳號資訊載入失敗</string>
     <string name="audio_account_guest_hint">訪客帳號不能修改密碼或綁定電子郵件</string>
     <string name="audio_backend">線路</string>
@@ -624,7 +624,7 @@
     <string name="audio_favorite_remove_selected_confirm">取消收藏選取的 %1$d 部作品？</string>
     <string name="audio_subtitle">字幕</string>
     <string name="audio_subtitle_loading">正在載入字幕…</string>
-    <string name="audio_subtitle_unavailable">這條音軌沒有隨附字幕</string>
+    <string name="audio_subtitle_unavailable">暫無字幕</string>
     <string name="audio_subtitle_error">字幕載入失敗 · 點此重試</string>
     <string name="audio_subtitle_empty">字幕內容為空 · 點此重試</string>
     <string name="audio_rewind">後退 10 秒</string>
@@ -714,7 +714,7 @@
     <string name="date_axis_full_good_doujin">珍藏時間</string>
     <string name="local_invalid_format">無效的篇目格式</string>
     <string name="local_single_chapter">單篇</string>
-    <string name="action_display_local_badge">本機來源</string>
+    <string name="action_display_local_badge">本機書櫃</string>
     <string name="information_empty_category_dialog">你目前沒有任何類別</string>
     <string name="error_sharing_cover">分享封面時發生錯誤</string>
     <string name="error_saving_cover">儲存封面時發生錯誤</string>
@@ -968,7 +968,8 @@
     <string name="action_bar_up_description">向上瀏覽</string>
     <string name="action_bar_home">回到清單</string>
     <string name="pref_storage_location">儲存位置</string>
-    <string name="pref_storage_location_info">供自動備份、篇目下載和本機來源使用</string>
+    <string name="pref_storage_location_info">存放備份、下載與本機書櫃（本機書櫃位於所選目錄的 local 子資料夾內）。</string>
+    <string name="pref_storage_location_info_with_path">存放備份、下載與本機書櫃（本機書櫃位於 %1$s/local）。</string>
     <string name="onboarding_storage_action_select">選擇資料夾</string>
     <string name="pref_onboarding_guide">新手上路精靈</string>
     <string name="onboarding_guides_new_user">初探 %s？我們建議你參考入門指南</string>
@@ -987,7 +988,7 @@
     <string name="onboarding_action_next">下一步</string>
     <string name="onboarding_description">讓我們先設定一些東西，隨後你隨時可至設定中變更這些選項</string>
     <string name="no_location_set">未設定儲存位置</string>
-    <string name="onboarding_storage_info">選擇一個資料夾供 %1$s 存放下載篇目、備份檔等。\n\n建議使用專用的資料夾。\n\n已選資料夾：%2$s</string>
+    <string name="onboarding_storage_info">選一個空資料夾存放 %1$s 資料（下載、備份和本機書櫃）。\n\n已選：%2$s</string>
     <string name="onboarding_permission_notifications">通知權限</string>
     <string name="onboarding_permission_install_apps">安裝應用程式權限</string>
     <string name="onboarding_permission_ignore_battery_opts_description">避免中斷書櫃更新、篇目下載和還原備份等較為費時的作業</string>
@@ -1160,7 +1161,7 @@
     <string name="action_read_range_after">此篇之後</string>
     <string name="action_delete_all_chapters">刪除該合集</string>
 
-    <string name="local_delete_warning">檔案會從磁碟上直接刪除，不會進入資源回收筒，無法復原。</string>
+    <string name="local_delete_warning">將永久刪除本機檔案，無法復原。</string>
     <string name="local_delete_collection_title">刪除合集本機檔案？</string>
     <string name="local_delete_chapter_title">刪除篇目本機檔案？</string>
     <string name="local_delete_empty_folders">一併刪除空資料夾</string>
@@ -1192,6 +1193,10 @@
     <string name="more_section_library">書櫃與清單</string>
     <string name="more_categories">書櫃分類</string>
     <string name="more_section_settings">設定</string>
+    <string name="about_section_version">版本與更新</string>
+    <string name="about_section_project">專案與支援</string>
+    <string name="about_mienna_pc">Mienna 電腦版</string>
+    <string name="about_feedback">回報問題</string>
     <string name="sort_by_custom">自訂</string>
     <string name="sort_by_name">依名稱</string>
     <string name="action_mark_following_as_read">標記之後篇目為已讀</string>
@@ -1325,7 +1330,7 @@
     <string name="action_play">播放</string>
     <string name="audio_playlist_remove_selected_confirm">從佇列移除選取的 %1$d 首音軌？</string>
     <string name="local_chapter_covers">本機短篇封面</string>
-    <string name="local_chapter_covers_summary">將每個本機篇目的第一張圖片顯示為持久快取縮圖</string>
+    <string name="local_chapter_covers_summary">用各篇首頁產生縮圖</string>
     <string name="local_chapter_covers_grid">本機詳情頁使用封面格狀</string>
     <string name="local_chapter_covers_grid_summary">預設開啟；關閉後使用篇目清單並支援拖曳排序</string>
     <string name="chapter_layout_list">清單</string>
@@ -1337,7 +1342,7 @@
     <string name="local_chapter_covers_failed">封面產生失敗</string>
     <string name="local_chapter_covers_cancel">取消產生封面</string>
     <string name="local_chapter_covers_clear">清空已產生封面</string>
-    <string name="local_chapter_covers_clear_confirm">刪除全部已產生的縮圖？不會改動 CBZ 檔案、本機書櫃資料與閱讀進度。</string>
+    <string name="local_chapter_covers_clear_confirm">刪除全部縮圖？不影響漫畫檔案與閱讀進度。</string>
     <string name="local_chapter_covers_cleared">已清理 %1$d 張封面</string>
     <string name="local_read_review_title">已讀完篇目</string>
     <string name="local_read_review_empty">還沒有標為已讀完的本機篇目</string>
@@ -1345,14 +1350,15 @@
     <string name="local_import_select_folder">選擇資料夾</string>
     <string name="local_import_select_file">選擇檔案</string>
     <string name="local_import_work_count">%1$d 篇</string>
-    <string name="local_import_ignored_groups">已略過 %1$d 個無法辨識為合集的第一層資料夾</string>
+    <string name="local_import_ignored_groups">已略過 %1$d 個無法辨識的資料夾</string>
     <string name="local_import_rejected_entry">· %1$s：%2$s</string>
-    <string name="local_import_reject_unreadable">無法讀取，可能是權限不足或系統限制的目錄</string>
-    <string name="local_import_reject_no_content">沒有找到可匯入的作品、壓縮檔、EPUB 或 PDF</string>
-    <string name="local_import_reject_inside_library">這個目錄就是本機書櫃本身，無需匯入</string>
-    <string name="local_import_name_collision">有 %1$d 組資料夾名稱在目標目錄中會重複，請先調整名稱</string>
-    <string name="local_import_blank_name">有無法作為合集名稱的空白資料夾，請先調整名稱</string>
-    <string name="local_import_ambiguous_name">已有合集名稱存在歧義，請先在本機書櫃中整理同名合集</string>
+    <string name="local_import_reject_unreadable">無權存取此目錄</string>
+    <string name="local_import_reject_no_content">找不到可匯入的漫畫</string>
+    <string name="local_import_reject_inside_library">已在本機書櫃內，無需匯入</string>
+    <string name="local_import_reject_contains_library">包含目前本機書櫃，請先改選空的儲存位置</string>
+    <string name="local_import_name_collision">有 %1$d 組名稱衝突，請修改</string>
+    <string name="local_import_blank_name">存在空白名稱，請修改</string>
+    <string name="local_import_ambiguous_name">本機書櫃中已有同名合集，請先整理</string>
     <string name="local_import_current_collection">匯入至：%1$s</string>
     <string name="local_import_section_settings">匯入選項</string>
     <string name="local_import_output_cbz">將篇目資料夾封裝為 CBZ</string>
@@ -1369,7 +1375,7 @@
     <string name="local_import_collection_name">合集名稱</string>
     <string name="local_import_state_reused">沿用</string>
     <string name="local_import_state_new">新增</string>
-    <string name="local_import_state_ambiguous">名稱有歧義</string>
+    <string name="local_import_state_ambiguous">重名</string>
     <string name="local_move_selected_count">已選擇 %1$d 個篇目</string>
     <string name="local_move_progress">%1$d/%2$d：%3$s</string>
     <string name="action_move_start">開始移動</string>
@@ -1432,7 +1438,7 @@
     <string name="audio_downloads_summary">共 %1$d 部 · %2$s</string>
     <string name="audio_downloads_work_stats">已下 %1$d/%2$d 曲 · %3$s</string>
     <string name="audio_downloads_work_stats_only">已下 %1$d 曲 · %2$s</string>
-    <string name="audio_downloads_empty_downloaded">還沒有已下載的音聲</string>
+    <string name="audio_downloads_empty_downloaded">還沒有已下載的 ASMR</string>
     <string name="audio_downloads_empty_active">目前沒有下載中的任務</string>
     <string name="audio_downloads_verify_local">核對本地檔案</string>
     <string name="audio_downloads_verify_done">已核對本地檔案：%1$d 部作品</string>
@@ -1484,7 +1490,7 @@
     <string name="mienna_tab_lan">區域網路</string>
     <string name="mienna_status_synced">已同步</string>
     <string name="mienna_status_pending">待同步</string>
-    <string name="mienna_status_pending_hint">本機變更等待自動推送</string>
+    <string name="mienna_status_pending_hint">有變更等待同步</string>
     <string name="mienna_status_error">同步異常</string>
     <string name="mienna_room_devices">雲端裝置快照</string>
     <string name="mienna_device_self">本機</string>
@@ -1548,6 +1554,17 @@
     <string name="mienna_link_desktop_releases">下載桌面端</string>
     <string name="mienna_link_relay_guide">雲端同步服務部署</string>
     <string name="mienna_download_desktop_hint">還沒有桌面端？下載 Mienna</string>
+    <string name="mienna_status_checking">正在偵測連線…</string>
+    <string name="mienna_status_offline">未上線 · 請在電腦端開啟共享</string>
+    <string name="mienna_status_offline_no_wifi">未連線 Wi-Fi · 請與電腦連同一區域網路</string>
+    <string name="mienna_status_offline_timeout">連線逾時 · 請檢查同 Wi-Fi 或電腦防火牆</string>
+    <string name="mienna_status_offline_unauthorized">配對已失效 · 請重新掃碼</string>
+    <string name="mienna_status_offline_forbidden">連線遭拒 · 請確認未走代理</string>
+    <string name="mienna_status_offline_interrupted">連線中斷 · 請重試</string>
+    <string name="mienna_status_offline_unreachable">無法存取電腦位址 · 請確認同 Wi-Fi</string>
+    <string name="mienna_status_offline_invalid_host">電腦位址無效 · 請重新配對</string>
+    <string name="mienna_share_waiting">等待連線 · %1$s</string>
+    <string name="mienna_probe_refresh">重新偵測連線</string>
     <string name="mienna_manual_lan_connect">手動連線電腦</string>
     <string name="mienna_not_configured">未設定</string>
     <string name="mienna_cloud_snapshots_subtitle">僅清理雲端中轉快取，不影響本機資料</string>

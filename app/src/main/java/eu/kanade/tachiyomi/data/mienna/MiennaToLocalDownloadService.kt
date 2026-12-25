@@ -343,7 +343,7 @@ class MiennaToLocalDownloadService(
         } catch (e: Exception) {
             logcat(LogPriority.WARN, e) { "保存电脑篇目到本地藏库失败: ${ch.url}" }
             tempFile?.delete()
-            val msg = e.message?.takeIf { it.isNotBlank() } ?: "下载失败"
+            val msg = MiennaLanError.toUserMessage(e)
             setState(ch.id, MiennaLocalSaveState.Error(msg))
             _events.emit(MiennaLocalSaveEvent(0, 0, 1, msg))
         }

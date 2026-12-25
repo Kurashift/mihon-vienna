@@ -397,6 +397,11 @@ internal suspend fun MiennaSyncService.syncViaWebdavRelayImpl(): MiennaSyncRepor
                 clearPendingChangesIfUnchanged(dirtyGenAtStart)
                 report
             }
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            val friendly = MiennaLanError.classifyWebdavError(err)
+            throw IOException(friendly, err)
         } finally {
             setActiveSyncChannel(null)
         }

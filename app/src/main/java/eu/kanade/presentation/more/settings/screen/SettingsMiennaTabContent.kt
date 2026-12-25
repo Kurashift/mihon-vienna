@@ -86,6 +86,7 @@ import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.util.LocalBackPress
 import eu.kanade.presentation.util.relativeTimeSpanString
 import eu.kanade.tachiyomi.data.mienna.CloudDeviceItem
+import eu.kanade.tachiyomi.data.mienna.MiennaLanFailureKind
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
 import eu.kanade.tachiyomi.data.mienna.MiennaLanShareService
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
@@ -486,6 +487,7 @@ internal fun CloudSyncTabContent(
 internal fun LanSyncTabContent(
     isPaired: Boolean,
     lanOnline: Boolean,
+    lanFailureKind: MiennaLanFailureKind?,
     isCheckingLan: Boolean,
     deviceName: String,
     baseUrl: String,
@@ -542,13 +544,29 @@ internal fun LanSyncTabContent(
                                 Text(
                                     text = when {
                                         isCheckingLan -> stringResource(MR.strings.mienna_status_checking)
-                                        !lanOnline -> stringResource(MR.strings.mienna_status_offline)
+                                        !lanOnline -> when (lanFailureKind) {
+                                            MiennaLanFailureKind.NO_WIFI ->
+                                                stringResource(MR.strings.mienna_status_offline_no_wifi)
+                                            MiennaLanFailureKind.TIMEOUT ->
+                                                stringResource(MR.strings.mienna_status_offline_timeout)
+                                            MiennaLanFailureKind.UNAUTHORIZED ->
+                                                stringResource(MR.strings.mienna_status_offline_unauthorized)
+                                            MiennaLanFailureKind.FORBIDDEN_NETWORK ->
+                                                stringResource(MR.strings.mienna_status_offline_forbidden)
+                                            MiennaLanFailureKind.STREAM_INTERRUPTED ->
+                                                stringResource(MR.strings.mienna_status_offline_interrupted)
+                                            MiennaLanFailureKind.NO_ROUTE ->
+                                                stringResource(MR.strings.mienna_status_offline_unreachable)
+                                            MiennaLanFailureKind.INVALID_HOST ->
+                                                stringResource(MR.strings.mienna_status_offline_invalid_host)
+                                            else -> stringResource(MR.strings.mienna_status_offline)
+                                        }
                                         lastSyncAt > 0L -> relativeTimeSpanString(lastSyncAt)
                                         else -> baseUrl
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }

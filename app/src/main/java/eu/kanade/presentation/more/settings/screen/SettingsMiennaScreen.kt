@@ -92,6 +92,9 @@ import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.util.LocalBackPress
 import eu.kanade.presentation.util.relativeTimeSpanString
 import eu.kanade.tachiyomi.data.mienna.CloudDeviceItem
+import eu.kanade.tachiyomi.data.mienna.MiennaLanError
+import eu.kanade.tachiyomi.data.mienna.MiennaLanFailureKind
+import eu.kanade.tachiyomi.data.mienna.MiennaLanProbeResult
 import eu.kanade.tachiyomi.data.mienna.MiennaLanServer
 import eu.kanade.tachiyomi.data.mienna.MiennaLanShareService
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
@@ -192,7 +195,10 @@ object SettingsMiennaScreen : SearchableSettings {
         }
         var isTestingLan by remember { mutableStateOf(false) }
         var isProbingLan by remember(isLanPaired, baseUrl, bearerToken) { mutableStateOf(isLanPaired) }
-        var lanOnline by remember(isLanPaired, baseUrl, bearerToken) { mutableStateOf(false) }
+        var lanProbe by remember(isLanPaired, baseUrl, bearerToken) {
+            mutableStateOf<MiennaLanProbeResult?>(null)
+        }
+        val lanOnline = lanProbe?.online == true
         var showLanPairDialog by remember { mutableStateOf(false) }
         var showCloudCodeDialog by remember { mutableStateOf(false) }
         var showQrScanner by remember { mutableStateOf(false) }
@@ -222,12 +228,19 @@ object SettingsMiennaScreen : SearchableSettings {
         fun runProbeLan() {
             if (!preferences.isConfigured()) {
                 isProbingLan = false
-                lanOnline = false
+                lanProbe = null
                 return
             }
             scope.launch {
                 isProbingLan = true
-                lanOnline = runCatching { syncService.probeLanReachable() }.getOrDefault(false)
+                lanProbe = runCatching { syncService.probeLanStatus() }.getOrElse { err ->
+                    val kind = MiennaLanError.classifySingle(err)
+                    MiennaLanProbeResult(
+                        online = false,
+                        failureKind = kind,
+                        detailMessage = MiennaLanError.toUserMessage(err),
+                    )
+                }
                 isProbingLan = false
             }
         }
@@ -239,15 +252,21 @@ object SettingsMiennaScreen : SearchableSettings {
                 isProbingLan = true
                 runCatching { syncService.verifyPair() }
                     .onSuccess { res ->
-                        lanOnline = true
+                        lanProbe = MiennaLanProbeResult.ONLINE
                         context.toast(context.stringResource(MR.strings.mienna_connected_to, res.deviceName))
                     }
                     .onFailure { err ->
-                        lanOnline = false
+                        val kind = MiennaLanError.classifySingle(err)
+                        val friendly = MiennaLanError.toUserMessage(err)
+                        lanProbe = MiennaLanProbeResult(
+                            online = false,
+                            failureKind = kind,
+                            detailMessage = friendly,
+                        )
                         context.toast(
                             context.stringResource(
                                 MR.strings.mienna_connection_failed,
-                                err.message ?: err.javaClass.simpleName,
+                                friendly,
                             ),
                         )
                     }
@@ -261,7 +280,7 @@ object SettingsMiennaScreen : SearchableSettings {
             scope.launch {
                 runCatching { syncService.syncBidirectional(fullResync = fullResync) }
                     .onSuccess { report ->
-                        lanOnline = true
+                        lanProbe = MiennaLanProbeResult.ONLINE
                         val pushed =
                             report.pushedWorksApplied + report.pushedChaptersApplied + report.pushedMarksApplied
                         val pulled =
@@ -269,10 +288,19 @@ object SettingsMiennaScreen : SearchableSettings {
                         context.toast(context.stringResource(MR.strings.mienna_sync_done, pushed, pulled))
                     }
                     .onFailure { err ->
+                        val kind = MiennaLanError.classifySingle(err)
+                        val friendly = MiennaLanError.toUserMessage(err)
+                        if (kind != MiennaLanFailureKind.SERVER_ERROR) {
+                            lanProbe = MiennaLanProbeResult(
+                                online = false,
+                                failureKind = kind,
+                                detailMessage = friendly,
+                            )
+                        }
                         context.toast(
                             context.stringResource(
                                 MR.strings.mienna_sync_failed,
-                                err.message ?: err.javaClass.simpleName,
+                                friendly,
                             ),
                         )
                     }
@@ -321,7 +349,7 @@ object SettingsMiennaScreen : SearchableSettings {
                 runProbeLan()
             } else {
                 isProbingLan = false
-                lanOnline = false
+                lanProbe = null
             }
         }
 
@@ -405,6 +433,7 @@ object SettingsMiennaScreen : SearchableSettings {
                         SyncTab.LAN -> LanSyncTabContent(
                             isPaired = isLanPaired,
                             lanOnline = lanOnline,
+                            lanFailureKind = lanProbe?.failureKind,
                             isCheckingLan = isProbingLan || isTestingLan,
                             deviceName = deviceName.ifBlank { "Mienna" },
                             baseUrl = baseUrl,
@@ -422,7 +451,7 @@ object SettingsMiennaScreen : SearchableSettings {
                             onRefreshProbe = ::runProbeLan,
                             onDisconnect = {
                                 preferences.clearPairing()
-                                lanOnline = false
+                                lanProbe = null
                                 isProbingLan = false
                                 context.toast(MR.strings.mienna_unpaired)
                             },

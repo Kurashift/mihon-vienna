@@ -90,7 +90,7 @@ import eu.kanade.presentation.components.IndexingBannerBackgroundColor
 import eu.kanade.presentation.components.LocalDeletionHost
 import eu.kanade.presentation.components.ReaderPageDeletionHost
 import eu.kanade.presentation.components.UndoPillHost
-import eu.kanade.presentation.more.UpdateAvailableDialog
+import eu.kanade.presentation.more.UpdateBottomSheet
 import eu.kanade.presentation.more.settings.screen.SettingsMiennaScreen
 import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
 import eu.kanade.presentation.more.settings.screen.data.RestoreBackupScreen
@@ -123,13 +123,13 @@ import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
 import eu.kanade.tachiyomi.ui.deeplink.DeepLinkScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
-import eu.kanade.tachiyomi.ui.more.NewUpdateScreen
 import eu.kanade.tachiyomi.ui.more.OnboardingScreen
 import eu.kanade.tachiyomi.ui.setting.SettingsScreen
 import eu.kanade.tachiyomi.util.system.dpToPx
 import eu.kanade.tachiyomi.util.system.getSerializableExtraCompat
 import eu.kanade.tachiyomi.util.system.isBenchmarkBuildType
 import eu.kanade.tachiyomi.util.system.isNavigationBarNeedsScrim
+import eu.kanade.tachiyomi.util.system.openInBrowser
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.system.updaterEnabled
 import eu.kanade.tachiyomi.util.view.setComposeContent
@@ -553,15 +553,20 @@ class MainActivity : BaseActivity() {
             }
         }
 
-        UpdateAvailableDialog(
+        UpdateBottomSheet(
             versionName = current.version,
+            changelogInfo = current.info,
             progress = progress,
+            showPromptActions = true,
             onPrimary = {
                 AppUpdateDownloadState.startOrInstall(context, current)
             },
             onCancel = {
                 AppUpdateDownloadService.stop(context)
                 AppUpdateState.dismissPrompt()
+            },
+            onOpenInBrowser = {
+                context.openInBrowser(current.releaseLink)
             },
             onSkipVersion = {
                 preferences.ignoredUpdateVersion.set(current.version)
@@ -576,10 +581,6 @@ class MainActivity : BaseActivity() {
             },
             onDismiss = {
                 AppUpdateState.dismissPrompt()
-            },
-            onOpenChangelog = {
-                AppUpdateState.dismissPrompt()
-                navigator.push(NewUpdateScreen(current))
             },
         )
     }

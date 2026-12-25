@@ -1,6 +1,7 @@
 package eu.kanade.presentation.util
 
 import android.content.Context
+import eu.kanade.tachiyomi.data.mienna.MiennaLanException
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.util.system.isOnline
 import tachiyomi.core.common.i18n.stringResource
@@ -13,6 +14,7 @@ context(context: Context)
 val Throwable.formattedMessage: String
     get() {
         when (this) {
+            is MiennaLanException -> return message
             is HttpException -> return context.stringResource(MR.strings.exception_http, code)
             is UnknownHostException -> {
                 return if (!context.isOnline()) {

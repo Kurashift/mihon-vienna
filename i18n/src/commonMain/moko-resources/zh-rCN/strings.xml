@@ -469,7 +469,7 @@
     <string name="restore_in_progress">还原已在进行</string>
     <string name="backup_in_progress">备份已在进行</string>
     <string name="recent_manga_time">第 %1$s 篇 - %2$s</string>
-    <string name="local_source_help_guide">本地图源指南</string>
+    <string name="local_source_help_guide">藏库指南</string>
     <string name="last_used_source">最近使用</string>
     <string name="downloaded_only_summary">筛选书架里的全部作品</string>
     <string name="check_for_updates">检查更新</string>
@@ -627,7 +627,7 @@
     <string name="local_single_chapter">单篇</string>
     <string name="chapter_not_found">未找到篇目</string>
     <string name="restrictions">限制：%s</string>
-    <string name="action_display_local_badge">本地图源</string>
+    <string name="action_display_local_badge">藏库</string>
     <string name="off">关闭</string>
     <string name="on">开启</string>
     <string name="error_sharing_cover">分享封面时出错</string>
@@ -910,7 +910,8 @@
     <string name="onboarding_permission_ignore_battery_opts">后台电池使用</string>
     <string name="ext_permission_install_apps_warning">安装插件需要权限，点按授予。</string>
     <string name="private_settings">包含敏感设置（例如进度记录平台的账号信息）</string>
-    <string name="pref_storage_location_info">用于自动备份、篇目下载、本地图源。</string>
+    <string name="pref_storage_location_info">存放备份、下载与藏库（藏库位于所选目录的 local 子文件夹内）。</string>
+    <string name="pref_storage_location_info_with_path">存放备份、下载与藏库（藏库位于 %1$s/local）。</string>
     <string name="manga_interval_expected_update">预计大约 %1$s 后更新，每 %2$s 检查一次。</string>
     <string name="manga_interval_custom_amount">自定义更新频率：</string>
     <string name="onboarding_permission_install_apps">应用安装权限</string>
@@ -925,7 +926,7 @@
     <string name="pref_storage_location">存储位置</string>
     <string name="pref_permissions">应用权限</string>
     <string name="onboarding_storage_action_select">选择文件夹</string>
-    <string name="onboarding_storage_info">选择一个文件夹供 %1$s 存放下载篇目、备份文件等。\n\n推荐使用一个专门的文件夹。\n\n已选文件夹：%2$s</string>
+    <string name="onboarding_storage_info">选一个空文件夹存放 %1$s 数据（下载、备份和藏库）。\n\n已选：%2$s</string>
     <string name="onboarding_storage_selection_required">必须选择一个文件夹</string>
     <string name="available_disk_space_info">可用：%1$s / 总计：%2$s</string>
     <string name="theme_nord">Nord</string>
@@ -1059,6 +1060,10 @@
     <string name="more_section_library">书架与列表</string>
     <string name="more_categories">书架分类</string>
     <string name="more_section_settings">设置</string>
+    <string name="about_section_version">版本与更新</string>
+    <string name="about_section_project">项目与支持</string>
+    <string name="about_mienna_pc">Mienna 电脑版</string>
+    <string name="about_feedback">反馈问题</string>
     <string name="supportUsScreen.perks">以下入口用于支持上游 Mihon 项目，不是 Mihon Vienna 的赞助渠道。</string>
     <string name="supportUsScreen.donationPlatform.patreon">Patreon（首选）</string>
     <string name="supportUsScreen.donationPlatform.opencollective">OpenCollective</string>
@@ -1193,7 +1198,7 @@
     <string name="audio_categories">分类</string>
     <string name="audio_playlist">播放队列</string>
     <string name="audio_playlist_empty">队列还是空的</string>
-    <string name="audio_playlist_empty_hint">队列为空。在作品页把音轨加入队列吧</string>
+    <string name="audio_playlist_empty_hint">队列为空，可在作品页添加音轨</string>
     <string name="audio_playlist_remove">移出队列</string>
     <string name="audio_playlist_remove_work">整部移出队列</string>
     <string name="audio_playlist_work_tracks">%1$d 首</string>
@@ -1241,7 +1246,7 @@
     <string name="audio_account_password_hint">至少 5 个字符</string>
     <string name="audio_account_password_mismatch">两次输入的密码不一致</string>
     <string name="audio_account_password_changed">密码已修改</string>
-    <string name="audio_account_action_failed">操作没有成功，请再试一次</string>
+    <string name="audio_account_action_failed">操作失败，请重试</string>
     <string name="audio_account_load_failed">账号信息加载失败</string>
     <string name="audio_account_guest_hint">游客账号不能修改密码或绑定邮箱</string>
     <string name="audio_backend">线路</string>
@@ -1263,7 +1268,7 @@
     <string name="audio_favorite_remove_selected_confirm">取消收藏选中的 %1$d 部作品？</string>
     <string name="audio_subtitle">字幕</string>
     <string name="audio_subtitle_loading">正在载入字幕…</string>
-    <string name="audio_subtitle_unavailable">这条音轨没有随附字幕</string>
+    <string name="audio_subtitle_unavailable">暂无字幕</string>
     <string name="audio_subtitle_error">字幕加载失败 · 点此重试</string>
     <string name="audio_subtitle_empty">字幕内容为空 · 点此重试</string>
     <string name="audio_rewind">后退 10 秒</string>
@@ -1285,7 +1290,7 @@
     <string name="audio_floating_subtitle_lock">锁定悬浮字幕</string>
     <string name="audio_floating_subtitle_unlock">解锁悬浮字幕</string>
     <string name="local_chapter_covers">本地短篇封面</string>
-    <string name="local_chapter_covers_summary">将每个本地篇目的第一张图片显示为持久缓存缩略图</string>
+    <string name="local_chapter_covers_summary">用各篇首页生成缩略图</string>
     <string name="local_chapter_covers_grid">本地详情页使用封面网格</string>
     <string name="local_chapter_covers_grid_summary">默认开启；关闭后使用篇目列表并支持拖动排序</string>
     <string name="chapter_layout_list">列表</string>
@@ -1297,7 +1302,7 @@
     <string name="local_chapter_covers_failed">封面生成失败</string>
     <string name="local_chapter_covers_cancel">取消生成封面</string>
     <string name="local_chapter_covers_clear">清空已生成封面</string>
-    <string name="local_chapter_covers_clear_confirm">删除全部已生成的缩略图？不会改动 CBZ 文件、藏库数据和阅读进度。</string>
+    <string name="local_chapter_covers_clear_confirm">删除全部缩略图？不影响漫画文件和阅读进度。</string>
     <string name="local_chapter_covers_cleared">已清理 %1$d 张封面</string>
     <string name="local_read_review_title">已读完篇目</string>
     <string name="local_read_review_empty">还没有标为已读完的本地篇目</string>
@@ -1318,7 +1323,7 @@
     <!-- 删除本地资源 -->
     <string name="action_delete_local_files">删除本地文件</string>
     <string name="action_delete_all_chapters">删除该合集</string>
-    <string name="local_delete_warning">文件会从磁盘上直接删除，不会进入回收站，无法恢复。</string>
+    <string name="local_delete_warning">将永久删除本地文件，无法恢复。</string>
     <string name="local_delete_collection_title">删除合集本地文件？</string>
     <string name="local_delete_chapter_title">删除篇目本地文件？</string>
     <string name="local_delete_empty_folders">同时删除空文件夹</string>
@@ -1349,14 +1354,15 @@
     <string name="local_import_select_folder">选择文件夹</string>
     <string name="local_import_select_file">选择文件</string>
     <string name="local_import_work_count">%1$d 篇</string>
-    <string name="local_import_ignored_groups">已忽略 %1$d 个无法识别为合集的一级文件夹</string>
+    <string name="local_import_ignored_groups">已忽略 %1$d 个无法识别的文件夹</string>
     <string name="local_import_rejected_entry">· %1$s：%2$s</string>
-    <string name="local_import_reject_unreadable">无法读取，可能是权限不足或系统限制的目录</string>
-    <string name="local_import_reject_no_content">没有找到可导入的作品、压缩包、EPUB 或 PDF</string>
-    <string name="local_import_reject_inside_library">该目录就是藏库本身，无需导入</string>
-    <string name="local_import_name_collision">有 %1$d 组文件夹名称在目标目录中会重名，请先调整名称</string>
-    <string name="local_import_blank_name">存在无法作为合集名称的空白文件夹，请先调整名称</string>
-    <string name="local_import_ambiguous_name">已有合集名称存在歧义，请先在藏库中整理同名合集</string>
+    <string name="local_import_reject_unreadable">无权访问此目录</string>
+    <string name="local_import_reject_no_content">未找到可导入的漫画</string>
+    <string name="local_import_reject_inside_library">已在藏库内，无需导入</string>
+    <string name="local_import_reject_contains_library">包含当前藏库，请先改选空的存储位置</string>
+    <string name="local_import_name_collision">有 %1$d 组名称冲突，请修改</string>
+    <string name="local_import_blank_name">存在空白名称，请修改</string>
+    <string name="local_import_ambiguous_name">藏库中已有同名合集，请先整理</string>
     <string name="local_import_current_collection">导入到：%1$s</string>
     <string name="local_import_section_settings">导入选项</string>
     <string name="local_import_output_cbz">将篇目文件夹打包为 CBZ</string>
@@ -1373,7 +1379,7 @@
     <string name="local_import_collection_name">合集名称</string>
     <string name="local_import_state_reused">复用</string>
     <string name="local_import_state_new">新建</string>
-    <string name="local_import_state_ambiguous">名称有歧义</string>
+    <string name="local_import_state_ambiguous">重名</string>
     <string name="local_move_selected_count">已选择 %1$d 个篇目</string>
     <string name="local_move_progress">%1$d/%2$d：%3$s</string>
     <string name="action_move_start">开始移动</string>
@@ -1436,7 +1442,7 @@
     <string name="audio_downloads_summary">共 %1$d 部 · %2$s</string>
     <string name="audio_downloads_work_stats">已下 %1$d/%2$d 曲 · %3$s</string>
     <string name="audio_downloads_work_stats_only">已下 %1$d 曲 · %2$s</string>
-    <string name="audio_downloads_empty_downloaded">还没有已下载的音声</string>
+    <string name="audio_downloads_empty_downloaded">还没有已下载的 ASMR</string>
     <string name="audio_downloads_empty_active">当前没有下载中的任务</string>
     <string name="audio_downloads_verify_local">核对本地文件</string>
     <string name="audio_downloads_verify_done">已核对本地文件：%1$d 部作品</string>
@@ -1488,7 +1494,7 @@
     <string name="mienna_tab_lan">局域网</string>
     <string name="mienna_status_synced">已同步</string>
     <string name="mienna_status_pending">待同步</string>
-    <string name="mienna_status_pending_hint">本地改动等待自动推送</string>
+    <string name="mienna_status_pending_hint">有改动等待同步</string>
     <string name="mienna_status_error">同步异常</string>
     <string name="mienna_room_devices">云端设备快照</string>
     <string name="mienna_device_self">本机</string>
@@ -1554,6 +1560,13 @@
     <string name="mienna_download_desktop_hint">还没有桌面端？下载 Mienna</string>
     <string name="mienna_status_checking">正在检测连接…</string>
     <string name="mienna_status_offline">未在线 · 请在电脑端开启共享</string>
+    <string name="mienna_status_offline_no_wifi">未连接 Wi-Fi · 请与电脑连同一局域网</string>
+    <string name="mienna_status_offline_timeout">连接超时 · 请检查同 Wi-Fi 或电脑防火墙</string>
+    <string name="mienna_status_offline_unauthorized">配对已失效 · 请重新扫码</string>
+    <string name="mienna_status_offline_forbidden">连接被拒绝 · 请确认未走代理</string>
+    <string name="mienna_status_offline_interrupted">连接中断 · 请重试</string>
+    <string name="mienna_status_offline_unreachable">无法访问电脑地址 · 请确认同 Wi-Fi</string>
+    <string name="mienna_status_offline_invalid_host">电脑地址无效 · 请重新配对</string>
     <string name="mienna_share_waiting">等待连接 · %1$s</string>
     <string name="mienna_probe_refresh">重新检测连接</string>
     <string name="mienna_manual_lan_connect">手动连接电脑</string>
