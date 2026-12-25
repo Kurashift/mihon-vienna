@@ -1460,7 +1460,6 @@
     <string name="action_import_local_chapters">Import local chapters</string>
     <string name="action_import_local_chapters_short">Import local</string>
     <string name="action_move_to">Move to</string>
-    <string name="action_mark_group">Marks</string>
     <string name="notification_local_transfer_complete">Imported %1$d, skipped %2$d, failed %3$d</string>
     <string name="notification_local_move_complete">Moved %1$d, skipped %2$d, failed %3$d</string>
     <string name="local_transfer_conflict_title">Name conflicts found</string>

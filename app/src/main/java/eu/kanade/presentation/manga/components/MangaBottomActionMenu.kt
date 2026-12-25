@@ -156,6 +156,8 @@ fun MangaBottomActionMenu(
                     onLongClickItem = onLongClickItem,
                 )
                 ActionGroup(
+                    // Adding and removing good-doujin mark are mutually exclusive, so one slot
+                    // covers both as a direct one-tap button.
                     actions = listOfNotNull(
                         onAddToGoodDoujinClicked?.let { onClick ->
                             BottomBarAction(
@@ -171,20 +173,20 @@ fun MangaBottomActionMenu(
                                 onClick = onClick,
                             )
                         },
-                        onPersonalListsClicked?.let { onClick ->
-                            BottomBarAction(
-                                title = stringResource(MR.strings.personal_list_add_to),
-                                icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                                onClick = onClick,
-                            )
-                        },
                     ),
                     confirm = confirm,
-                    confirmAction = ChapterBottomAction.MARK,
+                    confirmAction = ChapterBottomAction.GOOD_DOUJIN,
                     onLongClickItem = onLongClickItem,
-                    groupTitle = stringResource(MR.strings.action_mark_group),
-                    groupIcon = ImageVector.vectorResource(R.drawable.ic_flag_edit_24dp),
                 )
+                if (onPersonalListsClicked != null) {
+                    Button(
+                        title = stringResource(MR.strings.personal_list_add_to),
+                        icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                        toConfirm = confirm.isShowing(ChapterBottomAction.PERSONAL_LIST),
+                        onLongClick = { onLongClickItem(ChapterBottomAction.PERSONAL_LIST) },
+                        onClick = onPersonalListsClicked,
+                    )
+                }
                 ReadStatusGroup(
                     // The self toggle and the before/after shortcuts all act on the same read
                     // state, so they share one slot. "Read selected" and "mark as unread" never

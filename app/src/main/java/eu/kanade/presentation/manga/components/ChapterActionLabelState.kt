@@ -12,7 +12,8 @@ import kotlin.time.Duration.Companion.seconds
 
 internal enum class ChapterBottomAction {
     BOOKMARK,
-    MARK,
+    GOOD_DOUJIN,
+    PERSONAL_LIST,
     READ,
     DOWNLOAD,
     MOVE,

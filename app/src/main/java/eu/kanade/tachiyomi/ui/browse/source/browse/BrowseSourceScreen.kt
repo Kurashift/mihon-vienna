@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.ArrowDownward
@@ -1949,7 +1950,7 @@ private enum class LocalBrowseMode {
 @Composable
 private fun LocalBrowseMode.iconVector(selected: Boolean): ImageVector = when (this) {
     LocalBrowseMode.ALL -> Icons.Outlined.SelectAll
-    LocalBrowseMode.FLAGGED -> Icons.Outlined.Flag
+    LocalBrowseMode.FLAGGED -> Icons.AutoMirrored.Outlined.FormatListBulleted
     LocalBrowseMode.GOOD_DOUJIN -> {
         if (selected) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder
     }
