@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.util.relativeTimeSpanString
+import eu.kanade.tachiyomi.data.mienna.MiennaLanError
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
 import eu.kanade.tachiyomi.data.mienna.MiennaSyncChannel
@@ -94,7 +95,7 @@ object SettingsMiennaAdvancedScreen : SearchableSettings {
                         context.toast(
                             context.stringResource(
                                 MR.strings.mienna_sync_failed,
-                                err.message ?: err.javaClass.simpleName,
+                                MiennaLanError.toUserMessage(err),
                             ),
                         )
                     }
@@ -121,7 +122,7 @@ object SettingsMiennaAdvancedScreen : SearchableSettings {
                                 context.toast(
                                     context.stringResource(
                                         MR.strings.mienna_connection_failed,
-                                        err.message ?: err.javaClass.simpleName,
+                                        MiennaLanError.toUserMessage(err),
                                     ),
                                 )
                             }

@@ -1559,6 +1559,13 @@
     <string name="mienna_download_desktop_hint">还没有桌面端？下载 Mienna</string>
     <string name="mienna_status_checking">正在检测连接…</string>
     <string name="mienna_status_offline">未在线 · 请在电脑端开启共享</string>
+    <string name="mienna_status_offline_no_wifi">未连接 Wi-Fi · 请与电脑连同一局域网</string>
+    <string name="mienna_status_offline_timeout">连接超时 · 请检查同 Wi-Fi 或电脑防火墙</string>
+    <string name="mienna_status_offline_unauthorized">配对已失效 · 请重新扫码</string>
+    <string name="mienna_status_offline_forbidden">连接被拒绝 · 请确认未走代理</string>
+    <string name="mienna_status_offline_interrupted">连接中断 · 请重试</string>
+    <string name="mienna_status_offline_unreachable">无法访问电脑地址 · 请确认同 Wi-Fi</string>
+    <string name="mienna_status_offline_invalid_host">电脑地址无效 · 请重新配对</string>
     <string name="mienna_share_waiting">等待连接 · %1$s</string>
     <string name="mienna_probe_refresh">重新检测连接</string>
     <string name="mienna_manual_lan_connect">手动连接电脑</string>

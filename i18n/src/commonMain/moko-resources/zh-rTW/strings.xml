@@ -1553,6 +1553,17 @@
     <string name="mienna_link_desktop_releases">下載桌面端</string>
     <string name="mienna_link_relay_guide">雲端同步服務部署</string>
     <string name="mienna_download_desktop_hint">還沒有桌面端？下載 Mienna</string>
+    <string name="mienna_status_checking">正在偵測連線…</string>
+    <string name="mienna_status_offline">未上線 · 請在電腦端開啟共享</string>
+    <string name="mienna_status_offline_no_wifi">未連線 Wi-Fi · 請與電腦連同一區域網路</string>
+    <string name="mienna_status_offline_timeout">連線逾時 · 請檢查同 Wi-Fi 或電腦防火牆</string>
+    <string name="mienna_status_offline_unauthorized">配對已失效 · 請重新掃碼</string>
+    <string name="mienna_status_offline_forbidden">連線遭拒 · 請確認未走代理</string>
+    <string name="mienna_status_offline_interrupted">連線中斷 · 請重試</string>
+    <string name="mienna_status_offline_unreachable">無法存取電腦位址 · 請確認同 Wi-Fi</string>
+    <string name="mienna_status_offline_invalid_host">電腦位址無效 · 請重新配對</string>
+    <string name="mienna_share_waiting">等待連線 · %1$s</string>
+    <string name="mienna_probe_refresh">重新偵測連線</string>
     <string name="mienna_manual_lan_connect">手動連線電腦</string>
     <string name="mienna_not_configured">未設定</string>
     <string name="mienna_cloud_snapshots_subtitle">僅清理雲端中轉快取，不影響本機資料</string>

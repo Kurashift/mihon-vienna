@@ -3,14 +3,12 @@ package eu.kanade.tachiyomi.data.mienna
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import logcat.LogPriority
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import tachiyomi.core.common.util.system.logcat
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.cert.CertificateException
@@ -44,25 +42,14 @@ class MiennaSyncClient(
 
     /**
      * 执行局域网直连请求：当目标为 RFC 1918 私网 IP 时优先走物理 Wi-Fi/以太网（绕过手机 Clash TUN），
-     * 若系统 VPN 禁止绕过或链路失败则自动回退到默认路由客户端。
+     * 若系统 VPN 禁止绕过或链路失败则自动回退到默认路由客户端，并统一转换可读中文失败归因。
      */
-    private fun executeLanCall(req: Request): Response {
-        val wifiClient = if (MiennaLanNetwork.isDirectLanHost(req.url.host)) {
-            wifiDirectClientProvider?.invoke()
-        } else {
-            null
-        }
-        if (wifiClient != null) {
-            try {
-                return wifiClient.newCall(req).execute()
-            } catch (err: IOException) {
-                logcat(LogPriority.DEBUG, err) {
-                    "Wi-Fi 物理网卡直连 ${req.url.host} 失败，回退默认路由重试"
-                }
-            }
-        }
-        return client.newCall(req).execute()
-    }
+    private fun executeLanCall(req: Request): Response =
+        MiennaLanError.executeWithLanFallback(
+            req = req,
+            defaultClient = client,
+            wifiClientProvider = wifiDirectClientProvider,
+        )
 
     /** 校验配对 Token 并在电脑端登记当前手机设备。 */
     fun verifyPair(
@@ -80,9 +67,79 @@ class MiennaSyncClient(
         executeLanCall(req).use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code}: ${raw.take(180)}")
+                throw MiennaLanError.httpError(resp.code, raw, "配对验证")
             }
             return json.decodeFromString(raw)
+        }
+    }
+
+    /**
+     * 轻量探活已配对电脑端（默认 2.5 秒超时，同时校验网络可达性与 Token 有效性），
+     * 并返回结构化失败原因，便于页面区分「未开共享 / 防火墙超时 / 配对失效 / 未连 Wi-Fi」。
+     */
+    fun probeLanStatus(
+        baseUrl: String,
+        bearerToken: String,
+        timeoutMs: Long = 2500L,
+    ): MiennaLanProbeResult {
+        val base = normalizedBase(baseUrl)
+        val token = bearerToken.trim()
+        if (base.isEmpty() || token.isEmpty()) {
+            return MiennaLanProbeResult(online = false, failureKind = MiennaLanFailureKind.INVALID_HOST)
+        }
+        val req = try {
+            Request.Builder()
+                .url("$base/api/v1/roots")
+                .header("Authorization", "Bearer $token")
+                .get()
+                .build()
+        } catch (err: IllegalArgumentException) {
+            return MiennaLanProbeResult(
+                online = false,
+                failureKind = MiennaLanFailureKind.INVALID_HOST,
+                detailMessage = MiennaLanError.detailedMessage(MiennaLanFailureKind.INVALID_HOST, err.message),
+            )
+        }
+        val withShortTimeout: (OkHttpClient) -> OkHttpClient = { baseClient ->
+            baseClient.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+        }
+        return try {
+            MiennaLanError.executeWithLanFallback(
+                req = req,
+                defaultClient = withShortTimeout(client),
+                wifiClientProvider = wifiDirectClientProvider?.let { provider ->
+                    { provider()?.let(withShortTimeout) }
+                },
+            ).use { resp ->
+                if (resp.isSuccessful) {
+                    MiennaLanProbeResult.ONLINE
+                } else {
+                    val body = runCatching { resp.body.string() }.getOrNull()
+                    val ex = MiennaLanError.httpError(resp.code, body, "探活")
+                    MiennaLanProbeResult(
+                        online = false,
+                        failureKind = ex.kind,
+                        detailMessage = ex.message,
+                    )
+                }
+            }
+        } catch (err: MiennaLanException) {
+            MiennaLanProbeResult(
+                online = false,
+                failureKind = err.kind,
+                detailMessage = err.message,
+            )
+        } catch (err: IOException) {
+            val kind = MiennaLanError.classifySingle(err)
+            MiennaLanProbeResult(
+                online = false,
+                failureKind = kind,
+                detailMessage = MiennaLanError.detailedMessage(kind, err.message),
+            )
         }
     }
 
@@ -91,45 +148,7 @@ class MiennaSyncClient(
         baseUrl: String,
         bearerToken: String,
         timeoutMs: Long = 2500L,
-    ): Boolean {
-        val base = normalizedBase(baseUrl)
-        val token = bearerToken.trim()
-        if (base.isEmpty() || token.isEmpty()) return false
-        val req = Request.Builder()
-            .url("$base/api/v1/roots")
-            .header("Authorization", "Bearer $token")
-            .get()
-            .build()
-        val withShortTimeout: (OkHttpClient) -> OkHttpClient = { baseClient ->
-            baseClient.newBuilder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .build()
-        }
-        val wifiClient = if (MiennaLanNetwork.isDirectLanHost(req.url.host)) {
-            wifiDirectClientProvider?.invoke()?.let(withShortTimeout)
-        } else {
-            null
-        }
-        if (wifiClient != null) {
-            try {
-                wifiClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) return true
-                    if (resp.code == 401 || resp.code == 403) return false
-                }
-            } catch (_: IOException) {
-                // 回退默认路由再尝试一次
-            }
-        }
-        return try {
-            withShortTimeout(client).newCall(req).execute().use { resp ->
-                resp.isSuccessful
-            }
-        } catch (_: IOException) {
-            false
-        }
-    }
+    ): Boolean = probeLanStatus(baseUrl, bearerToken, timeoutMs).online
 
     /** 实时回写单篇阅读进度到电脑端（readPage 为 0-based）。 */
     fun pushChapterProgress(
@@ -169,7 +188,7 @@ class MiennaSyncClient(
         executeLanCall(req).use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code}: ${raw.take(180)}")
+                throw MiennaLanError.httpError(resp.code, raw, "双向同步")
             }
             return json.decodeFromString(raw)
         }

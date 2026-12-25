@@ -272,13 +272,18 @@ class MiennaSyncService(
         result
     }
 
-    /** 轻量探活已配对的电脑端是否在线可达（2.5 秒超时，不抛异常）。 */
-    suspend fun probeLanReachable(): Boolean = withContext(Dispatchers.IO) {
+    /** 轻量探活已配对的电脑端状态与失败原因（2.5 秒超时，不抛异常）。 */
+    suspend fun probeLanStatus(): MiennaLanProbeResult = withContext(Dispatchers.IO) {
         val baseUrl = preferences.normalizedBaseUrl()
         val token = preferences.bearerToken.get().trim()
-        if (baseUrl.isEmpty() || token.isEmpty()) return@withContext false
-        client.probeLanReachable(baseUrl, token)
+        if (baseUrl.isEmpty() || token.isEmpty()) {
+            return@withContext MiennaLanProbeResult(online = false, failureKind = MiennaLanFailureKind.INVALID_HOST)
+        }
+        client.probeLanStatus(baseUrl, token)
     }
+
+    /** 轻量探活已配对的电脑端是否在线可达（2.5 秒超时，不抛异常）。 */
+    suspend fun probeLanReachable(): Boolean = probeLanStatus().online
 
     /** 在阅读器翻页或读完时非阻塞回写进度到 Mienna PC（配对后默认开启）。 */
     fun pushReaderProgressAsync(

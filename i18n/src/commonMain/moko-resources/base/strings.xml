@@ -1711,6 +1711,13 @@
     <string name="mienna_download_desktop_hint">Need the desktop app? Get Mienna</string>
     <string name="mienna_status_checking">Checking connection…</string>
     <string name="mienna_status_offline">Offline · Enable LAN sharing on PC</string>
+    <string name="mienna_status_offline_no_wifi">No Wi-Fi · Connect to the same network as PC</string>
+    <string name="mienna_status_offline_timeout">Timed out · Check same Wi-Fi or PC firewall</string>
+    <string name="mienna_status_offline_unauthorized">Pairing expired · Scan QR again</string>
+    <string name="mienna_status_offline_forbidden">Access denied · Bypass proxy for LAN</string>
+    <string name="mienna_status_offline_interrupted">Connection interrupted · Retry</string>
+    <string name="mienna_status_offline_unreachable">PC unreachable · Check same Wi-Fi</string>
+    <string name="mienna_status_offline_invalid_host">Invalid PC address · Pair again</string>
     <string name="mienna_share_waiting">Waiting · %1$s</string>
     <string name="mienna_probe_refresh">Check connection</string>
     <string name="mienna_manual_lan_connect">Manual LAN connection</string>

@@ -7,6 +7,7 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.data.mienna.MiennaChapterDto
 import eu.kanade.tachiyomi.data.mienna.MiennaChapterPagesDto
 import eu.kanade.tachiyomi.data.mienna.MiennaIdentityCache
+import eu.kanade.tachiyomi.data.mienna.MiennaLanError
 import eu.kanade.tachiyomi.data.mienna.MiennaLanNetwork
 import eu.kanade.tachiyomi.data.mienna.MiennaPairUriParser
 import eu.kanade.tachiyomi.data.mienna.MiennaPreferences
@@ -23,14 +24,12 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.serialization.json.Json
-import logcat.LogPriority
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import tachiyomi.core.common.i18n.stringResource
-import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
 import tachiyomi.source.local.LocalSource
@@ -77,7 +76,7 @@ class MiennaLanSource(
 
     private val baseLanClient: OkHttpClient by lazy {
         network.client.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .proxySelector(MiennaLanNetwork.createLanBypassProxySelector())
             .build()
@@ -99,20 +98,18 @@ class MiennaLanSource(
                 } else {
                     req
                 }
-                if (MiennaLanNetwork.isDirectLanHost(next.url.host)) {
-                    val wifiClient = wifiDirectHolder?.getWifiDirectClient()
-                    if (wifiClient != null && !chain.call().isCanceled()) {
-                        try {
-                            return@addInterceptor wifiClient.newCall(next).execute()
-                        } catch (err: IOException) {
-                            if (chain.call().isCanceled()) throw err
-                            logcat(LogPriority.DEBUG, err) {
-                                "MiennaLanSource Wi-Fi 直连 ${next.url.host} 失败，回退默认路由"
-                            }
-                        }
-                    }
+                val resp = MiennaLanError.executeWithLanFallback(
+                    req = next,
+                    defaultClient = baseLanClient,
+                    wifiClientProvider = wifiDirectHolder?.let { holder -> { holder.getWifiDirectClient() } },
+                    isCallCanceled = { chain.call().isCanceled() },
+                )
+                if (resp.code == 401 || resp.code == 403) {
+                    val body = runCatching { resp.body.string() }.getOrNull()
+                    resp.close()
+                    throw MiennaLanError.httpError(resp.code, body)
                 }
-                chain.proceed(next)
+                resp
             }
             .build()
     }
