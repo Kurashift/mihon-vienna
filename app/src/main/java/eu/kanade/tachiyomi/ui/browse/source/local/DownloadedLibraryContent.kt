@@ -27,7 +27,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,7 +54,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -82,9 +87,13 @@ import eu.kanade.presentation.library.components.DownloadsBadge
 import eu.kanade.presentation.library.components.MangaComfortableGridItem
 import eu.kanade.presentation.library.components.MangaCompactGridItem
 import eu.kanade.presentation.library.components.MangaListItem
+import eu.kanade.presentation.util.ReturnAnchorTracker
+import eu.kanade.presentation.util.ensureReturnItemVisible
+import eu.kanade.presentation.util.returnAnchorPulse
 import eu.kanade.tachiyomi.ui.browse.OnlineSourceCenterScreen
 import eu.kanade.tachiyomi.ui.download.DownloadQueueScreen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
+import kotlinx.coroutines.delay
 import tachiyomi.domain.library.model.LibraryDisplayMode
 import tachiyomi.domain.manga.model.asMangaCover
 import tachiyomi.i18n.MR
@@ -434,27 +443,61 @@ fun DownloadedLibraryContent(
                         viewModel.toggleSelection(item.manga.id)
                     }
 
+                    val listState = rememberLazyListState()
+                    val gridState = rememberLazyGridState()
+                    val returnAnchorEvent by ReturnAnchorTracker.latestEvent.collectAsState()
+                    var returnPulseMangaId by remember { mutableStateOf<Long?>(null) }
+                    var returnPulseToken by remember { mutableLongStateOf(0L) }
+                    LaunchedEffect(returnAnchorEvent?.token, visibleItems.size, viewModel.displayMode) {
+                        val event = returnAnchorEvent ?: return@LaunchedEffect
+                        if (!ReturnAnchorTracker.isFreshUnconsumed(event)) return@LaunchedEffect
+                        val index = visibleItems.indexOfFirst { it.manga.id == event.mangaId }
+                        if (index < 0) return@LaunchedEffect
+                        ReturnAnchorTracker.consume(event.token)
+                        if (viewModel.displayMode == LibraryDisplayMode.List) {
+                            listState.ensureReturnItemVisible(index)
+                        } else {
+                            gridState.ensureReturnItemVisible(index)
+                        }
+                        returnPulseMangaId = event.mangaId
+                        returnPulseToken = event.token
+                        delay(1120L)
+                        if (returnPulseToken == event.token) {
+                            returnPulseMangaId = null
+                        }
+                    }
+
                     when (viewModel.displayMode) {
                         LibraryDisplayMode.List -> {
                             LazyColumn(
+                                state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = contentPadding,
                             ) {
                                 items(visibleItems, key = { it.manga.id }) { item ->
-                                    MangaListItem(
-                                        coverData = item.manga.asMangaCover(),
-                                        title = item.manga.title,
-                                        subtitle = item.sourceName,
-                                        isSelected = item.manga.id in state.selection,
-                                        badge = { DownloadsBadge(count = item.downloadedCount) },
-                                        onClick = { onItemClick(item) },
-                                        onLongClick = { onItemLongClick(item) },
-                                    )
+                                    Box(
+                                        modifier = Modifier.returnAnchorPulse(
+                                            active = item.manga.id == returnPulseMangaId,
+                                            token = returnPulseToken,
+                                            cornerRadius = 6.dp,
+                                        ),
+                                    ) {
+                                        MangaListItem(
+                                            coverData = item.manga.asMangaCover(),
+                                            title = item.manga.title,
+                                            subtitle = item.sourceName,
+                                            isSelected = item.manga.id in state.selection,
+                                            badge = { DownloadsBadge(count = item.downloadedCount) },
+                                            onClick = { onItemClick(item) },
+                                            onLongClick = { onItemLongClick(item) },
+                                        )
+                                    }
                                 }
                             }
                         }
                         LibraryDisplayMode.ComfortableGrid -> {
                             LazyVerticalGrid(
+                                state = gridState,
                                 columns = cells,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(
@@ -471,19 +514,28 @@ fun DownloadedLibraryContent(
                                 ),
                             ) {
                                 items(visibleItems, key = { it.manga.id }) { item ->
-                                    MangaComfortableGridItem(
-                                        coverData = item.manga.asMangaCover(),
-                                        title = item.manga.title,
-                                        isSelected = item.manga.id in state.selection,
-                                        coverBadgeStart = { DownloadsBadge(count = item.downloadedCount) },
-                                        onClick = { onItemClick(item) },
-                                        onLongClick = { onItemLongClick(item) },
-                                    )
+                                    Box(
+                                        modifier = Modifier.returnAnchorPulse(
+                                            active = item.manga.id == returnPulseMangaId,
+                                            token = returnPulseToken,
+                                            cornerRadius = 8.dp,
+                                        ),
+                                    ) {
+                                        MangaComfortableGridItem(
+                                            coverData = item.manga.asMangaCover(),
+                                            title = item.manga.title,
+                                            isSelected = item.manga.id in state.selection,
+                                            coverBadgeStart = { DownloadsBadge(count = item.downloadedCount) },
+                                            onClick = { onItemClick(item) },
+                                            onLongClick = { onItemLongClick(item) },
+                                        )
+                                    }
                                 }
                             }
                         }
                         LibraryDisplayMode.CompactGrid, LibraryDisplayMode.CoverOnlyGrid -> {
                             LazyVerticalGrid(
+                                state = gridState,
                                 columns = cells,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(
@@ -500,14 +552,22 @@ fun DownloadedLibraryContent(
                                 ),
                             ) {
                                 items(visibleItems, key = { it.manga.id }) { item ->
-                                    MangaCompactGridItem(
-                                        coverData = item.manga.asMangaCover(),
-                                        title = item.manga.title,
-                                        isSelected = item.manga.id in state.selection,
-                                        coverBadgeStart = { DownloadsBadge(count = item.downloadedCount) },
-                                        onClick = { onItemClick(item) },
-                                        onLongClick = { onItemLongClick(item) },
-                                    )
+                                    Box(
+                                        modifier = Modifier.returnAnchorPulse(
+                                            active = item.manga.id == returnPulseMangaId,
+                                            token = returnPulseToken,
+                                            cornerRadius = 8.dp,
+                                        ),
+                                    ) {
+                                        MangaCompactGridItem(
+                                            coverData = item.manga.asMangaCover(),
+                                            title = item.manga.title,
+                                            isSelected = item.manga.id in state.selection,
+                                            coverBadgeStart = { DownloadsBadge(count = item.downloadedCount) },
+                                            onClick = { onItemClick(item) },
+                                            onLongClick = { onItemLongClick(item) },
+                                        )
+                                    }
                                 }
                             }
                         }

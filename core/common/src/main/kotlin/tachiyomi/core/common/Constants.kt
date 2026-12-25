@@ -8,6 +8,7 @@ object Constants {
     const val URL_DISCORD = "https://discord.gg/mihon"
 
     const val MANGA_EXTRA = "manga"
+    const val CHAPTER_EXTRA = "chapter"
     const val AUDIO_WORK_EXTRA = "audio_work"
     const val AUDIO_RETURN_TO_READER_EXTRA = "audio_return_to_reader"
 
