@@ -99,6 +99,9 @@ Mihon Vienna —— 基于 Mihon 的个人分支，Android 应用（Kotlin + Com
 
 项目所有者不手动执行 git 与 CI 的任何步骤，所有动作由 agent 完成。因此 agent 的默认行为决定了这件事有多慢：不要让所有者等一件它并不需要等的事。
 
+- **双端独立流水线默认并行**：一端在跑 GitHub Actions（PR CI / Release 构建）时，立刻并行推进另一端的代码修改、提 PR、合并或本机编译，不要串行干等；PR 创完即挂 `gh pr merge --auto`，等待远端 CI 用后台 `gh run watch` 直接唤醒，避免反复定时轮询。
+- **本机重编译错峰、云端不限**：仅**本机**避免同时跑 Rust（`cargo` / `tauri build`）和 Android Gradle 编译（防 Windows 页面文件 OOM）；「本机编一端 + 云端跑另一端 CI/PR」零冲突，默认并行。日常真机装包优先用 `.gradle/no-abi-split.gradle` 只打单 ABI `arm64-v8a` 提速。
+
 - **一个完整功能 = 一个分支 = 一个 PR；先真机测完再一次性推 PR。** 不要把强依赖的同一个大功能拆成多个串行 PR（每多一个串行 PR，校验与合并等待就会成倍放大）；也不要把两件互不相关的事塞进同一个 PR。需要真机手感验收的改动，先在当前功能分支打单 ABI `vienna` 装给用户测、微调满意后，再统一跑全量检查并推 PR 合入 `main`。
 - **push 完立刻回报，不要等 CI 变绿再回话。** 回报写清：分支名、PR 号、本地跑过哪几步、还剩什么没验证。等绿再回话会把一个回合拖成一次阻塞。
 - **开 PR 时挂 auto-merge（squash）。** CI 绿了 GitHub 自己合，不需要人守着点合并，也不需要 agent 守着查状态。
