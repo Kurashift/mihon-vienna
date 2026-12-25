@@ -1,0 +1,12 @@
+name: 提个想法 / 需求
+description: 想要新功能，或者觉得哪里用着不顺手
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 想要什么功能或改进
+      placeholder: 说说平时看漫时遇到什么场景，希望怎么更顺手
+    validations:
+      required: true

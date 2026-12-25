@@ -1196,6 +1196,7 @@
     <string name="about_section_version">版本與更新</string>
     <string name="about_section_project">專案與支援</string>
     <string name="about_mienna_pc">Mienna 電腦版</string>
+    <string name="about_feedback">回報問題</string>
     <string name="sort_by_custom">自訂</string>
     <string name="sort_by_name">依名稱</string>
     <string name="action_mark_following_as_read">標記之後篇目為已讀</string>

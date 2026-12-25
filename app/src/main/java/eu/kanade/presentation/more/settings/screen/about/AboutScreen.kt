@@ -44,6 +44,7 @@ import eu.kanade.tachiyomi.data.updater.AppUpdateProgress
 import eu.kanade.tachiyomi.data.updater.AppUpdateState
 import eu.kanade.tachiyomi.data.updater.MIENNA_PC_GITHUB_URL
 import eu.kanade.tachiyomi.data.updater.PROJECT_GITHUB_URL
+import eu.kanade.tachiyomi.data.updater.PROJECT_ISSUES_URL
 import eu.kanade.tachiyomi.data.updater.PROJECT_RELEASES_URL
 import eu.kanade.tachiyomi.util.CrashLogUtil
 import eu.kanade.tachiyomi.util.lang.toDateTimestampString
@@ -224,6 +225,13 @@ object AboutScreen : Screen() {
                             )
                         },
                         onPreferenceClick = { uriHandler.openUri(PROJECT_GITHUB_URL) },
+                    )
+                }
+
+                item {
+                    TextPreferenceWidget(
+                        title = stringResource(MR.strings.about_feedback),
+                        onPreferenceClick = { uriHandler.openUri(PROJECT_ISSUES_URL) },
                     )
                 }
 

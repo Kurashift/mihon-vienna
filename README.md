@@ -1,5 +1,9 @@
 # Mihon Vienna
 
+[![Latest Release](https://img.shields.io/github/v/release/Kurashift/mihon-vienna?label=Release)](https://github.com/Kurashift/mihon-vienna/releases/latest)
+[![GitHub Stars](https://img.shields.io/github/stars/Kurashift/mihon-vienna?style=flat)](https://github.com/Kurashift/mihon-vienna/stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/Kurashift/mihon-vienna)](https://github.com/Kurashift/mihon-vienna/issues)
+
 在安卓手机上读本地漫画的阅读器。CBZ、ZIP、CBR、RAR、7Z、PDF、EPUB 和图片文件夹都能直接打开，整个本地库可以导入导出，篇目名能翻成中文再导回来，不想挑的时候随手开一本。
 
 基于 [Mihon](https://github.com/mihonapp/mihon) 的个人版，应用 ID 保持 `app.mihon.dev`，覆盖安装不会丢阅读进度。源码 Apache-2.0，见 [LICENSE](LICENSE)。
@@ -187,6 +191,11 @@ Windows 桌面端姊妹项目：[Mienna](https://github.com/Kurashift/Mienna-pc)
 ```
 
 其他变体（`localFirst` / `release` 等）仅在明确需要时构建。连接的主力设备建议使用 `arm64-v8a` APK。
+
+## 反馈与支持
+
+如果 Mihon Vienna 帮到了你，点个 **Star** 就是最大的更新动力。  
+遇到闪退、奇怪的排序，或者有顺手的交互想法，欢迎直接来 [Issues](https://github.com/Kurashift/mihon-vienna/issues) 说话——不用拘泥格式，能看懂就行。
 
 ## 免责声明
 
