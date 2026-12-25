@@ -297,6 +297,30 @@ class ChapterOrderTest {
     }
 
     @Test
+    fun `title sort normalizes fullwidth digits numerically and in sequence markers`() {
+        displayedTitlesSorted(
+            "第１０话",
+            "第２话",
+            "第1话",
+            "第３话",
+        ) shouldBe listOf(
+            "第1话",
+            "第２话",
+            "第３话",
+            "第１０话",
+        )
+        displayedTitlesSorted(
+            "１０话",
+            "２话",
+            "1话",
+        ) shouldBe listOf(
+            "1话",
+            "２话",
+            "１０话",
+        )
+    }
+
+    @Test
     fun `legacy translated sorting mode is treated as title sorting`() {
         val manga = Manga.create().copy(chapterFlags = Manga.CHAPTER_SORTING_TRANSLATED_LEGACY)
 

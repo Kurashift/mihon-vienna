@@ -110,7 +110,13 @@ private fun String.sortRuns(): List<String> {
             runs += current.toString()
             current = StringBuilder()
         }
-        current.append(char)
+        // 将全角数字（０..９）归一化为 ASCII 数字，确保与半角数字按同一数值序比较
+        val normalizedChar = if (char in '\uFF10'..'\uFF19') {
+            ('0'.code + (char.code - 0xFF10)).toChar()
+        } else {
+            char
+        }
+        current.append(normalizedChar)
         currentIsDigit = isDigit
     }
     if (current.isNotEmpty()) runs += current.toString()

@@ -164,6 +164,7 @@ data class MiennaPersonalListSummaryDto(
     @SerialName("created_at") val createdAt: Long = 0,
     @SerialName("updated_at") val updatedAt: Long = 0,
     @SerialName("item_count") val itemCount: Long = 0,
+    @SerialName("work_count") val workCount: Long? = null,
 )
 
 @Serializable

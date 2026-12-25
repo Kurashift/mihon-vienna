@@ -571,7 +571,10 @@ class BrowseSourceViewModel(
                 .onSuccess { list ->
                     if (list != null) {
                         miennaRemotePersonalLists.value = list.map { it.toUiPersonalList() }
-                        miennaRemotePersonalListCounts.value = list.associate { it.id to it.itemCount.toInt() }
+                        // 优先展示去重后的作品数 workCount，与筛选后的书架作品列表口径一致（兼容旧版 PC 回退 itemCount）
+                        miennaRemotePersonalListCounts.value = list.associate {
+                            it.id to (it.workCount ?: it.itemCount).toInt()
+                        }
                     }
                 }
         }
