@@ -18,11 +18,54 @@ permissions:
   contents: read
 
 jobs:
+  # Fast-path docs-only PRs (Markdown, docs/, issue templates) so copy edits don't wait 5-6 min
+  # on full Gradle compilation while still reporting the required "Build & Test App" status check.
+  changes:
+    name: Detect changed paths
+    runs-on: 'ubuntu-24.04'
+    outputs:
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          mapfile -t files < <(git diff --name-only "$base" "$head")
+          if [[ "${#files[@]}" -eq 0 ]]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docs_only=true
+          for f in "${files[@]}"; do
+            if [[ ! "$f" =~ (^.*\.md$|^docs/|^\.github/ISSUE_TEMPLATE/) ]]; then
+              docs_only=false
+              break
+            fi
+          done
+          echo "Changed files (${#files[@]}): ${files[*]}"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   # Run all Gradle checks in one invocation so the multi-module graph is configured once instead of
   # four times. Delivery APK packaging (all ABIs + R8) lives in release.yml and local single-ABI
   # device verification, rather than spending 8-10 minutes on every PR.
   checks:
     name: Format, tests, migrations
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: 'ubuntu-24.04'
 
     steps:
@@ -63,17 +106,25 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest
 
   # Branch protection watches this one name. Jobs above can be split, renamed or added without
-  # touching the repository settings, and a skipped job can never be mistaken for a passing one.
+  # touching the repository settings, and a skipped job is only accepted for verified docs-only PRs.
   gate:
     name: Build & Test App
     if: always()
-    needs: [checks]
+    needs: [changes, checks]
     runs-on: 'ubuntu-24.04'
 
     steps:
       - name: Require every job to succeed
         run: |
-          echo "checks: ${{ needs.checks.result }}"
+          echo "changes: ${{ needs.changes.result }}, docs_only: ${{ needs.changes.outputs.docs_only }}, checks: ${{ needs.checks.result }}"
+          if [[ "${{ needs.changes.result }}" != "success" ]]; then
+            echo "::error::Path detection job did not succeed."
+            exit 1
+          fi
+          if [[ "${{ needs.changes.outputs.docs_only }}" == "true" && "${{ needs.checks.result }}" == "skipped" ]]; then
+            echo "Docs-only PR detected; skipped Gradle checks cleanly."
+            exit 0
+          fi
           if [[ "${{ needs.checks.result }}" != "success" ]]; then
             echo "::error::A required job did not succeed."
             exit 1
