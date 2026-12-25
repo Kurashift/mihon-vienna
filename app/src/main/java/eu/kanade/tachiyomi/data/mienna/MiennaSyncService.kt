@@ -39,6 +39,7 @@ import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 enum class MiennaSyncChannel {
     CLOUD,
@@ -123,6 +124,8 @@ class MiennaSyncService(
     internal val isApplyingRemote = AtomicBoolean(false)
     private val dirtyLock = Any()
     private var debounceSyncJob: Job? = null
+    internal val activeCloudJob = AtomicReference<Job?>(null)
+    internal val cloudCancelRequested = AtomicBoolean(false)
     internal val uploadedCoverHashes: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val _activeSyncChannel = MutableStateFlow<MiennaSyncChannel?>(null)
     val activeSyncChannel: StateFlow<MiennaSyncChannel?> = _activeSyncChannel.asStateFlow()
@@ -131,6 +134,20 @@ class MiennaSyncService(
 
     internal fun setActiveSyncChannel(channel: MiennaSyncChannel?) {
         _activeSyncChannel.value = channel
+    }
+
+    /** 主动取消正在进行中的云同步任务（换服务器地址、扫码或手动点取消时立即释放状态）。 */
+    fun cancelActiveCloudSync() {
+        cloudCancelRequested.set(true)
+        synchronized(dirtyLock) {
+            debounceSyncJob?.cancel()
+            debounceSyncJob = null
+        }
+        activeCloudJob.getAndSet(null)?.cancel()
+        client.cancelActiveCloudCall()
+        if (_activeSyncChannel.value == MiennaSyncChannel.CLOUD) {
+            _activeSyncChannel.value = null
+        }
     }
 
     internal fun notifyRemoteChaptersApplied() {

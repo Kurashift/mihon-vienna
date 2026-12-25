@@ -280,7 +280,9 @@ internal fun CloudSyncTabContent(
     showPass: Boolean,
     onToggleShowPass: () -> Unit,
     canSync: Boolean,
+    canCancel: Boolean,
     onSyncNow: () -> Unit,
+    onCancelSync: () -> Unit,
     onDisable: () -> Unit,
     onScanQr: () -> Unit,
     onImportCode: () -> Unit,
@@ -354,12 +356,21 @@ internal fun CloudSyncTabContent(
                                 Text(text = stringResource(MR.strings.mienna_cloud_disable))
                             }
                         }
-                        Button(
-                            onClick = onSyncNow,
-                            enabled = canSync,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            Text(text = stringResource(MR.strings.mienna_sync_now))
+                        if (canCancel) {
+                            FilledTonalButton(
+                                onClick = onCancelSync,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            ) {
+                                Text(text = stringResource(MR.strings.action_cancel))
+                            }
+                        } else {
+                            Button(
+                                onClick = onSyncNow,
+                                enabled = canSync,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            ) {
+                                Text(text = stringResource(MR.strings.mienna_sync_now))
+                            }
                         }
                     }
                 }

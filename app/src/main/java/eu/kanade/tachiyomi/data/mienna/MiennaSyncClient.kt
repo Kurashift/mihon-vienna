@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.data.mienna
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,6 +15,7 @@ import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
@@ -36,6 +38,22 @@ class MiennaSyncClient(
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val webpMedia = "image/webp".toMediaType()
     private val gzipMedia = "application/gzip".toMediaType()
+    private val activeCloudCall = AtomicReference<Call?>(null)
+
+    /** 主动取消当前正在进行中的云同步网络请求（用于切换服务器地址或用户点取消时立刻脱困）。 */
+    fun cancelActiveCloudCall() {
+        activeCloudCall.getAndSet(null)?.cancel()
+    }
+
+    private inline fun <T> withCloudCall(http: OkHttpClient, req: Request, block: (Response) -> T): T {
+        val call = http.newCall(req)
+        activeCloudCall.set(call)
+        return try {
+            call.execute().use(block)
+        } finally {
+            activeCloudCall.compareAndSet(call, null)
+        }
+    }
 
     private fun normalizedBase(baseUrl: String): String =
         MiennaPairUriParser.normalizeBaseUrl(baseUrl)
@@ -310,7 +328,12 @@ class MiennaSyncClient(
     // ============================================================
 
     private fun clientForCloud(certPinSha256: ByteArray?): OkHttpClient {
-        if (certPinSha256 == null) return client
+        val builder = client.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+        if (certPinSha256 == null) return builder.build()
         val trustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
@@ -326,7 +349,7 @@ class MiennaSyncClient(
         val sslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf<TrustManager>(trustManager), null)
         }
-        return client.newBuilder()
+        return builder
             .sslSocketFactory(sslContext.socketFactory, trustManager)
             .hostnameVerifier { _, _ -> true }
             .build()
@@ -345,7 +368,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer $authToken")
             .get()
             .build()
-        http.newCall(req).execute().use { resp ->
+        return withCloudCall(http, req) { resp ->
             if (resp.code == 401) {
                 throw IOException("同步口令不一致，请确认两端填写了完全相同的口令")
             }
@@ -353,7 +376,7 @@ class MiennaSyncClient(
             if (!resp.isSuccessful) {
                 throw IOException("云同步服务器返回异常: HTTP ${resp.code}")
             }
-            return json.decodeFromString<CloudDeviceListResponse>(raw)
+            json.decodeFromString<CloudDeviceListResponse>(raw)
         }
     }
 
@@ -396,7 +419,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer $authToken")
             .get()
             .build()
-        return http.newCall(req).execute().use { resp ->
+        return withCloudCall(http, req) { resp ->
             if (resp.isSuccessful) resp.body.bytes() else null
         }
     }
@@ -412,7 +435,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer $authToken")
             .head()
             .build()
-        return runCatching { http.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+        return runCatching { withCloudCall(http, req) { it.isSuccessful } }.getOrDefault(false)
     }
 
     fun uploadCloudBytes(
@@ -428,7 +451,7 @@ class MiennaSyncClient(
             .header("Authorization", "Bearer $authToken")
             .put(bytes.toRequestBody(if (isWebp) webpMedia else gzipMedia))
             .build()
-        http.newCall(req).execute().use { resp ->
+        return withCloudCall(http, req) { resp ->
             val raw = resp.body.string()
             if (resp.code == 401) {
                 throw IOException("同步口令不一致，请确认两端填写了完全相同的口令")
@@ -440,7 +463,7 @@ class MiennaSyncClient(
                 throw IOException("云同步上传失败: HTTP ${resp.code}")
             }
             val parsed = runCatching { json.decodeFromString<CloudPutResponse>(raw) }.getOrNull()
-            return parsed?.sha256?.takeIf { it.length == 64 } ?: MiennaSyncMapper.sha256Hex(bytes)
+            parsed?.sha256?.takeIf { it.length == 64 } ?: MiennaSyncMapper.sha256Hex(bytes)
         }
     }
 

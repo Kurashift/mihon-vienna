@@ -2,9 +2,11 @@ package eu.kanade.tachiyomi.data.mienna
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 
 internal fun MiennaSyncService.loadConsumedPeerDigests(): MutableMap<String, String> {
@@ -27,6 +29,9 @@ internal fun MiennaSyncService.saveConsumedPeerDigests(map: Map<String, String>)
  */
 internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Boolean = false): MiennaSyncReport =
     syncMutex.withLock {
+        val currentJob = coroutineContext[Job]
+        cloudCancelRequested.set(false)
+        activeCloudJob.set(currentJob)
         setActiveSyncChannel(MiennaSyncChannel.CLOUD)
         val dirtyGenAtStart = currentDirtyGeneration()
         try {
@@ -354,11 +359,17 @@ internal suspend fun MiennaSyncService.syncViaCloudRelayImpl(forceCheckLocal: Bo
         } catch (err: CancellationException) {
             throw err
         } catch (err: Throwable) {
+            if (cloudCancelRequested.get()) {
+                throw CancellationException("Cloud sync cancelled", err)
+            }
             val (_, friendly) = MiennaSyncClient.classifyCloudError(err)
             preferences.cloudLastError.set(friendly)
             throw IOException(friendly, err)
         } finally {
-            setActiveSyncChannel(null)
+            activeCloudJob.compareAndSet(currentJob, null)
+            if (activeSyncChannel.value == MiennaSyncChannel.CLOUD) {
+                setActiveSyncChannel(null)
+            }
         }
     }
 
