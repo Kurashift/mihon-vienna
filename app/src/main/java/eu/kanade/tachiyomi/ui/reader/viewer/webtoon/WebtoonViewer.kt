@@ -174,6 +174,12 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                         selectCurrentItem(item, userInitiated = userInitiated)
                         if (item is WebtoonPageItem) {
                             activity.onScrollSettled(item.page, userInitiated = userInitiated)
+                        } else if (item is ChapterTransition.Next && userInitiated) {
+                            // 甩滑直接停稳在篇末过渡条上时，把上一章末页交由状态机结算，防止未停在末页图片上导致漏标已读
+                            val lastPage = item.from.pages?.lastOrNull()
+                            if (lastPage != null) {
+                                activity.onScrollSettled(lastPage, userInitiated = true)
+                            }
                         }
                         lastScrollDirection = 0
                     }
