@@ -32,7 +32,7 @@ internal fun localLibraryChapterFileNames(
     if (fileNames == null || chapterCount < 0) return null
     if (listingModifiedAt < 0 || listingModifiedAt != indexedModifiedAt) return null
     if (fileNames.any { !isValidLocalChapterRelativePath(it) }) return null
-    if (topLevelLocalEntryCount(fileNames).toLong() != chapterCount) return null
+    if (fileNames.size.toLong() != chapterCount) return null
     return fileNames
 }
 

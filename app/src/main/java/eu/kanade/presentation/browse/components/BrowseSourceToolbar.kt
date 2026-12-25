@@ -134,7 +134,7 @@ fun BrowseSourceToolbar(
                         }
                         return@buildList
                     }
-                    if (isLocalSource) {
+                    if (isLocalSource || isMiennaSource) {
                         add(
                             AppBar.Action(
                                 title = stringResource(MR.strings.audio_title),

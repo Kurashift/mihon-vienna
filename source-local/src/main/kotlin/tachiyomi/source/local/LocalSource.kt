@@ -738,7 +738,7 @@ class LocalSource(
         } else {
             resolveScannedMangaCover(name, observed)
         },
-        chapterCount = topLevelLocalEntryCount(observed.state.chapterFileNames.orEmpty()),
+        chapterCount = observed.state.chapterFileNames.orEmpty().size,
         latestChapterModified = observed.latestModified,
         coverLookedUp = true,
     )
@@ -1129,19 +1129,27 @@ class LocalSource(
         return try {
             if (!listingIndexFile.exists()) return null
             val root = JSONObject(listingIndexFile.readText())
-            if (root.optInt("version", -1) != LISTING_INDEX_VERSION) return null
+            val version = root.optInt("version", -1)
+            if (version != LISTING_INDEX_VERSION && version != LEGACY_TOP_LEVEL_COUNT_INDEX_VERSION) return null
             val baseUri = root.optString("baseUri")
             if (expectedBaseUri != null && baseUri != expectedBaseUri) return null
+            val persistedNames = if (version == LEGACY_TOP_LEVEL_COUNT_INDEX_VERSION && baseUri.isNotEmpty()) {
+                chapterNamesIndexStore.readSnapshot(baseUri)?.manga.orEmpty()
+            } else {
+                emptyMap()
+            }
             val entries = mutableMapOf<String, ListingIndexEntry>()
             val array = root.optJSONArray("entries") ?: return null
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 val name = item.optString("name")
                 if (name.isEmpty()) continue
+                val storedCount = item.optInt("chapterCount", -1)
+                val migratedCount = persistedNames[name]?.size?.takeIf { it > 0 } ?: storedCount
                 entries[name] = ListingIndexEntry(
                     dirLastModified = item.optLong("dirLastModified", 0L),
                     coverUri = item.optString("coverUri").takeIf { it.isNotEmpty() },
-                    chapterCount = item.optInt("chapterCount", -1),
+                    chapterCount = migratedCount,
                     latestChapterModified = item.optLong("latestChapterModified", 0L),
                     coverLookedUp = item.optBoolean("coverLookedUp", false),
                 )
@@ -1152,7 +1160,11 @@ class LocalSource(
                 baseDirLastModified = root.optLong("baseDirLastModified", -1L),
                 builtAt = root.optLong("builtAt", 0L),
                 confirmedEmpty = root.optBoolean("confirmedEmpty", false),
-            )
+            ).also { loaded ->
+                if (version == LEGACY_TOP_LEVEL_COUNT_INDEX_VERSION) {
+                    saveListingIndex(loaded, notify = false)
+                }
+            }
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e) { "Failed to load local source listing index" }
             null
@@ -1938,7 +1950,7 @@ class LocalSource(
                         val baseline = previous?.fingerprint ?: legacy?.fingerprint ?: cached?.fingerprint
                         val listingEntry = listingIndex?.entries?.get(name)
                         val changed = pending || baseline != state.fingerprint ||
-                            listingEntry?.chapterCount != topLevelLocalEntryCount(state.chapterFileNames.orEmpty()) ||
+                            listingEntry?.chapterCount != state.chapterFileNames.orEmpty().size ||
                             (listingEntry != null && !listingEntry.coverLookedUp) ||
                             (!reuseUnchangedFolders && listingEntry != null && listingEntry.coverUri == null)
                         name to FolderScan(state, observation.takeIf { changed })
@@ -2326,9 +2338,9 @@ class LocalSource(
         val isSingleChapter: Boolean
             get() = singleChapterPages.isNotEmpty()
 
-        /** Top-level work count shown on artist cards: a 3-tier multi-episode folder counts as 1 work. */
+        /** Actual total chapter count across 2-tier loose entries and 3-tier subfolder episodes. */
         val count: Int
-            get() = if (isSingleChapter) 1 else topLevelLocalEntryCount(chapterFileNames)
+            get() = if (isSingleChapter) 1 else entries.size
 
         val latestModified: Long
             get() = if (isSingleChapter) {
@@ -3234,7 +3246,8 @@ class LocalSource(
         const val ORDER_BY_CHAPTER_COUNT = 2
 
         // 5: 3-tier work container folders count as 1 top-level entry per folder on artist cards.
-        private const val LISTING_INDEX_VERSION = 5
+        private const val LEGACY_TOP_LEVEL_COUNT_INDEX_VERSION = 5
+        private const val LISTING_INDEX_VERSION = 6
 
         // 6: chapter entries support 3-tier `<subfolder>/<episode>` relative paths.
         private const val CHAPTER_INDEX_VERSION = 6
@@ -3292,17 +3305,12 @@ internal fun shouldReusePersistedListing(
     return !isAccessible || (hasEntries && isFresh)
 }
 
-internal fun topLevelLocalEntryCount(chapterFileNames: Collection<String>): Int {
-    if (chapterFileNames.isEmpty()) return 0
-    return chapterFileNames.mapTo(HashSet()) { it.substringBefore('/') }.size
-}
-
 internal fun resolvedLocalChapterCount(
     scannedChapterFiles: Set<String>?,
     measuredChapterCount: Int,
     previousConfirmedChapterCount: Int? = null,
 ): Int {
-    return scannedChapterFiles?.let(::topLevelLocalEntryCount)
+    return scannedChapterFiles?.size
         ?: measuredChapterCount.takeIf { it > 0 }
         ?: previousConfirmedChapterCount?.takeIf { it > 0 }
         ?: measuredChapterCount
