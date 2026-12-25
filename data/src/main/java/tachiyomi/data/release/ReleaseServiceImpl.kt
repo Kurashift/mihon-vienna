@@ -90,18 +90,20 @@ class ReleaseServiceImpl(
         val releaseLink = "https://github.com/${arguments.repository}/releases/tag/$tag"
 
         val rawInfo = runCatching {
-            networkService.client
-                .newCall(
-                    GET("https://raw.githubusercontent.com/${arguments.repository}/$tag/docs/release-post-$tag.md"),
-                )
-                .await()
-                .use { resp ->
-                    if (resp.isSuccessful) {
-                        stripMarkdownH1Heading(resp.body.string())
-                    } else {
-                        ""
+            listOf("main", tag).firstNotNullOfOrNull { ref ->
+                networkService.client
+                    .newCall(
+                        GET("https://raw.githubusercontent.com/${arguments.repository}/$ref/docs/release-post-$tag.md"),
+                    )
+                    .await()
+                    .use { resp ->
+                        if (resp.isSuccessful) {
+                            stripMarkdownH1Heading(resp.body.string()).takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        }
                     }
-                }
+            } ?: ""
         }.getOrDefault("")
 
         val sizeBytes = runCatching {
