@@ -390,7 +390,12 @@ class MiennaSyncService(
                     val allUnmatched = mergeResult.unmatchedDetails + pullStats.unmatchedDetails
                     saveUnmatchedReport(allUnmatched)
 
-                    runCatching { remoteStateReconciler?.syncRemoteHistoryToLocalDb() }
+                    val historySynced = runCatching {
+                        remoteStateReconciler?.syncRemoteHistoryToLocalDb() ?: 0
+                    }.getOrDefault(0)
+                    if (historySynced > 0) {
+                        notifyRemoteChaptersApplied()
+                    }
 
                     preferences.lastSyncAt.set(mergeResult.serverTime)
                     clearPendingChangesIfUnchanged(dirtyGenAtStart)

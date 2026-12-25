@@ -176,8 +176,11 @@ class HistoryRepositoryImpl(
                     database.historyQueries.insertReadingLocator(it.sourceId, it.mangaUrl, it.chapterUrl, key)
                 }
                 val local = existing?.toPermanentRecord()
-                val changedState = local == null || matches.size > 1 || merged.completed != local.completed ||
-                    merged.stateVersion != local.stateVersion || merged.stateActor != local.stateActor
+                // H1.3 修复：matches.size > 1 仅做多条重复 record_key 别名收敛，不视为状态翻转，
+                // 避免因双端 record_key 前缀不同而误触发 applyPermanentCompletionToChapter 清零未读在读页码。
+                val changedState = local == null ||
+                    merged.completed != local.completed ||
+                    merged.stateVersion > local.stateVersion
                 if (changedState) database.historyQueries.applyPermanentCompletionToChapter(key)
             }
             val newlyAttached = database.historyQueries.getUnlinkedChapterLocators().awaitAsList()

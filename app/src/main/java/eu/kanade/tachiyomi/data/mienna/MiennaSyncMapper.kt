@@ -222,6 +222,11 @@ object MiennaSyncMapper {
         val clampedHistoryVisUpdatedAt = clampRemoteTs(server.historyVisibilityUpdatedAt, nowMs)
         val remoteHistoryHidden = server.historyHiddenAt != null &&
             clampedHistoryVisUpdatedAt > maxOf(local.lastReadAtMs, serverActivityAt)
+        // H4 修复：本地已隐藏历史时，普通同步的 lastOpenedAt / lastReadAt 不得将其复活；
+        // 仅当远端具备明确更新的可见时间戳且自身未隐藏时，才允许更新/恢复历史可见性。
+        val allowHistoryUpdate = !remoteHistoryHidden &&
+            serverActivityAt > local.lastReadAtMs &&
+            (!local.historyHidden || (server.historyHiddenAt == null && clampedHistoryVisUpdatedAt > local.lastReadAtMs))
 
         var nextRead: Boolean? = null
         var nextLastPageRead: Long? = null
@@ -245,7 +250,7 @@ object MiennaSyncMapper {
                 if (takeServerProgress && serverLastPage1Based != local.lastPageRead) {
                     nextLastPageRead = serverLastPage1Based
                 }
-                if (!remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+                if (allowHistoryUpdate) {
                     nextHistoryLastReadAt = serverActivityAt
                 }
             }
@@ -261,12 +266,12 @@ object MiennaSyncMapper {
             }
             // 仅当对端确实有真实阅读/打开时间（serverActivityAt > 0）时才写入手机阅读历史；
             // 纯手动标已读（lastReadAt == null && lastOpenedAt == null）绝不拿 updatedAt 伪造阅读历史！
-            if (serverActivityAt > 0L && !remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+            if (serverActivityAt > 0L && allowHistoryUpdate) {
                 nextHistoryLastReadAt = serverActivityAt
             }
         } else if (server.isRead && local.read) {
             // 已读重看：远端有更新的阅读/打开时间且未被隐藏，同步刷新手机端历史排序时间
-            if (!remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+            if (allowHistoryUpdate) {
                 nextHistoryLastReadAt = serverActivityAt
             }
         } else if (!local.read && !server.isRead) {
@@ -279,7 +284,7 @@ object MiennaSyncMapper {
             if (takeServerProgress && serverLastPage1Based != local.lastPageRead) {
                 nextLastPageRead = serverLastPage1Based
             }
-            if (!remoteHistoryHidden && serverActivityAt > local.lastReadAtMs) {
+            if (allowHistoryUpdate) {
                 nextHistoryLastReadAt = serverActivityAt
             }
         }

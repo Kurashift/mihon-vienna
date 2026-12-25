@@ -154,13 +154,15 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
 
         val durMs = hist?.readDuration ?: 0L
         if (durMs > 0L) {
+            val bucketUpdatedAt = lastReadAt.takeIf { it > 0L }
+                ?: MiennaSyncMapper.normalizeToMillis(chapter.lastModifiedAt).coerceAtLeast(1L)
             durations.add(
                 DurationBucketSyncRecord(
                     chapterSyncUid = identity.syncUid.ifEmpty { null },
                     relPath = identity.relPath.ifEmpty { null },
                     clientId = clientId,
                     durationMs = durMs,
-                    updatedAt = maxOf(lastReadAt, now),
+                    updatedAt = bucketUpdatedAt,
                 ),
             )
         }
@@ -654,9 +656,9 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
     }
 
     // 区分「真实阅读进度时间」与「仅打开未翻页时间」：
-    // 未读且未翻页（lastPageRead == 0）时只上报 lastOpenedAt，不冒充 lastReadAt，
-    // 防止同步中途手机误点未翻页把 PC 端真实翻页进度冲掉（同时照常进入跨端阅读历史）。
-    val hasRealReadProgress = chapter.read || chapter.lastPageRead > 0L
+    // lastPageRead 为 1-based（0 或 1 均对应 0-based 第 0 页未翻页），此时只上报 lastOpenedAt 不冒充 lastReadAt，
+    // 防止仅打开未翻页在 PC 端写入 read_page=0 && last_read_at>0 造成总览在读数虚高或覆盖真实进度。
+    val hasRealReadProgress = chapter.read || chapter.lastPageRead > 1L
 
     return ChapterSyncDelta(
         syncUid = identity.syncUid.ifEmpty { null },

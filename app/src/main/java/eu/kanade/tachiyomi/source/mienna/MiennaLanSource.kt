@@ -264,13 +264,17 @@ class MiennaLanSource(
         val chapterId = data.chapter.id
         MiennaIdentityCache.recordChapter(chapterId, data.chapter.syncUid, data.chapter.relPath)
         val width = mobileMaxWidth
+        val version = data.chapter.fileMtime
         return data.pages.map { page ->
+            // 仅把稳定的画质与 file_mtime 版本号写入 URL 作为 ChapterCache 缓存键，
+            // 鉴权统一由 MiennaLanSource.client 拦截器自动注入 Authorization: Bearer 头，
+            // 彻底消除删页后永久命中陈旧缓存以及 Token 轮换导致缓存失效/401 的问题。
             val rawUrl = if (width > 0) {
-                "$base/api/v1/chapters/$chapterId/pages/${page.index}?max_width=$width&format=webp"
+                "$base/api/v1/chapters/$chapterId/pages/${page.index}?max_width=$width&format=webp&v=$version"
             } else {
-                "$base/api/v1/chapters/$chapterId/pages/${page.index}"
+                "$base/api/v1/chapters/$chapterId/pages/${page.index}?v=$version"
             }
-            Page(page.index, "", appendToken(rawUrl))
+            Page(page.index, "", rawUrl)
         }
     }
 

@@ -318,13 +318,30 @@ class MiennaRemoteStateReconciler(
             }
         }
 
+        val permanentRecords = runCatching { historyRepository.exportPermanentRecords() }.getOrDefault(emptyList())
+        val hiddenLocalReadAtByRel = HashMap<String, Long>()
+        val explicitUnreadLocalRels = HashSet<String>()
+        for (rec in permanentRecords) {
+            if (rec.sourceId != LocalSource.ID) continue
+            val norm = MiennaSyncMapper.normalizeRelPath(rec.chapterUrl)
+            if (norm.isEmpty()) continue
+            if (rec.hidden) {
+                val prev = hiddenLocalReadAtByRel[norm] ?: 0L
+                if (rec.readAt >= prev) hiddenLocalReadAtByRel[norm] = rec.readAt
+            }
+            if (rec.stateVersion > 0L && !rec.completed) {
+                explicitUnreadLocalRels.add(norm)
+            }
+        }
+
         val miennaSource = sourceManager.get(MiennaLanSource.ID) as? MiennaLanSource
         val localChapterUpdates = ArrayList<ChapterUpdate>()
         val historyUpdates = ArrayList<HistoryUpdate>()
         var syncedCount = 0
 
         for (rc in remoteHistory) {
-            val readAtMs = maxOf(rc.lastReadAt ?: 0L, rc.lastOpenedAt ?: 0L, rc.markedReadAt ?: 0L)
+            // H4 修复：绝不把纯手动标已读时间 markedReadAt 混入阅读历史时间
+            val readAtMs = maxOf(rc.lastReadAt ?: 0L, rc.lastOpenedAt ?: 0L)
             if (readAtMs <= 0L) continue
             val normRel = MiennaSyncMapper.normalizeRelPath(rc.relPath)
             val targetLastPage = MiennaSyncMapper.miennaToMihonLastPageRead(
@@ -339,9 +356,26 @@ class MiennaRemoteStateReconciler(
             val localMatch = if (normRel.isNotEmpty()) localChapterByRel[normRel] else null
             if (localMatch != null) {
                 val existingReadAt = localHistoryByChapterId[localMatch.id] ?: 0L
-                if (readAtMs > existingReadAt || (rc.isRead && !localMatch.read)) {
-                    val mergedRead = localMatch.read || rc.isRead
-                    val mergedPage = maxOf(localMatch.lastPageRead, targetLastPage)
+                val isExplicitUnread = normRel in explicitUnreadLocalRels
+                val hiddenAtOrReadAt = hiddenLocalReadAtByRel[normRel]
+                val blockedByLocalHidden = hiddenAtOrReadAt != null && readAtMs <= hiddenAtOrReadAt
+
+                val mergedRead = when {
+                    isExplicitUnread -> false
+                    rc.isRead -> true
+                    else -> localMatch.read
+                }
+                val mergedPage = when {
+                    mergedRead -> maxOf(localMatch.lastPageRead, targetLastPage)
+                    readAtMs > existingReadAt && targetLastPage > 0L -> targetLastPage
+                    else -> maxOf(localMatch.lastPageRead, targetLastPage)
+                }
+                val chapterChanged = mergedRead != localMatch.read ||
+                    mergedPage != localMatch.lastPageRead ||
+                    (rc.pageCount > 0L && localMatch.totalPages <= 0L)
+                val shouldUpdateHistory = !blockedByLocalHidden && readAtMs > existingReadAt
+
+                if (chapterChanged) {
                     localChapterUpdates.add(
                         ChapterUpdate(
                             id = localMatch.id,
@@ -350,15 +384,17 @@ class MiennaRemoteStateReconciler(
                             totalPages = rc.pageCount.takeIf { it > 0L },
                         ),
                     )
-                    if (readAtMs > existingReadAt) {
-                        historyUpdates.add(
-                            HistoryUpdate(
-                                chapterId = localMatch.id,
-                                readAt = Date(readAtMs),
-                                sessionReadDuration = 0L,
-                            ),
-                        )
-                    }
+                }
+                if (shouldUpdateHistory) {
+                    historyUpdates.add(
+                        HistoryUpdate(
+                            chapterId = localMatch.id,
+                            readAt = Date(readAtMs),
+                            sessionReadDuration = 0L,
+                        ),
+                    )
+                }
+                if (chapterChanged || shouldUpdateHistory) {
                     syncedCount++
                 }
                 continue

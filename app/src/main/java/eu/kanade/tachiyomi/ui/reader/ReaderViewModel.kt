@@ -1149,7 +1149,12 @@ class ReaderViewModel @JvmOverloads constructor(
         val miennaLastPage = readerChapter.chapter.last_page_read.toLong()
         val miennaTotalPages = readerChapter.pages?.size?.toLong() ?: domainChapter?.totalPages ?: 0L
         val mergedRead = localChapter.read || miennaRead
-        val mergedLastPage = maxOf(localChapter.lastPageRead, miennaLastPage)
+        // H5 修复：未读重读回退时按当前真实阅读页落盘，不再被 maxOf 永久锁死在旧页码
+        val mergedLastPage = when {
+            mergedRead -> maxOf(localChapter.lastPageRead, miennaLastPage)
+            miennaLastPage > 1L -> miennaLastPage
+            else -> maxOf(localChapter.lastPageRead, miennaLastPage)
+        }
         val mergedTotalPages = miennaTotalPages.takeIf { it > 0L && localChapter.totalPages <= 0L }
         if (mergedRead != localChapter.read ||
             mergedLastPage != localChapter.lastPageRead ||
