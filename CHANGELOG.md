@@ -12,6 +12,29 @@ The format is a modified version of [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [v2.4.6] - 2026-12-25
+### Added
+- 本地三层合集目录支持与同步闭环：数据库迁移至 schema 32（`32.sqm`，新增 `local_folders` 表），支持子合集文件夹译名、自定义封面、拖拽排位与备份往返还原（`Backup.backupLocalFolders`，`@ProtoNumber 110`）
+- 跨端进度防误覆盖护栏与跳转胶囊：阅读器落盘引入基于 `chapterProgressBaselines` 的乐观 CAS 保护；当远端同步推进进度时底部弹出轻提示胶囊支持一键续读、滑动或返回键关闭，不再静默覆写远端进度
+- 「PC端藏库」与藏库「已下载」切换视图：顶栏下拉支持在藏库 / PC端藏库 / 已下载之间持久化切换；未配对时展示就地配对引导页并支持进入多端同步页自动 2.5s 轻量探活；补齐右侧快速滚动条、卡片序号与筛选空态
+- 退回列表视口外定位与柔和归位脉冲：新增 `ReturnAnchorTracker` 与 `Modifier.returnAnchorPulse`，从详情页或阅读器退回藏库、书架、个人清单、历史页时自动把视口外目标卡片平滑滚入并轻闪提示
+- 统一「导出清单」底部面板与高危清空自动备份：整合藏库、书架与个人清单导出；执行高危清空操作前自动写入带 `_pre-clear_` 前缀的标准 `.tachibk` 备份，手动还原任意 `.tachibk` 时同步恢复最近阅读可见性
+
+### Improved
+- 重构更新提示为底部抽屉并整理关于页：新版更新抽屉自动裁掉发布正文网页附件段，关于页与 README 补齐极简中文反馈入口与 Issue 模板
+- 局域网连接与诊断体验：请求自动绕过 Clash TUN 代理并优先走物理 Wi-Fi 直连，统一局域网连接与浏览报错分类，精简多端同步主界面并将高级选项收拢为原生二级设置页
+- 性能与数据库稳健性：启用 SQLite WAL 多读连接池并升级迁移前快照支持 WAL 侧伴文件；消除个人清单跨标签卡顿与随机抽选 N+1 查库；统一简繁文案并清理 49 条废弃文案
+- 本地合集阅读器体验：支持双向无缝循环、消除跨篇闪现，补齐顶栏总进度与读完提示
+
+### Fixed
+- 多端同步与永久阅读账本一致性（H1–H6 专项清零）：数据库迁移至 schema 33（`33.sqm`，新增 `history.visibility_updated_at` 毫秒列），彻底解决本地已隐藏历史被远端较早打开记录复活的问题；`applyServerDurations` 改为单调 `updateReadDurationMax`、`mergeForChapterMove` 改用 `max(time_read)` 防时长翻倍；`HistoryRepositoryImpl` 合并多条重复 `record_key` 不再清零未读在读页码；`MiennaLanSource` 页图 URL 携带 `file_mtime` 版本并移除易变 `token` 参数解决删页缓存陈旧；`MiennaLanContentHandlers` 补齐 `duration_only` 与乐观 CAS，手动标已读不再伪造历史；镜像重路由接入 CAS 护栏与显式未读同步
+- 阅读器状态与交互修复：修复跨端进度胶囊弹出时提前覆写基线的漏洞；切篇与预加载前刷新数据库最新进度并加入 `chapterLoadGeneration` 代际并发保护；修复工具栏上下集切篇抹除邻篇断点与条漫甩滑停稳在过渡条时漏标上一章已读的问题
+- 篇目与局域网书库自然排序：对称支持无编号带副标题系列（如《魔王城的魅魔》）插入虚拟 `0.5` 序阶、全角数字 `０`–`９` 归一化自然排序，局域网书库列表与平铺篇目对齐自然排序及状态筛选，个人清单优先展示按作品去重的 `work_count`
+- 本地库与 UI 细节修复：修复本地漫画导入页闪退与新建个人清单主线程崩溃、三层作品计数与 SAF 保护、详情页非本地源五按钮挤压截断、书架底部抽屉与顶部溢出菜单闪烁，以及历史页未翻页 `0/N` 进度口径
+
+### Other
+- Version: `versionCode` 233 → 234，`versionName` 2.4.5 → 2.4.6；数据库由 schema 31 迁移至 schema 33（`32.sqm` 新增 `local_folders`，`33.sqm` 新增 `history.visibility_updated_at`）
+
 ## [v2.4.5] - 2026-12-21
 ### Added
 - 多端同步与局域网共享（Mienna）：内置 Mienna PC 局域网源（`MiennaLanSource`）、手机端轻量局域网 HTTP 共享服务（`MiennaLanServer` + 前台保活服务，私网/Tailscale 白名单与常量时间 Bearer Token 鉴权，支持电脑直连阅读与 CBZ/归档推拉传输）、免注册云同步中继与 WebDAV 离线错峰中转；新增离线 Camera2 扫码（`zxing-core`，无 GMS 依赖）、裸 IP 自签 TLS `#pin=<SHA-256>` 证书指纹固定及双栏卡片界面（局域网 / 云同步）；双向同步覆盖阅读进度、中文译名、好本子、个人清单与备注、永久阅读账本（含隐藏态）、随机冷却池（50 部 / 1 小时）、书架分类、书签、阅读时长、显式自定义主封面/篇目封面（轻量 WebP ≤420×630 q=78）以及作品详情篇目排序/显示偏好与手动拖拽排位；支持 8 秒本地变更防抖推、退阅读 2 秒防抖推、前后台自动检查与冲刷、SHA-256 未变更短路与 5 分钟时钟偏移护栏
