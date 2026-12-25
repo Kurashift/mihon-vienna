@@ -187,6 +187,10 @@ object SettingsMiennaScreen : SearchableSettings {
         val isCloudInputReady = cloudUrlDraft.trim().isNotEmpty() && cloudPassDraft.trim().length >= 4
         val isCloudSyncing = activeChannel == MiennaSyncChannel.CLOUD
         val isLanSyncing = activeChannel == MiennaSyncChannel.LAN
+        val cloudDraftChanged =
+            MiennaPairUriParser.normalizeBaseUrl(cloudUrlDraft) !=
+                MiennaPairUriParser.normalizeBaseUrl(cloudUrlPref) ||
+                cloudPassDraft.trim() != cloudPassPref.trim()
 
         var activeTab by remember {
             mutableStateOf(
@@ -307,12 +311,26 @@ object SettingsMiennaScreen : SearchableSettings {
             }
         }
 
-        fun runCloudSync() {
-            val normalizedUrl = MiennaPairUriParser.normalizeBaseUrl(cloudUrlDraft)
-            val trimmedPass = cloudPassDraft.trim()
-            if (isCloudSyncing || normalizedUrl.isEmpty() || trimmedPass.length < 4) return
+        fun runCloudSync(
+            urlOverride: String? = null,
+            passOverride: String? = null,
+            interruptExisting: Boolean = false,
+        ) {
+            val normalizedUrl = MiennaPairUriParser.normalizeBaseUrl(urlOverride ?: cloudUrlDraft)
+            val trimmedPass = (passOverride ?: cloudPassDraft).trim()
+            if (normalizedUrl.isEmpty() || trimmedPass.length < 4) return
+            val configChanged =
+                normalizedUrl != MiennaPairUriParser.normalizeBaseUrl(cloudUrlPref) ||
+                    trimmedPass != cloudPassPref.trim()
+            if (isCloudSyncing && !interruptExisting && !configChanged) return
+            if (isCloudSyncing) {
+                syncService.cancelActiveCloudSync()
+            }
             preferences.cloudRelayUrl.set(normalizedUrl)
             preferences.cloudRelayPassphrase.set(trimmedPass)
+            if (configChanged) {
+                preferences.cloudLastError.set("")
+            }
             scope.launch {
                 runCatching { syncService.syncViaCloudRelay(forceCheckLocal = true) }
                     .onSuccess { report ->
@@ -331,6 +349,7 @@ object SettingsMiennaScreen : SearchableSettings {
                         }
                     }
                     .onFailure { err ->
+                        if (err is kotlinx.coroutines.CancellationException) return@onFailure
                         context.toast(
                             context.stringResource(
                                 MR.strings.mienna_sync_failed,
@@ -418,9 +437,12 @@ object SettingsMiennaScreen : SearchableSettings {
                             onPassChange = { cloudPassDraft = it },
                             showPass = showCloudPass,
                             onToggleShowPass = { showCloudPass = !showCloudPass },
-                            canSync = isCloudInputReady && !isCloudSyncing,
-                            onSyncNow = ::runCloudSync,
+                            canSync = isCloudInputReady && (!isCloudSyncing || cloudDraftChanged),
+                            canCancel = isCloudSyncing && !cloudDraftChanged,
+                            onSyncNow = { runCloudSync(interruptExisting = cloudDraftChanged) },
+                            onCancelSync = { syncService.cancelActiveCloudSync() },
                             onDisable = {
+                                syncService.cancelActiveCloudSync()
                                 preferences.cloudRelayEnabled.set(false)
                                 preferences.cloudLastError.set("")
                                 context.toast(MR.strings.mienna_cloud_disabled)
@@ -488,12 +510,17 @@ object SettingsMiennaScreen : SearchableSettings {
                     showQrScanner = false
                     val cloudParsed = MiennaPairUriParser.parseCloudShareUri(raw)
                     if (cloudParsed != null) {
+                        syncService.cancelActiveCloudSync()
                         preferences.applyCloudConfig(cloudParsed)
                         cloudUrlDraft = cloudParsed.baseUrl
                         cloudPassDraft = cloudParsed.passphrase
                         activeTab = SyncTab.CLOUD
                         context.toast(MR.strings.mienna_cloud_applied)
-                        runCloudSync()
+                        runCloudSync(
+                            urlOverride = cloudParsed.baseUrl,
+                            passOverride = cloudParsed.passphrase,
+                            interruptExisting = true,
+                        )
                         return@MiennaQrScannerDialog
                     }
                     val lanParsed = MiennaPairUriParser.parse(raw)
@@ -518,12 +545,17 @@ object SettingsMiennaScreen : SearchableSettings {
                     if (parsed == null) {
                         context.toast(MR.strings.mienna_pair_uri_invalid)
                     } else {
+                        syncService.cancelActiveCloudSync()
                         preferences.applyCloudConfig(parsed)
                         cloudUrlDraft = parsed.baseUrl
                         cloudPassDraft = parsed.passphrase
                         showCloudCodeDialog = false
                         context.toast(MR.strings.mienna_cloud_applied)
-                        runCloudSync()
+                        runCloudSync(
+                            urlOverride = parsed.baseUrl,
+                            passOverride = parsed.passphrase,
+                            interruptExisting = true,
+                        )
                     }
                 },
             )
