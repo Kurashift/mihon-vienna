@@ -59,7 +59,7 @@ fun PermanentReadingRecord.mergeImportedRecord(
         incoming.readAt > readAt -> incoming.hidden
         restoreHiddenVisibility -> hidden && incoming.hidden
         else -> hidden
-    }.let { h -> if (mergedReadAt > mergedVisibilityUpdatedAt && mergedReadAt > 0L) false else h }
+    }.let { h -> if (mergedVisibilityUpdatedAt > 0L && mergedReadAt > mergedVisibilityUpdatedAt) false else h }
     return copy(
         readAt = mergedReadAt,
         readDuration = maxOf(readDuration, incoming.readDuration),
