@@ -31,7 +31,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.material.icons.Icons
@@ -58,7 +60,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +76,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.icerock.moko.resources.StringResource
+import eu.kanade.presentation.util.ReturnAnchorTracker
+import eu.kanade.presentation.util.ensureReturnItemVisible
+import eu.kanade.presentation.util.returnAnchorPulse
+import kotlinx.coroutines.delay
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 
@@ -341,8 +350,76 @@ fun WorkbenchEntriesContent(
         }
     }
 
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    val returnAnchorEvent by ReturnAnchorTracker.latestEvent.collectAsState()
+    var returnPulseKey by remember { mutableStateOf<String?>(null) }
+    var returnPulseToken by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(returnAnchorEvent?.token, entries.size, groups?.size, viewMode) {
+        val event = returnAnchorEvent ?: return@LaunchedEffect
+        if (!ReturnAnchorTracker.isFreshUnconsumed(event)) return@LaunchedEffect
+
+        // 按实际渲染顺序定位条目及其 LazyList/LazyGrid 下标（含分组头占位）
+        var matchedKey: String? = null
+        var matchedIndex = -1
+        fun findMatch(matchChapterOnly: Boolean): Boolean {
+            var cursor = 0
+            if (groups != null) {
+                for ((_, pair) in groups) {
+                    cursor += 1 // WorkbenchMangaGroupHeader
+                    for (entry in pair.second) {
+                        val hit = if (matchChapterOnly) {
+                            event.chapterId != null && entry.chapterId == event.chapterId
+                        } else {
+                            entry.mangaId == event.mangaId
+                        }
+                        if (hit) {
+                            matchedKey = entry.key
+                            matchedIndex = cursor
+                            return true
+                        }
+                        cursor += 1
+                    }
+                }
+            } else {
+                for ((idx, entry) in entries.withIndex()) {
+                    val hit = if (matchChapterOnly) {
+                        event.chapterId != null && entry.chapterId == event.chapterId
+                    } else {
+                        entry.mangaId == event.mangaId
+                    }
+                    if (hit) {
+                        matchedKey = entry.key
+                        matchedIndex = idx
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        val found = (event.chapterId != null && findMatch(matchChapterOnly = true)) ||
+            findMatch(matchChapterOnly = false)
+        if (!found || matchedKey == null || matchedIndex < 0) return@LaunchedEffect
+
+        ReturnAnchorTracker.consume(event.token)
+        if (viewMode == WorkbenchViewMode.LIST) {
+            listState.ensureReturnItemVisible(matchedIndex)
+        } else {
+            gridState.ensureReturnItemVisible(matchedIndex)
+        }
+        returnPulseKey = matchedKey
+        returnPulseToken = event.token
+        delay(1120L)
+        if (returnPulseToken == event.token) {
+            returnPulseKey = null
+        }
+    }
+
     if (viewMode == WorkbenchViewMode.LIST) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = 4.dp,
@@ -360,11 +437,42 @@ fun WorkbenchEntriesContent(
                         )
                     }
                     items(groupItems, key = { it.key }) { entry ->
+                        Box(
+                            modifier = Modifier.returnAnchorPulse(
+                                active = returnPulseKey == entry.key,
+                                token = returnPulseToken,
+                                cornerRadius = 6.dp,
+                            ),
+                        ) {
+                            WorkbenchListRow(
+                                entry = entry,
+                                selectionMode = selectionMode,
+                                selected = entry.effectiveSelectionIds.all { it in selectedIds },
+                                showMangaSubtitle = false,
+                                onClick = {
+                                    if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
+                                },
+                                onLongClick = { onToggleSelection(entry) },
+                                onOpenManga = { onOpenManga(entry.mangaId) },
+                                onEditNote = onEditNote?.let { cb -> { cb(entry) } },
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(entries, key = { it.key }) { entry ->
+                    Box(
+                        modifier = Modifier.returnAnchorPulse(
+                            active = returnPulseKey == entry.key,
+                            token = returnPulseToken,
+                            cornerRadius = 6.dp,
+                        ),
+                    ) {
                         WorkbenchListRow(
                             entry = entry,
                             selectionMode = selectionMode,
                             selected = entry.effectiveSelectionIds.all { it in selectedIds },
-                            showMangaSubtitle = false,
+                            showMangaSubtitle = !entry.isWorkLevel,
                             onClick = {
                                 if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
                             },
@@ -374,25 +482,11 @@ fun WorkbenchEntriesContent(
                         )
                     }
                 }
-            } else {
-                items(entries, key = { it.key }) { entry ->
-                    WorkbenchListRow(
-                        entry = entry,
-                        selectionMode = selectionMode,
-                        selected = entry.effectiveSelectionIds.all { it in selectedIds },
-                        showMangaSubtitle = !entry.isWorkLevel,
-                        onClick = {
-                            if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
-                        },
-                        onLongClick = { onToggleSelection(entry) },
-                        onOpenManga = { onOpenManga(entry.mangaId) },
-                        onEditNote = onEditNote?.let { cb -> { cb(entry) } },
-                    )
-                }
             }
         }
     } else {
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(112.dp),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -419,6 +513,35 @@ fun WorkbenchEntriesContent(
                         )
                     }
                     items(groupItems, key = { it.key }) { entry ->
+                        Box(
+                            modifier = Modifier.returnAnchorPulse(
+                                active = returnPulseKey == entry.key,
+                                token = returnPulseToken,
+                                cornerRadius = 8.dp,
+                            ),
+                        ) {
+                            WorkbenchGridCard(
+                                entry = entry,
+                                selectionMode = selectionMode,
+                                selected = entry.effectiveSelectionIds.all { it in selectedIds },
+                                onClick = {
+                                    if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
+                                },
+                                onOpenManga = { onOpenManga(entry.mangaId) },
+                                onLongClick = { onToggleSelection(entry) },
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(entries, key = { it.key }) { entry ->
+                    Box(
+                        modifier = Modifier.returnAnchorPulse(
+                            active = returnPulseKey == entry.key,
+                            token = returnPulseToken,
+                            cornerRadius = 8.dp,
+                        ),
+                    ) {
                         WorkbenchGridCard(
                             entry = entry,
                             selectionMode = selectionMode,
@@ -430,19 +553,6 @@ fun WorkbenchEntriesContent(
                             onLongClick = { onToggleSelection(entry) },
                         )
                     }
-                }
-            } else {
-                items(entries, key = { it.key }) { entry ->
-                    WorkbenchGridCard(
-                        entry = entry,
-                        selectionMode = selectionMode,
-                        selected = entry.effectiveSelectionIds.all { it in selectedIds },
-                        onClick = {
-                            if (selectionMode) onToggleSelection(entry) else onEntryClick(entry)
-                        },
-                        onOpenManga = { onOpenManga(entry.mangaId) },
-                        onLongClick = { onToggleSelection(entry) },
-                    )
                 }
             }
         }

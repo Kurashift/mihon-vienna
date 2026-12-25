@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,8 @@ import eu.kanade.presentation.library.components.IndexLabel
 import eu.kanade.presentation.library.components.LastReadBadge
 import eu.kanade.presentation.library.components.MangaCompactGridItem
 import eu.kanade.presentation.library.components.ProgressBadge
+import eu.kanade.presentation.util.ReturnAnchorTracker
+import eu.kanade.presentation.util.isItemComfortablyVisible
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceUiModel
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel
@@ -109,6 +112,35 @@ fun BrowseSourceCompactGrid(
         delay(HIGHLIGHT_HOLD_MILLIS)
         highlightAlpha.animateTo(0f, tween(HIGHLIGHT_FADE_OUT_MILLIS))
         highlightedMangaId = null
+    }
+
+    // 退回列表时的归位定位（视口内不动，视口外平滑带过去）+ 柔和归位脉冲
+    val returnAnchorEvent by ReturnAnchorTracker.latestEvent.collectAsState()
+    var returnPulseMangaId by remember { mutableStateOf<Long?>(null) }
+    var returnPulseToken by remember { mutableStateOf(0L) }
+    LaunchedEffect(returnAnchorEvent?.token, mangaList.itemCount) {
+        val event = returnAnchorEvent ?: return@LaunchedEffect
+        if (!ReturnAnchorTracker.isFreshUnconsumed(event)) return@LaunchedEffect
+        val index = mangaList.itemSnapshotList.items.indexOfFirst {
+            it is BrowseSourceUiModel.Item && it.manga.id == event.mangaId
+        }
+        if (index < 0) return@LaunchedEffect
+        ReturnAnchorTracker.consume(event.token)
+        val targetIndex = index + leadingItemCount
+        if (!gridState.isItemComfortablyVisible(targetIndex)) {
+            isLocating = true
+            try {
+                gridState.smoothLocateToItem(targetIndex, locateTransition)
+            } finally {
+                isLocating = false
+            }
+        }
+        returnPulseMangaId = event.mangaId
+        returnPulseToken = event.token
+        delay(1120L)
+        if (returnPulseToken == event.token) {
+            returnPulseMangaId = null
+        }
     }
 
     LaunchedEffect(locateMangaId, mangaList.itemCount) {
@@ -204,6 +236,8 @@ fun BrowseSourceCompactGrid(
                             coverUpdates = coverUpdates,
                             highlightedMangaId = highlightedMangaId,
                             highlightAlpha = highlightAlpha,
+                            returnPulseMangaId = returnPulseMangaId,
+                            returnPulseToken = returnPulseToken,
                             isSelected = manga.id in selectedIds,
                             dimInLibraryCovers = dimInLibraryCovers,
                             onClick = { onMangaClick(manga) },
@@ -295,6 +329,8 @@ private fun BrowseSourceCompactGridItem(
     coverUpdates: Map<Long, MangaCoverUpdate> = emptyMap(),
     highlightedMangaId: Long? = null,
     highlightAlpha: Animatable<Float, *> = Animatable(0f),
+    returnPulseMangaId: Long? = null,
+    returnPulseToken: Long = 0L,
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = onClick,
 ) {
@@ -304,6 +340,8 @@ private fun BrowseSourceCompactGridItem(
         mangaId = manga.id,
         highlightedMangaId = highlightedMangaId,
         highlightAlpha = highlightAlpha,
+        returnPulseMangaId = returnPulseMangaId,
+        returnPulseToken = returnPulseToken,
     ) {
         MangaCompactGridItem(
             isSelected = isSelected,
