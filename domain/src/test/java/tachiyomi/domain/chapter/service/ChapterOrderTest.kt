@@ -297,6 +297,54 @@ class ChapterOrderTest {
     }
 
     @Test
+    fun `title sort places unnumbered subtitle entries before numbered sequels without inverting bare base`() {
+        displayedTitlesSorted(
+            "魔王城的魅魔 2 ～VS.圣骑士～ [无修]",
+            "魔王城的魅魔 3 ～VS.恩恩爱爱催眠术师～",
+            "魔王城的魅魔 ～VS.淫纹术师～ [无修]",
+        ) shouldBe listOf(
+            "魔王城的魅魔 ～VS.淫纹术师～ [无修]",
+            "魔王城的魅魔 2 ～VS.圣骑士～ [无修]",
+            "魔王城的魅魔 3 ～VS.恩恩爱爱催眠术师～",
+        )
+        displayedTitlesSorted(
+            "Tiny Evil 2 [无修]",
+            "Tiny Evil - 天然抖S雌小鬼",
+            "Tiny Evil [无修]",
+            "Tiny Evil 3 [无修]",
+        ) shouldBe listOf(
+            "Tiny Evil [无修]",
+            "Tiny Evil - 天然抖S雌小鬼",
+            "Tiny Evil 2 [无修]",
+            "Tiny Evil 3 [无修]",
+        )
+        displayedTitlesSorted(
+            "笼中的伊莉雅酱 ～体操服～ (魔法少女☆伊莉雅)",
+            "笼中的伊莉雅酱 (魔法少女☆伊莉雅)",
+            "笼中的伊莉雅酱 ～婚纱～ (魔法少女☆伊莉雅)",
+        ).first() shouldBe "笼中的伊莉雅酱 (魔法少女☆伊莉雅)"
+        displayedTitlesSorted(
+            "笼中的伊莉雅酱 ～Beta～ (魔法少女☆伊莉雅)",
+            "笼中的伊莉雅酱 (魔法少女☆伊莉雅)",
+            "笼中的伊莉雅酱 ～Alpha～ (魔法少女☆伊莉雅)",
+        ) shouldBe listOf(
+            "笼中的伊莉雅酱 (魔法少女☆伊莉雅)",
+            "笼中的伊莉雅酱 ～Alpha～ (魔法少女☆伊莉雅)",
+            "笼中的伊莉雅酱 ～Beta～ (魔法少女☆伊莉雅)",
+        )
+        displayedTitlesSorted(
+            "浊音 2 (五等分的新娘)",
+            "浊音 -咒术催眠- (咒术回战)",
+            "浊音 4 (偶像大师)",
+        ) shouldBe listOf(
+            "浊音 -咒术催眠- (咒术回战)",
+            "浊音 2 (五等分的新娘)",
+            "浊音 4 (偶像大师)",
+        )
+        ChapterTitleSortRules.sortKey("括号21！～From Remilia～") shouldBe "括号21！～From Remilia～"
+    }
+
+    @Test
     fun `legacy translated sorting mode is treated as title sorting`() {
         val manga = Manga.create().copy(chapterFlags = Manga.CHAPTER_SORTING_TRANSLATED_LEGACY)
 

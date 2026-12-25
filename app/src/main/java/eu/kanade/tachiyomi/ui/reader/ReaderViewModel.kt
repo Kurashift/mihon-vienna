@@ -52,6 +52,7 @@ import eu.kanade.tachiyomi.util.lang.byteSize
 import eu.kanade.tachiyomi.util.storage.DiskUtil
 import eu.kanade.tachiyomi.util.storage.cacheImageDir
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -211,6 +212,8 @@ class ReaderViewModel @JvmOverloads constructor(
 
     private val preloadMutex = Mutex()
     private val preloadingChapters = mutableSetOf<ReaderChapter>()
+    private val chapterLoadGeneration = AtomicLong(0)
+    private var activeNewChapterJob: Job? = null
     private val randomTargetWarmupMutex = Mutex()
     private var preloadedJump = RandomJumpPreloadCache.take(mangaId, initialChapterId)
     private val chapterReadingSessions = ConcurrentHashMap<Long, ChapterReadingSession>()
@@ -481,13 +484,29 @@ class ReaderViewModel @JvmOverloads constructor(
     }
 
     /**
+     * 在加载或预加载某章前，从数据库同步该章最新已读状态与页码，
+     * 打破 [chapterList] `by lazy` 在整次阅读期间冻结导致的跨端同步/外部改动不可见问题。
+     */
+    private suspend fun refreshChapterStateFromDb(chapter: ReaderChapter) {
+        val cid = chapter.chapter.id ?: return
+        val fresh = chapterRepository.getChapterById(cid) ?: return
+        chapter.chapter.read = fresh.read
+        chapter.chapter.last_page_read = fresh.lastPageRead.toInt()
+        if (fresh.totalPages > 0L) {
+            chapter.chapter.total_pages = fresh.totalPages.toInt()
+        }
+    }
+
+    /**
      * Loads the given [chapter] with this [loader] and updates the currently active chapters.
      * Callers must handle errors.
      */
     private suspend fun loadChapter(
         loader: ChapterLoader,
         chapter: ReaderChapter,
+        expectedGeneration: Long? = null,
     ): ViewerChapters {
+        refreshChapterStateFromDb(chapter)
         loader.loadChapter(chapter)
 
         // Decide the page this chapter opens at once it is loaded. The restored page index is a
@@ -552,6 +571,10 @@ class ReaderViewModel @JvmOverloads constructor(
         )
 
         withUIContext {
+            // 若期间已有更新的切篇请求产生，丢弃过期加载结果，防止并发覆写 viewerChapters 与错位落盘
+            if (expectedGeneration != null && expectedGeneration != chapterLoadGeneration.get()) {
+                return@withUIContext
+            }
             if (getCurrentChapter()?.chapter?.id != chapter.chapter.id && getCurrentChapter() != null) {
                 updateHistory()
                 historyRecorder.restartTimerIfReading()
@@ -589,12 +612,13 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     private fun loadNewChapter(chapter: ReaderChapter) {
         val loader = loader ?: return
-
-        viewModelScope.launchIO {
+        val generation = chapterLoadGeneration.incrementAndGet()
+        activeNewChapterJob?.cancel()
+        activeNewChapterJob = viewModelScope.launchIO {
             logcat { "Loading ${chapter.chapter.url}" }
 
             try {
-                loadChapter(loader, chapter)
+                loadChapter(loader, chapter, expectedGeneration = generation)
             } catch (e: Throwable) {
                 if (e is CancellationException) {
                     throw e
@@ -609,13 +633,15 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     private suspend fun loadAdjacent(chapter: ReaderChapter) {
         val loader = loader ?: return
+        val generation = chapterLoadGeneration.incrementAndGet()
+        activeNewChapterJob?.cancel()
 
         logcat { "Loading adjacent ${chapter.chapter.url}" }
 
         mutableState.update { it.copy(isLoadingAdjacentChapter = true) }
         try {
             withIOContext {
-                loadChapter(loader, chapter)
+                loadChapter(loader, chapter, expectedGeneration = generation)
             }
         } catch (e: Throwable) {
             if (e is CancellationException) {
@@ -676,6 +702,7 @@ class ReaderViewModel @JvmOverloads constructor(
         val loader = loader ?: return
         try {
             logcat { "Preloading ${chapter.chapter.url}" }
+            refreshChapterStateFromDb(chapter)
             loader.loadChapter(chapter)
         } catch (e: Throwable) {
             if (e is CancellationException) {
@@ -741,7 +768,17 @@ class ReaderViewModel @JvmOverloads constructor(
                 previousChapterId != null &&
                 entryDirection == ChapterEntryDirection.Forward
             ) {
-                chapterReadingSessions[previousChapterId]?.markForwardBoundaryCrossed()
+                val prevSession = chapterReadingSessions[previousChapterId]
+                prevSession?.markForwardBoundaryCrossed()
+                if (prevSession?.canCompleteOnForwardExit() == true) {
+                    val prevLastIndex = getCurrentChapter()
+                        ?.takeIf { it.chapter.id == previousChapterId }
+                        ?.pages
+                        ?.lastIndex
+                    if (prevLastIndex != null && prevLastIndex >= 0) {
+                        progressSession.recordSettled(previousChapterId, prevLastIndex)
+                    }
+                }
             }
             progressSession.beginEntry(selectedChapterId)
             chapterReadingSessions[selectedChapterId] = ChapterReadingSession(
@@ -1959,8 +1996,20 @@ class ReaderViewModel @JvmOverloads constructor(
         ) {
             return
         }
-        // 对端页码与当前已翻到的页码一致（currentPage 与 lastPageRead 均为 1-based）且均未读时，静默对齐不打扰
+        val totalPages = (current.pages?.size ?: remote.totalPages.toInt()).coerceAtLeast(1)
+        // 对端页码与当前已翻到的页码一致（currentPage 与 lastPageRead 均为 1-based）且均未读时，静默对齐不打扰；
+        // 若对端刚把已读撤回为未读，必须同步复位本地内存中的 read 标记与阅读会话状态机。
         if (!remote.read && remote.lastPageRead.toInt() == state.value.currentPage) {
+            if (current.chapter.read) {
+                current.chapter.read = false
+                current.chapter.last_page_read = remote.lastPageRead.toInt()
+                chapterReadingSessions[currId] = ChapterReadingSession(
+                    totalPages = totalPages,
+                    entryDirection = ChapterEntryDirection.Direct,
+                    alreadyRead = false,
+                    lastPageRead = remote.lastPageRead.toInt(),
+                )
+            }
             chapterProgressBaselines[currId] = ChapterProgressBaseline(
                 read = remote.read,
                 lastPageRead = remote.lastPageRead,
@@ -1968,24 +2017,9 @@ class ReaderViewModel @JvmOverloads constructor(
             mutableState.update { it.copy(remoteProgressPrompt = null) }
             return
         }
-        val totalPages = (current.pages?.size ?: remote.totalPages.toInt()).coerceAtLeast(1)
-        if (remote.read) {
-            // 对端已读已合流到本地数据库：同步本地阅读态与基线，阅读器画面保持不动；
-            // 胶囊仅作告知并提供「已读」确认，点击与否都不跳转、不打断当前阅读。
-            current.chapter.read = true
-            current.chapter.last_page_read = remote.lastPageRead.toInt()
-            chapterReadingSessions[currId] = ChapterReadingSession(
-                totalPages = totalPages,
-                entryDirection = ChapterEntryDirection.Direct,
-                alreadyRead = true,
-                lastPageRead = remote.lastPageRead.toInt(),
-            )
-        }
-        // 对齐基线（本地未读进度不被强改）：关闭或处理提示后用户继续翻页可正常落盘，不被 CAS 误拦
-        chapterProgressBaselines[currId] = ChapterProgressBaseline(
-            read = remote.read,
-            lastPageRead = remote.lastPageRead,
-        )
+        // H6 修复：弹出跨端进度轻提示时绝不提前覆写 chapterProgressBaselines！
+        // 只有用户显式点击「前往/已读」或「滑走/关闭」确认后才对齐基线与本地阅读态；
+        // 在用户未确认前继续翻页，CAS 会继续拦截旧窗口写入，避免静默覆盖对端最新进度。
         mutableState.update {
             it.copy(
                 remoteProgressPrompt = RemoteProgressPrompt(
@@ -2010,13 +2044,25 @@ class ReaderViewModel @JvmOverloads constructor(
         if (totalPages <= 0) return
 
         if (prompt.read) {
-            // 已读态确认：不跳页，仅收起胶囊，留在当前页继续看
+            // 已读态确认：同步本地阅读态与基线，不跳页，仅收起胶囊留在当前页继续看
             current.chapter.read = true
+            current.chapter.last_page_read = prompt.lastPageRead.toInt().coerceAtLeast(totalPages)
+            chapterProgressBaselines[currId] = ChapterProgressBaseline(
+                read = true,
+                lastPageRead = prompt.lastPageRead,
+            )
+            chapterReadingSessions[currId] = ChapterReadingSession(
+                totalPages = totalPages,
+                entryDirection = ChapterEntryDirection.Direct,
+                alreadyRead = true,
+                lastPageRead = current.chapter.last_page_read,
+            )
             mutableState.update { it.copy(remoteProgressPrompt = null) }
             return
         }
 
         val targetIndex = (prompt.lastPageRead.toInt() - 1).coerceIn(0, totalPages - 1)
+        current.chapter.read = false
         current.chapter.last_page_read = targetIndex + 1
         chapterProgressBaselines[currId] = ChapterProgressBaseline(
             read = prompt.read,
@@ -2026,7 +2072,7 @@ class ReaderViewModel @JvmOverloads constructor(
             totalPages = totalPages,
             entryDirection = ChapterEntryDirection.Direct,
             alreadyRead = false,
-            lastPageRead = current.chapter.last_page_read.toInt(),
+            lastPageRead = current.chapter.last_page_read,
         )
         progressSession.beginEntry(currId)
         progressSession.recordInitial(currId, targetIndex)
@@ -2037,11 +2083,27 @@ class ReaderViewModel @JvmOverloads constructor(
 
     fun dismissRemoteProgressPrompt() {
         val prompt = state.value.remoteProgressPrompt ?: return
-        if (state.value.currentChapter?.chapter?.id == prompt.chapterId) {
+        val current = state.value.currentChapter
+        val currId = current?.chapter?.id
+        if (current != null && currId == prompt.chapterId) {
             chapterProgressBaselines[prompt.chapterId] = ChapterProgressBaseline(
                 read = prompt.read,
                 lastPageRead = prompt.lastPageRead,
             )
+            // 若对端变更了已读态（特别是从已读撤回为未读），用户选择留在当前页时同步复位内存会话，
+            // 确保后续翻页与完结判定能够正常推进而不被旧 alreadyRead=true 锁死。
+            if (current.chapter.read != prompt.read) {
+                val totalPages = (current.pages?.size ?: prompt.totalPages).coerceAtLeast(1)
+                current.chapter.read = prompt.read
+                val livePage = state.value.currentPage.coerceIn(1, totalPages)
+                current.chapter.last_page_read = if (prompt.read) totalPages else livePage
+                chapterReadingSessions[currId] = ChapterReadingSession(
+                    totalPages = totalPages,
+                    entryDirection = ChapterEntryDirection.Direct,
+                    alreadyRead = prompt.read,
+                    lastPageRead = current.chapter.last_page_read,
+                )
+            }
         }
         mutableState.update { it.copy(remoteProgressPrompt = null) }
     }
