@@ -52,6 +52,7 @@
     <string name="about_section_version">Version &amp; updates</string>
     <string name="about_section_project">Project &amp; support</string>
     <string name="about_mienna_pc">Mienna PC</string>
+    <string name="about_feedback">Report an issue</string>
     <string name="label_default">Default</string>
     <string name="label_warning">Warning</string>
     <string name="label_auto">Auto</string>

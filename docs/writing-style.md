@@ -96,6 +96,8 @@
 | `MihonVienna-<版本>-x86_64.apk` | 安卓模拟器 |
 | `MihonVienna-<版本>-armeabi-v7a.apk` | 老旧 32 位设备 |
 | `MihonVienna-<版本>-universal.apk` | 全架构，体积最大 |
+
+> 用着顺手欢迎给仓库点个 Star；遇到问题或有想法，直接来 [Issues](https://github.com/Kurashift/mihon-vienna/issues) 说话。
 ```
 
 - 一级标题会被 `scripts/publish_release.py` 和发布 workflow 剥掉，Release 页面自带版本号。

@@ -1063,6 +1063,7 @@
     <string name="about_section_version">版本与更新</string>
     <string name="about_section_project">项目与支持</string>
     <string name="about_mienna_pc">Mienna 电脑版</string>
+    <string name="about_feedback">反馈问题</string>
     <string name="supportUsScreen.perks">以下入口用于支持上游 Mihon 项目，不是 Mihon Vienna 的赞助渠道。</string>
     <string name="supportUsScreen.donationPlatform.patreon">Patreon（首选）</string>
     <string name="supportUsScreen.donationPlatform.opencollective">OpenCollective</string>
