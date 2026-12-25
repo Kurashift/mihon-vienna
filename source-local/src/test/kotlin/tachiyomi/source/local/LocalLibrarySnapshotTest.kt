@@ -33,11 +33,11 @@ class LocalLibrarySnapshotTest {
     }
 
     @Test
-    fun `three tier subfolder chapters count as one top level entry`() {
+    fun `three tier subfolder chapters count by actual chapter total`() {
         val names = setOf("Series/001.cbz", "Series/002.cbz", "Oneshot.cbz")
         assertEquals(
             names.mapTo(linkedSetOf()) { "work/$it" },
-            localLibraryChapterUrls("work", 2, 100, 100, names),
+            localLibraryChapterUrls("work", 3, 100, 100, names),
         )
     }
 

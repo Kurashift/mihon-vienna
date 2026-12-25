@@ -17,8 +17,8 @@ import java.nio.file.Path
 class LocalThreeLevelFolderTest {
 
     @Test
-    fun `topLevelLocalEntryCount counts 3-level work folder as 1 entry`() {
-        val entries = listOf(
+    fun `resolvedLocalChapterCount counts actual episodes across 3-level work folders`() {
+        val entries = setOf(
             "OneShot.cbz",
             "SeriesA/001.cbz",
             "SeriesA/002.cbz",
@@ -27,8 +27,8 @@ class LocalThreeLevelFolderTest {
             "SeriesB/002.cbz",
             "LooseDir",
         )
-        // OneShot.cbz (1) + SeriesA (1) + SeriesB (1) + LooseDir (1) = 4
-        assertEquals(4, topLevelLocalEntryCount(entries))
+        // Actual total chapters = 7 (aligned with card badges and Mienna PC chapter_count)
+        assertEquals(7, resolvedLocalChapterCount(entries, measuredChapterCount = 0))
     }
 
     @Test
