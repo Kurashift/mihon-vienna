@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.util.relativeTimeSpanString
 import eu.kanade.tachiyomi.data.mienna.CloudDeviceItem
+import eu.kanade.tachiyomi.data.mienna.MiennaSyncClient
 import kotlinx.coroutines.launch
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
@@ -143,7 +144,7 @@ internal fun CloudSnapshotsDialog(
             error = null
             runCatching { onLoadDevices() }
                 .onSuccess { devices = it }
-                .onFailure { error = it.message ?: it.javaClass.simpleName }
+                .onFailure { error = MiennaSyncClient.classifyCloudError(it).second }
             loading = false
         }
     }
@@ -287,7 +288,7 @@ internal fun CloudSnapshotsDialog(
                                     devices = devices.filterNot { it.filename == fileToDelete }
                                 }
                                 .onFailure {
-                                    error = it.message ?: it.javaClass.simpleName
+                                    error = MiennaSyncClient.classifyCloudError(it).second
                                 }
                             deletingFile = null
                         }

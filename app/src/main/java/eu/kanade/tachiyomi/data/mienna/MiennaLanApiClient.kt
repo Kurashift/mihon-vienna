@@ -87,7 +87,7 @@ class MiennaLanApiClient(
         lanClient().newCall(req).execute().use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
-                throw IOException("获取电脑书库列表失败: HTTP ${resp.code} ${raw.take(160)}")
+                throw MiennaLanError.httpError(resp.code, raw, "获取电脑书库列表")
             }
             val parsed = json.decodeFromString<MiennaWorksListDto>(raw)
             MiennaRemoteCatalogCache.recordWorks(parsed.items)
@@ -101,7 +101,7 @@ class MiennaLanApiClient(
         lanClient().newCall(req).execute().use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
-                throw IOException("获取电脑作品详情失败: HTTP ${resp.code} ${raw.take(160)}")
+                throw MiennaLanError.httpError(resp.code, raw, "获取电脑作品详情")
             }
             val parsed = json.decodeFromString<MiennaWorkDetailDto>(raw)
             MiennaRemoteCatalogCache.recordWorkDetail(parsed)
@@ -115,7 +115,7 @@ class MiennaLanApiClient(
         lanClient().newCall(req).execute().use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
-                throw IOException("获取电脑阅读历史失败: HTTP ${resp.code} ${raw.take(160)}")
+                throw MiennaLanError.httpError(resp.code, raw, "获取电脑阅读历史")
             }
             return json.decodeFromString<List<MiennaChapterDto>>(raw)
         }
@@ -127,7 +127,7 @@ class MiennaLanApiClient(
         lanClient().newCall(req).execute().use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
-                throw IOException("获取电脑个人清单失败: HTTP ${resp.code} ${raw.take(160)}")
+                throw MiennaLanError.httpError(resp.code, raw, "获取电脑个人清单")
             }
             return json.decodeFromString<List<MiennaPersonalListSummaryDto>>(raw)
         }
@@ -140,7 +140,7 @@ class MiennaLanApiClient(
         lanClient().newCall(req).execute().use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
-                throw IOException("随机抽选失败: HTTP ${resp.code} ${raw.take(160)}")
+                throw MiennaLanError.httpError(resp.code, raw, "随机抽选")
             }
             return json.decodeFromString<MiennaRandomPickResponseDto>(raw)
         }
@@ -213,7 +213,7 @@ class MiennaLanApiClient(
         lanClient().newCall(req).execute().use { resp ->
             val raw = resp.body.string()
             if (!resp.isSuccessful) {
-                throw IOException("获取篇目页面列表失败: HTTP ${resp.code} ${raw.take(160)}")
+                throw MiennaLanError.httpError(resp.code, raw, "获取篇目页面列表")
             }
             return json.decodeFromString<MiennaChapterPagesDto>(raw)
         }
@@ -224,7 +224,7 @@ class MiennaLanApiClient(
         val req = newRequestBuilder("$base/api/v1/chapters/$chapterId/pages/$pageIndex", token).get().build()
         lanClient().newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw IOException("下载第 ${pageIndex + 1} 页原图失败: HTTP ${resp.code}")
+                throw MiennaLanError.httpError(resp.code, null, "下载第 ${pageIndex + 1} 页原图")
             }
             return resp.body.bytes()
         }
@@ -246,7 +246,7 @@ class MiennaLanApiClient(
                 throw MiennaDownloadEndpointNotSupportedException("HTTP ${resp.code}")
             }
             if (!resp.isSuccessful) {
-                throw IOException("直下篇目失败: HTTP ${resp.code}")
+                throw MiennaLanError.httpError(resp.code, null, "下载篇目")
             }
             val relPath = resp.header("X-Mienna-Rel-Path")?.let { encoded ->
                 runCatching { URLDecoder.decode(encoded, Charsets.UTF_8.name()) }.getOrNull()
