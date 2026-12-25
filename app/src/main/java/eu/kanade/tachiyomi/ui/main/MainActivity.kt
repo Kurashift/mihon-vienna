@@ -96,6 +96,7 @@ import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
 import eu.kanade.presentation.more.settings.screen.data.RestoreBackupScreen
 import eu.kanade.presentation.util.AssistContentScreen
 import eu.kanade.presentation.util.DefaultNavigatorScreenTransition
+import eu.kanade.presentation.util.ReturnAnchorTracker
 import eu.kanade.tachiyomi.App
 import eu.kanade.tachiyomi.AppStartupState
 import eu.kanade.tachiyomi.data.audio.AudioPlayItem
@@ -298,6 +299,16 @@ class MainActivity : BaseActivity() {
                             // Set start screen
                             handleIntentAction(intent, navigator)
                         }
+                    }
+                    // 退回列表页时广播刚离开的 MangaScreen 作品 ID，让下方列表自动归位脉冲
+                    val lastTopScreen = remember { mutableStateOf<cafe.adriel.voyager.core.screen.Screen?>(null) }
+                    LaunchedEffect(navigator.lastItem.key) {
+                        val prev = lastTopScreen.value
+                        val current = navigator.lastItem
+                        if (prev is MangaScreen && current !is MangaScreen) {
+                            ReturnAnchorTracker.emit(mangaId = prev.mangaId)
+                        }
+                        lastTopScreen.value = current
                     }
                     val scaffoldInsets = WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)
                     Scaffold(
@@ -771,7 +782,14 @@ class MainActivity : BaseActivity() {
             // there is nothing to navigate to — only this activity has to come back to the
             // front. Opening the details screen here is what used to bury the list under an
             // extra layer the user then had to back out of.
-            Constants.RETURN_FROM_READER -> null
+            Constants.RETURN_FROM_READER -> {
+                val mangaId = intent.getLongExtra(Constants.MANGA_EXTRA, -1L)
+                val chapterId = intent.getLongExtra(Constants.CHAPTER_EXTRA, -1L).takeIf { it > 0L }
+                if (mangaId > 0L || chapterId != null) {
+                    ReturnAnchorTracker.emit(mangaId = mangaId, chapterId = chapterId)
+                }
+                null
+            }
             Constants.SHOW_MANGA_PRESERVE_STACK -> {
                 val idToOpen = intent.extras?.getLong(Constants.MANGA_EXTRA) ?: return false
                 val currentScreen = navigator.lastItem

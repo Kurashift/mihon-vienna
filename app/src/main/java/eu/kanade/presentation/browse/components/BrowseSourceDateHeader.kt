@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
+import eu.kanade.presentation.util.returnAnchorPulse
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceUiModel
 import tachiyomi.domain.manga.model.Manga
@@ -106,6 +107,8 @@ internal fun BrowseSourceHighlightBorder(
     mangaId: Long,
     highlightedMangaId: Long?,
     highlightAlpha: Animatable<Float, *>,
+    returnPulseMangaId: Long? = null,
+    returnPulseToken: Long = 0L,
     content: @Composable () -> Unit,
 ) {
     val color = if (mangaId == highlightedMangaId) {
@@ -114,11 +117,17 @@ internal fun BrowseSourceHighlightBorder(
         Color.Transparent
     }
     Box(
-        modifier = Modifier.border(
-            width = 3.dp,
-            color = color,
-            shape = RoundedCornerShape(8.dp),
-        ),
+        modifier = Modifier
+            .border(
+                width = 3.dp,
+                color = color,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .returnAnchorPulse(
+                active = mangaId == returnPulseMangaId && mangaId != highlightedMangaId,
+                token = returnPulseToken,
+                cornerRadius = 8.dp,
+            ),
     ) {
         content()
     }

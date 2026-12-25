@@ -1217,6 +1217,8 @@ class ReaderActivity : BaseActivity() {
      * the reader was started from outside it.
      */
     private fun returnToOriginScreen() {
+        val mangaId = viewModel.manga?.id ?: viewModel.mangaId
+        val chapterId = viewModel.getCurrentChapterId()
         val options = ActivityOptions.makeCustomAnimation(
             this,
             R.anim.reader_close_enter,
@@ -1225,6 +1227,8 @@ class ReaderActivity : BaseActivity() {
         startActivity(
             Intent(this, MainActivity::class.java).apply {
                 action = Constants.RETURN_FROM_READER
+                if (mangaId > 0L) putExtra(Constants.MANGA_EXTRA, mangaId)
+                if (chapterId != null && chapterId > 0L) putExtra(Constants.CHAPTER_EXTRA, chapterId)
                 addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             },
             options.toBundle(),

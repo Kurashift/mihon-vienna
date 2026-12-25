@@ -13,11 +13,16 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -25,7 +30,10 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.core.preference.PreferenceMutableState
 import eu.kanade.presentation.components.GRID_CONTENT_PADDING
 import eu.kanade.presentation.components.PinchColumns
+import eu.kanade.presentation.util.ReturnAnchorTracker
+import eu.kanade.presentation.util.ensureReturnItemVisible
 import eu.kanade.tachiyomi.ui.library.LibraryItem
+import kotlinx.coroutines.delay
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.library.model.LibraryDisplayMode
 import tachiyomi.domain.library.model.LibraryManga
@@ -108,6 +116,31 @@ fun LibraryPager(
             val onClickManga: (LibraryManga) -> Unit = { onClickManga(category, it) }
             val onLongClickManga: (LibraryManga) -> Unit = { onLongClickManga(category, it) }
 
+            val returnAnchorEvent by ReturnAnchorTracker.latestEvent.collectAsState()
+            var returnPulseMangaId by remember { mutableStateOf<Long?>(null) }
+            var returnPulseToken by remember { mutableLongStateOf(0L) }
+            LaunchedEffect(returnAnchorEvent?.token, page == state.currentPage, items.size, displayMode) {
+                if (page != state.currentPage) return@LaunchedEffect
+                val event = returnAnchorEvent ?: return@LaunchedEffect
+                if (!ReturnAnchorTracker.isFreshUnconsumed(event)) return@LaunchedEffect
+                val index = items.indexOfFirst { it.libraryManga.manga.id == event.mangaId }
+                if (index < 0) return@LaunchedEffect
+                ReturnAnchorTracker.consume(event.token)
+                if (displayMode == LibraryDisplayMode.List) {
+                    // LibraryList 顶部始终有一个 item 槽位（用于全局搜索），故数据从 index + 1 开始
+                    scrollState.list.ensureReturnItemVisible(index + 1)
+                } else {
+                    val leadingOffset = if (!searchQuery.isNullOrEmpty()) 1 else 0
+                    scrollState.grid.ensureReturnItemVisible(index + leadingOffset)
+                }
+                returnPulseMangaId = event.mangaId
+                returnPulseToken = event.token
+                delay(1120L)
+                if (returnPulseToken == event.token) {
+                    returnPulseMangaId = null
+                }
+            }
+
             when (displayMode) {
                 LibraryDisplayMode.List -> {
                     LibraryList(
@@ -115,6 +148,8 @@ fun LibraryPager(
                         contentPadding = contentPadding,
                         state = scrollState.list,
                         selection = selection,
+                        returnPulseMangaId = returnPulseMangaId,
+                        returnPulseToken = returnPulseToken,
                         onClick = onClickManga,
                         onLongClick = onLongClickManga,
                         onClickContinueReading = onClickContinueReading,
@@ -130,6 +165,8 @@ fun LibraryPager(
                         contentPadding = contentPadding,
                         gridState = scrollState.grid,
                         selection = selection,
+                        returnPulseMangaId = returnPulseMangaId,
+                        returnPulseToken = returnPulseToken,
                         onClick = onClickManga,
                         onLongClick = onLongClickManga,
                         onClickContinueReading = onClickContinueReading,
@@ -144,6 +181,8 @@ fun LibraryPager(
                         contentPadding = contentPadding,
                         gridState = scrollState.grid,
                         selection = selection,
+                        returnPulseMangaId = returnPulseMangaId,
+                        returnPulseToken = returnPulseToken,
                         onClick = onClickManga,
                         onLongClick = onLongClickManga,
                         onClickContinueReading = onClickContinueReading,

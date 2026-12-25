@@ -1,10 +1,12 @@
 package eu.kanade.presentation.history
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.FlipToBack
@@ -14,6 +16,13 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.tooling.preview.PreviewParameter
@@ -26,8 +35,12 @@ import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.history.components.HistoryBottomActionMenu
 import eu.kanade.presentation.history.components.HistoryItem
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
+import eu.kanade.presentation.util.ReturnAnchorTracker
+import eu.kanade.presentation.util.ensureReturnItemVisible
+import eu.kanade.presentation.util.returnAnchorPulse
 import eu.kanade.tachiyomi.data.search.SearchHistoryScope
 import eu.kanade.tachiyomi.ui.history.HistoryViewModel
+import kotlinx.coroutines.delay
 import kotlinx.datetime.LocalDate
 import tachiyomi.domain.history.model.HistoryWithRelations
 import tachiyomi.i18n.MR
@@ -145,7 +158,39 @@ private fun HistoryScreenContent(
     onClickDeleteSwipe: (historyId: Long) -> Unit,
     onToggleSelection: (historyId: Long, selected: Boolean) -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    val returnAnchorEvent by ReturnAnchorTracker.latestEvent.collectAsState()
+    var returnPulseHistoryId by remember { mutableStateOf<Long?>(null) }
+    var returnPulseToken by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(returnAnchorEvent?.token, history.size) {
+        val event = returnAnchorEvent ?: return@LaunchedEffect
+        if (!ReturnAnchorTracker.isFreshUnconsumed(event)) return@LaunchedEffect
+        val chapterHitIndex = if (event.chapterId != null) {
+            history.indexOfFirst { it is HistoryUiModel.Item && it.item.chapterId == event.chapterId }
+        } else {
+            -1
+        }
+        val matchedIndex = if (chapterHitIndex >= 0) {
+            chapterHitIndex
+        } else {
+            history.indexOfFirst { it is HistoryUiModel.Item && it.item.mangaId == event.mangaId }
+        }
+        if (matchedIndex < 0) return@LaunchedEffect
+        val matchedItem = (history[matchedIndex] as? HistoryUiModel.Item)?.item ?: return@LaunchedEffect
+        ReturnAnchorTracker.consume(event.token)
+        val leadingOffset = if (incognitoMode) 1 else 0
+        listState.ensureReturnItemVisible(matchedIndex + leadingOffset)
+        returnPulseHistoryId = matchedItem.id
+        returnPulseToken = event.token
+        delay(1120L)
+        if (returnPulseToken == event.token) {
+            returnPulseHistoryId = null
+        }
+    }
+
     FastScrollLazyColumn(
+        state = listState,
         contentPadding = contentPadding,
     ) {
         if (incognitoMode) {
@@ -176,15 +221,23 @@ private fun HistoryScreenContent(
                 }
                 is HistoryUiModel.Item -> {
                     val value = item.item
-                    HistoryItem(
-                        history = value,
-                        selected = value.id in selection,
-                        selectionMode = selection.isNotEmpty(),
-                        onClickCover = { onClickCover(value) },
-                        onClickResume = { onClickResume(value) },
-                        onClickDeleteSwipe = { onClickDeleteSwipe(value.id) },
-                        onClickToggleSelection = { onToggleSelection(value.id, value.id !in selection) },
-                    )
+                    Box(
+                        modifier = Modifier.returnAnchorPulse(
+                            active = value.id == returnPulseHistoryId,
+                            token = returnPulseToken,
+                            cornerRadius = 6.dp,
+                        ),
+                    ) {
+                        HistoryItem(
+                            history = value,
+                            selected = value.id in selection,
+                            selectionMode = selection.isNotEmpty(),
+                            onClickCover = { onClickCover(value) },
+                            onClickResume = { onClickResume(value) },
+                            onClickDeleteSwipe = { onClickDeleteSwipe(value.id) },
+                            onClickToggleSelection = { onToggleSelection(value.id, value.id !in selection) },
+                        )
+                    }
                 }
             }
         }
