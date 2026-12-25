@@ -18,6 +18,7 @@ CREATE TABLE history(
     state_actor TEXT NOT NULL DEFAULT '',
     hidden INTEGER NOT NULL DEFAULT 1,
     visibility_version INTEGER NOT NULL DEFAULT 0,
+    visibility_updated_at INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(chapter_id) REFERENCES chapters (_id) ON DELETE SET NULL
 );
 
@@ -163,26 +164,36 @@ JOIN chapters C ON R.chapter_id = C._id
 WHERE C.url = :chapterUrl AND C.manga_id = :mangaId LIMIT 1;
 
 resetHistoryById:
-UPDATE history SET hidden = 1, visibility_version = visibility_version + 1 WHERE _id = :historyId;
+UPDATE history SET hidden = 1, visibility_version = visibility_version + 1,
+    visibility_updated_at = max(visibility_updated_at, :visibilityUpdatedAt)
+WHERE _id = :historyId;
 
 resetHistoryByMangaId:
-UPDATE history SET hidden = 1, visibility_version = visibility_version + 1
+UPDATE history SET hidden = 1, visibility_version = visibility_version + 1,
+    visibility_updated_at = max(visibility_updated_at, :visibilityUpdatedAt)
 WHERE record_key IN (SELECT R.record_key FROM reading_chapter_link R JOIN chapters C ON C._id = R.chapter_id
     WHERE C.manga_id = :mangaId);
 
 resetHistoryBySourceId:
-UPDATE history SET hidden = 1, visibility_version = visibility_version + 1 WHERE source_id = :sourceId;
+UPDATE history SET hidden = 1, visibility_version = visibility_version + 1,
+    visibility_updated_at = max(visibility_updated_at, :visibilityUpdatedAt)
+WHERE source_id = :sourceId;
 
 resetHistoryByMangaIds:
-UPDATE history SET hidden = 1, visibility_version = visibility_version + 1
+UPDATE history SET hidden = 1, visibility_version = visibility_version + 1,
+    visibility_updated_at = max(visibility_updated_at, :visibilityUpdatedAt)
 WHERE record_key IN (SELECT R.record_key FROM reading_chapter_link R JOIN chapters C ON C._id = R.chapter_id
     WHERE C.manga_id IN :mangaIds);
 
 resetHistoryByIds:
-UPDATE history SET hidden = 1, visibility_version = visibility_version + 1 WHERE _id IN :historyIds;
+UPDATE history SET hidden = 1, visibility_version = visibility_version + 1,
+    visibility_updated_at = max(visibility_updated_at, :visibilityUpdatedAt)
+WHERE _id IN :historyIds;
 
 removeAllHistory:
-UPDATE history SET hidden = 1, visibility_version = visibility_version + 1 WHERE hidden = 0;
+UPDATE history SET hidden = 1, visibility_version = visibility_version + 1,
+    visibility_updated_at = max(visibility_updated_at, :visibilityUpdatedAt)
+WHERE hidden = 0;
 
 getAllHistory:
 SELECT H._id, coalesce(H.chapter_id, -1) AS chapter_id,
@@ -192,7 +203,9 @@ SELECT H._id, coalesce(H.chapter_id, -1) AS chapter_id,
 restoreHistory:
 UPDATE history SET last_read = max(coalesce(last_read, 0), :readAt),
     time_read = max(time_read, :time_read), hidden = CASE WHEN :readAt > 0 THEN 0 ELSE hidden END,
-    visibility_version = visibility_version + 1 WHERE record_key = (SELECT record_key FROM reading_chapter_link WHERE chapter_id = :chapterId);
+    visibility_version = visibility_version + 1,
+    visibility_updated_at = CASE WHEN :readAt > 0 THEN max(visibility_updated_at, :readAt) ELSE visibility_updated_at END
+WHERE record_key = (SELECT record_key FROM reading_chapter_link WHERE chapter_id = :chapterId);
 
 -- Retained hidden rows are user data. This compatibility query deliberately removes nothing.
 removeResettedHistory:
@@ -203,12 +216,21 @@ UPDATE history SET last_read = :readAt, time_read = time_read + max(:time_read, 
     hidden = 0, visibility_version = visibility_version + 1
 WHERE record_key = (SELECT record_key FROM reading_chapter_link WHERE chapter_id = :chapterId);
 
+touchVisibilityUpdatedAt:
+UPDATE history SET visibility_updated_at = max(visibility_updated_at, :visibilityUpdatedAt)
+WHERE record_key = (SELECT record_key FROM reading_chapter_link WHERE chapter_id = :chapterId);
+
+updateReadDurationMax:
+UPDATE history SET time_read = max(time_read, :targetDuration)
+WHERE record_key = (SELECT record_key FROM reading_chapter_link WHERE chapter_id = :chapterId)
+    AND :targetDuration > time_read;
+
 getReadDuration:
 SELECT coalesce(sum(time_read), 0) FROM history;
 
 getPermanentRecords:
 SELECT record_key, work_key, source_id, manga_url, manga_title, chapter_url, chapter_name,
-    CAST(coalesce(last_read, 0) AS INTEGER) AS read_at, time_read, has_read_activity, completed, state_version, state_actor, hidden
+    CAST(coalesce(last_read, 0) AS INTEGER) AS read_at, time_read, has_read_activity, completed, state_version, state_actor, hidden, visibility_updated_at
 FROM history ORDER BY record_key;
 
 getReadingOverview:
@@ -230,7 +252,8 @@ getVisibleHistoryIdsIn:
 SELECT _id, visibility_version FROM history WHERE hidden = 0 AND last_read > 0 AND _id IN :historyIds;
 
 restoreVisibility:
-UPDATE history SET hidden = 0, visibility_version = visibility_version + 1
+UPDATE history SET hidden = 0, visibility_version = visibility_version + 1,
+    visibility_updated_at = max(visibility_updated_at, :visibilityUpdatedAt)
 WHERE _id = :historyId AND hidden = 1 AND visibility_version = :hiddenVersion;
 
 setStateTrackingSuppressed:
@@ -252,17 +275,18 @@ WHERE L.source_id = :sourceId AND L.manga_url = :mangaUrl AND L.chapter_url = :c
 
 insertPermanentRecord:
 INSERT INTO history(record_key, work_key, source_id, manga_url, manga_title, chapter_url, chapter_name,
-    last_read, time_read, has_read_activity, completed, state_version, state_actor, hidden)
+    last_read, time_read, has_read_activity, completed, state_version, state_actor, hidden, visibility_updated_at)
 VALUES (:recordKey, :workKey, :sourceId, :mangaUrl, :mangaTitle, :chapterUrl, :chapterName,
-    :readAt, :readDuration, :hasReadActivity, :completed, :stateVersion, :stateActor, :hidden);
+    :readAt, :readDuration, :hasReadActivity, :completed, :stateVersion, :stateActor, :hidden, :visibilityUpdatedAt);
 
 updatePermanentRecord:
 UPDATE history SET last_read = :readAt, time_read = :readDuration, has_read_activity = :hasReadActivity,
-    completed = :completed, state_version = :stateVersion, state_actor = :stateActor, hidden = :hidden
+    completed = :completed, state_version = :stateVersion, state_actor = :stateActor, hidden = :hidden,
+    visibility_updated_at = :visibilityUpdatedAt
 WHERE record_key = :recordKey;
 
 insertReadingLocator:
-INSERT OR IGNORE INTO reading_locator(source_id, manga_url, chapter_url, record_key)
+INSERT OR REPLACE INTO reading_locator(source_id, manga_url, chapter_url, record_key)
 VALUES (:sourceId, :mangaUrl, :chapterUrl, :recordKey);
 
 insertReadingKeyAlias:
@@ -290,12 +314,13 @@ AND (SELECT suppress_state FROM reading_state_context WHERE id = 1) = 0;
 mergeForChapterMove:
 UPDATE history SET
     last_read = (SELECT max(last_read) FROM history WHERE record_key IN (SELECT record_key FROM reading_chapter_link WHERE chapter_id IN (:chapterId, :duplicateChapterId))),
-    time_read = (SELECT sum(time_read) FROM history WHERE record_key IN (SELECT record_key FROM reading_chapter_link WHERE chapter_id IN (:chapterId, :duplicateChapterId))),
+    time_read = (SELECT max(time_read) FROM history WHERE record_key IN (SELECT record_key FROM reading_chapter_link WHERE chapter_id IN (:chapterId, :duplicateChapterId))),
     has_read_activity = (SELECT max(has_read_activity) FROM history WHERE record_key IN (SELECT record_key FROM reading_chapter_link WHERE chapter_id IN (:chapterId, :duplicateChapterId))),
     completed = (SELECT max(completed) FROM history WHERE record_key IN (SELECT record_key FROM reading_chapter_link WHERE chapter_id IN (:chapterId, :duplicateChapterId))),
     state_version = (SELECT coalesce(max(state_version), 0) + 1 FROM history),
     state_actor = (SELECT actor FROM reading_state_context WHERE id = 1),
-    hidden = (SELECT min(hidden) FROM history WHERE record_key IN (SELECT record_key FROM reading_chapter_link WHERE chapter_id IN (:chapterId, :duplicateChapterId)))
+    hidden = (SELECT min(hidden) FROM history WHERE record_key IN (SELECT record_key FROM reading_chapter_link WHERE chapter_id IN (:chapterId, :duplicateChapterId))),
+    visibility_updated_at = (SELECT max(visibility_updated_at) FROM history WHERE record_key IN (SELECT record_key FROM reading_chapter_link WHERE chapter_id IN (:chapterId, :duplicateChapterId)))
 WHERE record_key = (SELECT record_key FROM reading_chapter_link WHERE chapter_id = :chapterId);
 
 redirectMergedLocators:

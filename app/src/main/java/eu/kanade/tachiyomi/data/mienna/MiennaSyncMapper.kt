@@ -58,6 +58,7 @@ data class LocalChapterSnapshot(
     val bookmark: Boolean = false,
     val historyHidden: Boolean = false,
     val explicitUnread: Boolean = false,
+    val historyVisibilityUpdatedAtMs: Long = 0L,
 )
 
 data class ChapterMergeDecision(
@@ -223,10 +224,11 @@ object MiennaSyncMapper {
         val remoteHistoryHidden = server.historyHiddenAt != null &&
             clampedHistoryVisUpdatedAt > maxOf(local.lastReadAtMs, serverActivityAt)
         // H4 修复：本地已隐藏历史时，普通同步的 lastOpenedAt / lastReadAt 不得将其复活；
-        // 仅当远端具备明确更新的可见时间戳且自身未隐藏时，才允许更新/恢复历史可见性。
+        // 仅当远端具备明确晚于本地隐藏边界（maxOf(lastReadAtMs, historyVisibilityUpdatedAtMs)）的可见时间戳且自身未隐藏时，才允许恢复显示。
+        val localHideBoundary = maxOf(local.lastReadAtMs, local.historyVisibilityUpdatedAtMs)
         val allowHistoryUpdate = !remoteHistoryHidden &&
             serverActivityAt > local.lastReadAtMs &&
-            (!local.historyHidden || (server.historyHiddenAt == null && clampedHistoryVisUpdatedAt > local.lastReadAtMs))
+            (!local.historyHidden || (server.historyHiddenAt == null && clampedHistoryVisUpdatedAt > localHideBoundary))
 
         var nextRead: Boolean? = null
         var nextLastPageRead: Long? = null

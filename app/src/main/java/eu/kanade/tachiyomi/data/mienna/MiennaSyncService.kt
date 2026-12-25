@@ -72,6 +72,7 @@ internal data class ChapterHistorySummary(
     val lastReadAt: Long,
     val readDuration: Long,
     val hidden: Boolean = false,
+    val visibilityUpdatedAt: Long = 0L,
 )
 
 internal data class OutgoingSyncBundle(
@@ -506,14 +507,26 @@ class MiennaSyncService(
         permanentRecords: List<PermanentReadingRecord>,
     ): Map<Long, ChapterHistorySummary> {
         val hiddenByLocation = HashSet<String>()
+        val visUpdatedAtByLocation = HashMap<String, Long>()
         for (rec in permanentRecords) {
-            if (!rec.hidden) continue
             val normCh = if (rec.sourceId == LocalSource.ID) {
                 MiennaSyncMapper.normalizeRelPath(rec.chapterUrl)
             } else {
                 rec.chapterUrl
             }
-            hiddenByLocation.add("${rec.sourceId}|$normCh")
+            val locKey = "${rec.sourceId}|$normCh"
+            if (rec.hidden) {
+                hiddenByLocation.add(locKey)
+            }
+            val effVis = when {
+                rec.visibilityUpdatedAt > 0L -> rec.visibilityUpdatedAt
+                rec.hidden -> maxOf(rec.readAt + 1L, 1L)
+                else -> rec.readAt
+            }
+            val prevVis = visUpdatedAtByLocation[locKey] ?: 0L
+            if (effVis > prevVis) {
+                visUpdatedAtByLocation[locKey] = effVis
+            }
         }
         val mangaById = mangas.associateBy { it.id }
         val chapterById = chapters.associateBy { it.id }
@@ -529,13 +542,16 @@ class MiennaSyncService(
                 } else {
                     ""
                 }
-                val isHidden = normChUrl.isNotEmpty() && "${manga.source}|$normChUrl" in hiddenByLocation
+                val locKey = if (normChUrl.isNotEmpty()) "${manga.source}|$normChUrl" else ""
+                val isHidden = locKey.isNotEmpty() && locKey in hiddenByLocation
+                val visTs = if (locKey.isNotEmpty()) visUpdatedAtByLocation[locKey] ?: 0L else 0L
                 val prev = result[h.chapterId]
                 result[h.chapterId] = ChapterHistorySummary(
                     historyId = h.id,
                     lastReadAt = maxOf(prev?.lastReadAt ?: 0L, readAt),
                     readDuration = maxOf(prev?.readDuration ?: 0L, dur),
                     hidden = isHidden || (prev?.hidden ?: false),
+                    visibilityUpdatedAt = maxOf(prev?.visibilityUpdatedAt ?: 0L, visTs),
                 )
             }
         }

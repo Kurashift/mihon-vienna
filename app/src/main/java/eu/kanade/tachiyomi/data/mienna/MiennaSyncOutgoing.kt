@@ -148,6 +148,7 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
             identity = identity,
             lastReadAt = lastReadAt,
             historyHidden = hist?.hidden ?: false,
+            historyVisibilityUpdatedAt = hist?.visibilityUpdatedAt ?: 0L,
             customCoverHash = customCoverHash,
             since = since,
         )?.let(chapters::add)
@@ -364,9 +365,11 @@ internal suspend fun MiennaSyncService.buildOutgoingBundle(
         } else {
             rec.chapterUrl
         }
-        // 若在手机端被隐藏，将 visibilityUpdatedAt 置为 readAt + 1 以覆盖尚未隐藏时的旧 readAt，
-        // 同时不阻挡未来更新的阅读活动（T_new > readAt + 1）自动重新显示。
-        val visTs = if (rec.hidden) maxOf(rec.readAt + 1L, 1L) else rec.readAt
+        // 优先使用数据库记录的真实毫秒级 visibility_updated_at；旧数据缺失或仅经由 upsert 更新时回退/取大于 readAt。
+        val visTs = when {
+            rec.hidden -> maxOf(rec.visibilityUpdatedAt, rec.readAt + 1L, 1L)
+            else -> maxOf(rec.visibilityUpdatedAt, rec.readAt)
+        }
         ReadingLedgerSyncRecord(
             recordKey = rec.recordKey,
             workKey = rec.workKey,
@@ -613,6 +616,7 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
     historyHidden: Boolean,
     customCoverHash: String?,
     since: Long,
+    historyVisibilityUpdatedAt: Long = 0L,
 ): ChapterSyncDelta? {
     val lastModifiedMs = MiennaSyncMapper.normalizeToMillis(chapter.lastModifiedAt)
     val memoCoverAt = MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_AT) ?: 0L
@@ -622,7 +626,10 @@ internal fun MiennaSyncService.buildOutgoingChapterDelta(
         MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_CUSTOM_ORDER_AT) ?: 0L
     val coverSourcePageIndex =
         MiennaSyncMapper.readMemoLong(chapter.memo, MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX)
-    val visibilityTs = if (historyHidden) maxOf(lastReadAt + 1L, 1L) else lastReadAt
+    val visibilityTs = when {
+        historyHidden -> maxOf(historyVisibilityUpdatedAt, lastReadAt + 1L, 1L)
+        else -> maxOf(historyVisibilityUpdatedAt, lastReadAt)
+    }
     val updatedAt = maxOf(lastModifiedMs, lastReadAt, visibilityTs, memoCoverAt, memoCoverResetAt, memoCustomOrderAt)
     val hasCustomCover = customCoverHash != null || coverSourcePageIndex != null
     val hasCoverReset = !hasCustomCover && memoCoverResetAt > 0L

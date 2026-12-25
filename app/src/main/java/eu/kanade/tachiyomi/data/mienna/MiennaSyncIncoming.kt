@@ -659,6 +659,7 @@ internal suspend fun MiennaSyncService.applyServerChapters(
                     bookmark = chapter.bookmark,
                     historyHidden = hist?.hidden ?: false,
                     explicitUnread = isExplicitUnread,
+                    historyVisibilityUpdatedAtMs = hist?.visibilityUpdatedAt ?: 0L,
                 ),
                 server = sc,
             )

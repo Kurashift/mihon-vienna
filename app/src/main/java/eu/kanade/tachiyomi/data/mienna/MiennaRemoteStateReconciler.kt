@@ -326,8 +326,9 @@ class MiennaRemoteStateReconciler(
             val norm = MiennaSyncMapper.normalizeRelPath(rec.chapterUrl)
             if (norm.isEmpty()) continue
             if (rec.hidden) {
+                val hideBoundary = maxOf(rec.visibilityUpdatedAt, rec.readAt)
                 val prev = hiddenLocalReadAtByRel[norm] ?: 0L
-                if (rec.readAt >= prev) hiddenLocalReadAtByRel[norm] = rec.readAt
+                if (hideBoundary >= prev) hiddenLocalReadAtByRel[norm] = hideBoundary
             }
             if (rec.stateVersion > 0L && !rec.completed) {
                 explicitUnreadLocalRels.add(norm)

@@ -8,11 +8,9 @@ import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.chapter.model.Chapter
-import tachiyomi.domain.history.model.HistoryUpdate
 import tachiyomi.domain.history.model.PermanentReadingRecord
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.source.local.LocalSource
-import java.util.Date
 
 internal suspend fun MiennaSyncService.applyServerMarks(
     serverMarks: List<MarkSyncRecord>,
@@ -171,20 +169,13 @@ internal suspend fun MiennaSyncService.applyServerDurations(
         val rawChapters = chapterLookup[key] ?: continue
         val chapters = MiennaDualLibraryGuardrails.preferLocalMirrorChapters(rawChapters, mangaById)
         for (ch in chapters) {
-            val summary = historyByChapterId[ch.id] ?: continue
-            val delta = remoteTotalMs - summary.readDuration
-            val preservedReadAt = MiennaSyncMapper.resolveDurationSyncReadAt(
-                localLastReadAt = summary.lastReadAt,
-                localHidden = summary.hidden,
-                remoteDurationDeltaMs = delta,
-            ) ?: continue
-            historyRepository.upsertHistory(
-                HistoryUpdate(
-                    chapterId = ch.id,
-                    readAt = Date(preservedReadAt),
-                    sessionReadDuration = delta,
-                ),
-            )
+            if (remoteTotalMs <= 0L) continue
+            // H3 / P2#2 修复：使用专用单调取大 SQL 更新累计时长，
+            // 即使该章当前已隐藏或未进入 historyByChapterId 也能无损补齐时长，且绝不改动 last_read 或复活隐藏历史。
+            val currentDur = historyByChapterId[ch.id]?.readDuration ?: 0L
+            if (remoteTotalMs > currentDur) {
+                historyRepository.updateReadDurationMax(ch.id, remoteTotalMs)
+            }
         }
     }
 }
@@ -412,6 +403,7 @@ internal suspend fun MiennaSyncService.importServerLedgerRecords(
             stateVersion = rec.stateVersion.coerceAtLeast(0L),
             stateActor = rec.stateActor,
             hidden = rec.hidden,
+            visibilityUpdatedAt = rec.visibilityUpdatedAt.coerceAtLeast(0L),
         )
     }
     if (converted.isNotEmpty()) {
@@ -459,7 +451,8 @@ internal suspend fun MiennaSyncService.applyServerLedgerHiddenMarks(
         val chapters = chapterLookup["rel:$normRel"] ?: continue
         for (ch in chapters) {
             val summary = historyByChapterId[ch.id] ?: continue
-            if (!summary.hidden && rec.visibilityUpdatedAt > summary.lastReadAt) {
+            val localVisBoundary = maxOf(summary.lastReadAt, summary.visibilityUpdatedAt)
+            if (!summary.hidden && rec.visibilityUpdatedAt > localVisBoundary) {
                 summary.historyId?.let(toHideIds::add)
             }
         }

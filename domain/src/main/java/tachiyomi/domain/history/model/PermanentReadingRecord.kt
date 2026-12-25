@@ -18,6 +18,7 @@ data class PermanentReadingRecord(
     val hidden: Boolean,
     val recordAliases: List<String> = emptyList(),
     val locationAliases: List<ReadingRecordLocator> = emptyList(),
+    val visibilityUpdatedAt: Long = 0L,
 )
 
 data class ReadingOverview(
@@ -49,19 +50,24 @@ fun PermanentReadingRecord.mergeImportedRecord(
         incoming.stateVersion > stateVersion ||
             (incoming.stateVersion == stateVersion && incoming.stateActor > stateActor)
     }
+    val mergedReadAt = maxOf(readAt, incoming.readAt)
+    val mergedVisibilityUpdatedAt = maxOf(visibilityUpdatedAt, incoming.visibilityUpdatedAt)
+    val mergedHidden = when {
+        incoming.visibilityUpdatedAt > visibilityUpdatedAt -> incoming.hidden
+        visibilityUpdatedAt > incoming.visibilityUpdatedAt -> hidden
+        readAt > incoming.readAt -> hidden
+        incoming.readAt > readAt -> incoming.hidden
+        restoreHiddenVisibility -> hidden && incoming.hidden
+        else -> hidden
+    }.let { h -> if (mergedReadAt > mergedVisibilityUpdatedAt && mergedReadAt > 0L) false else h }
     return copy(
-        readAt = maxOf(readAt, incoming.readAt),
+        readAt = mergedReadAt,
         readDuration = maxOf(readDuration, incoming.readDuration),
         hasReadActivity = hasReadActivity || incoming.hasReadActivity,
         completed = if (newerState) incoming.completed else completed,
         stateVersion = if (newerState) incoming.stateVersion else stateVersion,
         stateActor = if (newerState) incoming.stateActor else stateActor,
-        hidden = when {
-            readAt > incoming.readAt -> hidden
-            incoming.readAt > readAt -> incoming.hidden
-            restoreHiddenVisibility -> hidden && incoming.hidden
-            else -> hidden
-        },
+        hidden = mergedHidden,
         recordAliases = (recordAliases + incoming.recordAliases + incoming.recordKey).distinct().filter {
             it !=
                 recordKey
@@ -70,5 +76,6 @@ fun PermanentReadingRecord.mergeImportedRecord(
             locationAliases + incoming.locationAliases +
                 ReadingRecordLocator(incoming.sourceId, incoming.mangaUrl, incoming.chapterUrl)
             ).distinct(),
+        visibilityUpdatedAt = mergedVisibilityUpdatedAt,
     )
 }
