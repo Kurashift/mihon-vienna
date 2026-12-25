@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import tachiyomi.domain.history.model.PermanentReadingRecord
+import tachiyomi.domain.history.model.mergeImportedRecord
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -682,5 +684,135 @@ class MiennaSyncTest {
         val decisionB = MiennaSyncMapper.resolveChapterMerge(localRealProgress, serverOpenedOnly, nowMs = t0 + 120_000L)
         assertNull(decisionB?.lastPageRead, "对端仅打开未翻页绝不能把本机第 119 页冲回 0")
         assertEquals(t0 + 60_000L, decisionB?.historyLastReadAt, "历史打开时间仍应正常推进")
+    }
+
+    @Test
+    fun `audit T1 T6 permanent record tiebreak and visibility_updated_at converge symmetrically`() {
+        val t0 = 1_760_000_000_000L
+        val recA = PermanentReadingRecord(
+            recordKey = "rec:1",
+            workKey = "work:1",
+            sourceId = 0L,
+            mangaUrl = "ArtistA",
+            mangaTitle = "ArtistA",
+            chapterUrl = "ArtistA/ch1.cbz",
+            chapterName = "ch1",
+            readAt = t0,
+            readDuration = 600_000L,
+            hasReadActivity = true,
+            completed = false,
+            stateVersion = 2L,
+            stateActor = "z-phone",
+            hidden = true,
+            visibilityUpdatedAt = t0 + 10_000L,
+        )
+        val recB = recA.copy(
+            completed = true,
+            stateVersion = 2L,
+            stateActor = "a-pc",
+            readAt = t0 + 5_000L,
+            hidden = false,
+            visibilityUpdatedAt = t0 + 5_000L,
+        )
+
+        // T1：同版本平局双向交换结果必须一致（z-phone > a-pc，收敛为 completed=false）
+        val ab = recA.mergeImportedRecord(recB)
+        val ba = recB.mergeImportedRecord(recA)
+        assertFalse(ab.completed)
+        assertFalse(ba.completed)
+        assertEquals("z-phone", ab.stateActor)
+        assertEquals("z-phone", ba.stateActor)
+
+        // T6：手机在 t0+10s 隐藏，PC 在 t0+5s 仅打开（readAt=t0+5s < visibilityUpdatedAt=t0+10s）→ 双向合并均保持 hidden=true
+        assertTrue(ab.hidden)
+        assertTrue(ba.hidden)
+        assertEquals(t0 + 10_000L, ab.visibilityUpdatedAt)
+
+        // 若之后 PC 在 t0+20s 真正再次阅读，超过隐藏时间 t0+10s，则正常恢复可见
+        val laterRead = recB.copy(readAt = t0 + 20_000L, visibilityUpdatedAt = t0 + 20_000L, hidden = false)
+        assertFalse(ab.mergeImportedRecord(laterRead).hidden)
+    }
+
+    @Test
+    fun `audit T6 T7 hidden history boundary blocks older PC open and manual read never forges history`() {
+        val t0 = 1_760_000_000_000L
+
+        // T6：手机读完在 t0，于 t0+10s 隐藏历史；PC 在 t0+5s 仅打开过（historyVisibilityUpdatedAt=t0+5s < 手机隐藏时间 t0+10s）
+        val localHidden = LocalChapterSnapshot(
+            read = false,
+            lastPageRead = 20L,
+            totalPages = 100L,
+            translatedName = null,
+            lastReadAtMs = t0,
+            updatedAtMs = t0,
+            historyHidden = true,
+            historyVisibilityUpdatedAtMs = t0 + 10_000L,
+        )
+        val serverOlderOpen = ServerChapterSnapshot(
+            syncUid = "ch-h4",
+            workSyncUid = "w-h4",
+            relPath = "Artist/H4.cbz",
+            originalTitle = "H4.cbz",
+            pageCount = 100L,
+            readPage = 19L,
+            isRead = false,
+            lastReadAt = null,
+            lastOpenedAt = t0 + 5_000L,
+            historyHiddenAt = null,
+            historyVisibilityUpdatedAt = t0 + 5_000L,
+            updatedAt = t0 + 5_000L,
+        )
+        val decisionHidden = MiennaSyncMapper.resolveChapterMerge(localHidden, serverOlderOpen, nowMs = t0 + 30_000L)
+        assertNull(decisionHidden?.historyLastReadAt, "T6：早于本地隐藏时间的 PC 打开记录绝不能复活已隐藏历史")
+
+        // T7：纯手动标已读（lastReadAt=null, lastOpenedAt=null, markedReadAt=t0+5s）绝不伪造历史
+        val localUnread = LocalChapterSnapshot(
+            read = false,
+            lastPageRead = 0L,
+            totalPages = 40L,
+            translatedName = null,
+            lastReadAtMs = 0L,
+            updatedAtMs = t0,
+        )
+        val serverManualRead = ServerChapterSnapshot(
+            syncUid = "ch-t7",
+            workSyncUid = "w-t7",
+            relPath = "Artist/T7.cbz",
+            originalTitle = "T7.cbz",
+            pageCount = 40L,
+            readPage = 0L,
+            isRead = true,
+            lastReadAt = null,
+            lastOpenedAt = null,
+            markedReadAt = t0 + 5_000L,
+            updatedAt = t0 + 5_000L,
+        )
+        val decisionManual = MiennaSyncMapper.resolveChapterMerge(localUnread, serverManualRead, nowMs = t0 + 30_000L)
+        assertEquals(true, decisionManual?.read)
+        assertEquals(t0 + 5_000L, decisionManual?.markedReadAt)
+        assertNull(decisionManual?.historyLastReadAt, "T7：纯手动标已读绝不能生成阅读历史时间戳")
+    }
+
+    @Test
+    fun `audit T4 T5 duration sync guards hidden history and deduplicates mihon snapshots`() {
+        // T4：隐藏历史时 resolveDurationSyncReadAt 必须返回 null，防止旧路径复活隐藏历史
+        assertNull(
+            MiennaSyncMapper.resolveDurationSyncReadAt(
+                localLastReadAt = 1_760_000_000_000L,
+                localHidden = true,
+                remoteDurationDeltaMs = 30_000L,
+            ),
+        )
+
+        // T5：多份 mihon-* 累计快照取 MAX 而非叠加，避免 2x/6x 膨胀
+        val total = MiennaSyncMapper.computeRemoteDurationTotal(
+            listOf(
+                "mihon-vienna-A" to 600_000L,
+                "mihon-tachibk" to 600_000L,
+                "mihon-ledger" to 600_000L,
+                "mienna-pc-1" to 300_000L,
+            ),
+        )
+        assertEquals(600_000L, total)
     }
 }

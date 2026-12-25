@@ -203,10 +203,57 @@ internal suspend fun MiennaLanServer.handleChapterProgress(chapterId: Long, req:
     val body = parseJsonBody(req.body)
     val readPageZeroBased = body["read_page"]?.jsonPrimitive?.longOrNull ?: 0L
     val isRead = body["is_read"]?.jsonPrimitive?.booleanOrNull
-    val completed = body["completed"]?.jsonPrimitive?.booleanOrNull == true || isRead == true
+    val completedFlag = body["completed"]?.jsonPrimitive?.booleanOrNull == true
+    val durationOnly = body["duration_only"]?.jsonPrimitive?.booleanOrNull == true
+    val sessionDurationMs = (body["session_duration_ms"]?.jsonPrimitive?.longOrNull ?: 0L)
+        .coerceIn(0L, 4L * 60L * 60L * 1000L)
+    val expectedReadPage = body["expected_read_page"]?.jsonPrimitive?.longOrNull
+    val expectedIsRead = body["expected_is_read"]?.jsonPrimitive?.booleanOrNull
     val now = System.currentTimeMillis()
     val total = ch.totalPages.takeIf { it > 0L } ?: probePages(ch).size.toLong()
 
+    // 1) duration_only（PC 0 翻页停留退出）：绝不写 read_page / is_read，不复活隐藏历史，仅在已有可见历史时补齐时长
+    if (durationOnly) {
+        if (sessionDurationMs >= 1_000L) {
+            val summary = historyRepository.getHistoryByMangaId(manga.id).firstOrNull { it.chapterId == ch.id }
+            val existingReadAt = summary?.readAt?.time ?: 0L
+            if (existingReadAt > 0L) {
+                historyRepository.upsertHistory(
+                    HistoryUpdate(
+                        chapterId = ch.id,
+                        readAt = Date(existingReadAt),
+                        sessionReadDuration = sessionDurationMs,
+                    ),
+                )
+            }
+        }
+        val latest = chapterRepository.getChapterById(ch.id) ?: ch
+        return jsonOk(buildChapterJson(latest, manga, loadLocalLibraryContext()))
+    }
+
+    // 2) 乐观 CAS 保护（仅对阅读器普通翻页/自然完结生效，显式手动标已读/未读不拦截）
+    if (isRead == null && expectedReadPage != null && expectedIsRead != null) {
+        val currentZeroBased = MiennaSyncMapper.mihonToMiennaReadPage(
+            read = ch.read,
+            lastPageRead = ch.lastPageRead,
+            totalPages = total,
+        )
+        val maxIdx = if (total > 0L) (total - 1L).coerceAtLeast(0L) else maxOf(currentZeroBased, expectedReadPage, 0L)
+        val clampedExp = expectedReadPage.coerceIn(0L, maxIdx)
+        val clampedCur = currentZeroBased.coerceIn(0L, maxIdx)
+        if (ch.read != expectedIsRead || clampedCur != clampedExp) {
+            val baseJson = buildChapterJson(ch, manga, loadLocalLibraryContext())
+            val withStale = buildJsonObject {
+                for ((k, v) in baseJson) put(k, v)
+                put("stale_rejected", true)
+            }
+            return jsonOk(withStale)
+        }
+    }
+
+    val fromReaderComplete = completedFlag
+    val manualMarkRead = isRead == true && !fromReaderComplete
+    val completed = fromReaderComplete || manualMarkRead
     val nextRead = when {
         isRead == false -> false
         completed -> true
@@ -214,12 +261,13 @@ internal suspend fun MiennaLanServer.handleChapterProgress(chapterId: Long, req:
     }
     val nextLastPage1Based = when {
         isRead == false && readPageZeroBased == 0L -> 0L
-        nextRead -> if (total > 0L) total else (readPageZeroBased + 1L)
+        nextRead -> if (total > 0L) total else (readPageZeroBased + 1L).coerceAtLeast(1L)
         else -> (readPageZeroBased + 1L).coerceAtLeast(1L).let { if (total > 0L) it.coerceAtMost(total) else it }
     }
+    // 首读完结锁定 markedReadAt（绝不覆盖已有的完结时间戳）；显式撤回未读清空为 0
     val nextMarkedReadAt = when {
         isRead == false -> 0L
-        completed -> now
+        completed -> if (ch.markedReadAt > 0L) ch.markedReadAt else now
         else -> null
     }
 
@@ -232,7 +280,17 @@ internal suspend fun MiennaLanServer.handleChapterProgress(chapterId: Long, req:
             markedReadAt = nextMarkedReadAt,
         ),
     )
-    historyRepository.upsertHistory(HistoryUpdate(ch.id, Date(now), 0L))
+
+    // 仅阅读器真实翻页 / 自然完结写入历史（手动标已读/未读绝不伪造或复活阅读历史）
+    if (isRead == null || fromReaderComplete) {
+        historyRepository.upsertHistory(
+            HistoryUpdate(
+                chapterId = ch.id,
+                readAt = Date(now),
+                sessionReadDuration = sessionDurationMs,
+            ),
+        )
+    }
     val updated = chapterRepository.getChapterById(ch.id) ?: ch
     return jsonOk(buildChapterJson(updated, manga, loadLocalLibraryContext()))
 }

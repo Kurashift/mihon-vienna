@@ -52,4 +52,7 @@ interface HistoryRepository {
     suspend fun restoreHistory(entries: List<History>)
 
     suspend fun upsertHistory(historyUpdate: HistoryUpdate)
+
+    /** 仅单调抬高某章累计阅读时长，绝不改写 `last_read` 或复活已隐藏历史。 */
+    suspend fun updateReadDurationMax(chapterId: Long, targetDurationMs: Long) {}
 }

@@ -46,12 +46,14 @@ class HistoryRepositoryImpl(
                 version,
                 actor,
                 hidden,
+                visibilityUpdatedAt,
             ->
             PermanentReadingRecord(
                 key, work, source, mangaUrl, mangaTitle, chapterUrl, chapterName,
                 readAt, duration, activity != 0L, completed != 0L, version, actor, hidden != 0L,
                 aliases[key].orEmpty().map { it.alias_key },
                 locators[key].orEmpty().map { ReadingRecordLocator(it.source_id, it.manga_url, it.chapter_url) },
+                visibilityUpdatedAt = visibilityUpdatedAt,
             )
         }.awaitAsList()
     }
@@ -95,6 +97,7 @@ class HistoryRepositoryImpl(
         record_key, work_key, source_id, manga_url, manga_title, chapter_url, chapter_name,
         last_read?.time ?: 0L, time_read, has_read_activity != 0L, completed != 0L,
         state_version, state_actor, hidden != 0L,
+        visibilityUpdatedAt = visibility_updated_at,
     )
 
     override suspend fun importPermanentRecords(
@@ -138,6 +141,7 @@ class HistoryRepositoryImpl(
                         completed = if (merged.completed) 1 else 0,
                         stateVersion = merged.stateVersion, stateActor = merged.stateActor,
                         hidden = if (merged.hidden) 1 else 0,
+                        visibilityUpdatedAt = merged.visibilityUpdatedAt,
                     )
                 } else {
                     database.historyQueries.updatePermanentRecord(
@@ -148,6 +152,7 @@ class HistoryRepositoryImpl(
                         stateVersion = merged.stateVersion,
                         stateActor = merged.stateActor,
                         hidden = if (merged.hidden) 1 else 0,
+                        visibilityUpdatedAt = merged.visibilityUpdatedAt,
                         recordKey = key,
                     )
                 }
@@ -176,8 +181,11 @@ class HistoryRepositoryImpl(
                     database.historyQueries.insertReadingLocator(it.sourceId, it.mangaUrl, it.chapterUrl, key)
                 }
                 val local = existing?.toPermanentRecord()
-                val changedState = local == null || matches.size > 1 || merged.completed != local.completed ||
-                    merged.stateVersion != local.stateVersion || merged.stateActor != local.stateActor
+                // H1.3 修复：matches.size > 1 仅做多条重复 record_key 别名收敛，不视为状态翻转，
+                // 避免因双端 record_key 前缀不同而误触发 applyPermanentCompletionToChapter 清零未读在读页码。
+                val changedState = local == null ||
+                    merged.completed != local.completed ||
+                    merged.stateVersion > local.stateVersion
                 if (changedState) database.historyQueries.applyPermanentCompletionToChapter(key)
             }
             val newlyAttached = database.historyQueries.getUnlinkedChapterLocators().awaitAsList()
@@ -203,16 +211,18 @@ class HistoryRepositoryImpl(
             }
         }
         if (entries.isNotEmpty()) {
+            val nowMs = System.currentTimeMillis()
             entries.map { it.historyId }.chunked(HISTORY_ID_CHUNK_SIZE).forEach { chunk ->
-                database.historyQueries.resetHistoryByIds(chunk)
+                database.historyQueries.resetHistoryByIds(nowMs, chunk)
             }
         }
         HistoryVisibilityUndo(entries)
     }
 
     override suspend fun undoHistoryVisibility(undo: HistoryVisibilityUndo) {
+        val nowMs = System.currentTimeMillis()
         database.transaction {
-            undo.entries.forEach { database.historyQueries.restoreVisibility(it.historyId, it.hiddenVersion) }
+            undo.entries.forEach { database.historyQueries.restoreVisibility(nowMs, it.historyId, it.hiddenVersion) }
         }
     }
 
@@ -242,7 +252,7 @@ class HistoryRepositoryImpl(
 
     override suspend fun resetHistory(historyId: Long) {
         try {
-            database.historyQueries.resetHistoryById(historyId)
+            database.historyQueries.resetHistoryById(System.currentTimeMillis(), historyId)
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, throwable = e)
         }
@@ -250,7 +260,7 @@ class HistoryRepositoryImpl(
 
     override suspend fun resetHistoryByMangaId(mangaId: Long) {
         try {
-            database.historyQueries.resetHistoryByMangaId(mangaId)
+            database.historyQueries.resetHistoryByMangaId(System.currentTimeMillis(), mangaId)
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, throwable = e)
         }
@@ -259,7 +269,7 @@ class HistoryRepositoryImpl(
     override suspend fun resetHistoryByMangaIds(mangaIds: List<Long>) {
         if (mangaIds.isEmpty()) return
         try {
-            database.historyQueries.resetHistoryByMangaIds(mangaIds)
+            database.historyQueries.resetHistoryByMangaIds(System.currentTimeMillis(), mangaIds)
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, throwable = e)
         }
@@ -267,7 +277,7 @@ class HistoryRepositoryImpl(
 
     override suspend fun resetHistoryBySourceId(sourceId: Long) {
         try {
-            database.historyQueries.resetHistoryBySourceId(sourceId)
+            database.historyQueries.resetHistoryBySourceId(System.currentTimeMillis(), sourceId)
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, throwable = e)
         }
@@ -275,7 +285,7 @@ class HistoryRepositoryImpl(
 
     override suspend fun deleteAllHistory(): Boolean {
         return try {
-            database.historyQueries.removeAllHistory()
+            database.historyQueries.removeAllHistory(System.currentTimeMillis())
             true
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, throwable = e)
@@ -304,10 +314,31 @@ class HistoryRepositoryImpl(
 
     override suspend fun upsertHistory(historyUpdate: HistoryUpdate) {
         try {
-            database.historyQueries.upsert(
-                readAt = historyUpdate.readAt,
-                time_read = historyUpdate.sessionReadDuration,
-                chapterId = historyUpdate.chapterId,
+            database.transaction {
+                database.historyQueries.upsert(
+                    readAt = historyUpdate.readAt,
+                    time_read = historyUpdate.sessionReadDuration,
+                    chapterId = historyUpdate.chapterId,
+                )
+                val visTs = historyUpdate.readAt.time.coerceAtLeast(0L)
+                if (visTs > 0L) {
+                    database.historyQueries.touchVisibilityUpdatedAt(
+                        visibilityUpdatedAt = visTs,
+                        chapterId = historyUpdate.chapterId,
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, throwable = e)
+        }
+    }
+
+    override suspend fun updateReadDurationMax(chapterId: Long, targetDurationMs: Long) {
+        if (targetDurationMs <= 0L) return
+        try {
+            database.historyQueries.updateReadDurationMax(
+                targetDuration = targetDurationMs,
+                chapterId = chapterId,
             )
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, throwable = e)

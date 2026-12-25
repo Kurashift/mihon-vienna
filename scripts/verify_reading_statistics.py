@@ -79,7 +79,7 @@ class ReadingStatisticsSqlTest(unittest.TestCase):
         self.db.execute("UPDATE chapters SET read=1 WHERE _id=10")
         self.visit()
         before = self.overview()
-        self.db.execute(statement("removeAllHistory"))
+        self.db.execute(statement("removeAllHistory"), {"visibilityUpdatedAt": 1500})
         self.db.execute(statement("removeResettedHistory"))
         self.assertEqual(before, self.overview())
         self.assertEqual(1, self.record()["hidden"])
@@ -88,17 +88,23 @@ class ReadingStatisticsSqlTest(unittest.TestCase):
     def test_clear_then_new_read_then_undo_never_overwrites_new_time(self):
         self.visit()
         visible = self.db.execute(statement("getVisibleHistoryIds")).fetchone()
-        self.db.execute(statement("resetHistoryById"), {"historyId": visible[0]})
+        self.db.execute(statement("resetHistoryById"), {"historyId": visible[0], "visibilityUpdatedAt": 1500})
         hidden_version = visible[1] + 1
         self.visit(at=2000, duration=200)
-        self.db.execute(statement("restoreVisibility"), {"historyId": visible[0], "hiddenVersion": hidden_version})
+        self.db.execute(
+            statement("restoreVisibility"),
+            {"historyId": visible[0], "hiddenVersion": hidden_version, "visibilityUpdatedAt": 2500},
+        )
         self.assertEqual((2000, 500, 0), tuple(self.record()[k] for k in ("last_read", "time_read", "hidden")))
 
     def test_undo_hiding_restores_only_selected_operation(self):
         self.visit()
         visible = self.db.execute(statement("getVisibleHistoryIds")).fetchone()
-        self.db.execute(statement("resetHistoryById"), {"historyId": visible[0]})
-        self.db.execute(statement("restoreVisibility"), {"historyId": visible[0], "hiddenVersion": visible[1] + 1})
+        self.db.execute(statement("resetHistoryById"), {"historyId": visible[0], "visibilityUpdatedAt": 1500})
+        self.db.execute(
+            statement("restoreVisibility"),
+            {"historyId": visible[0], "hiddenVersion": visible[1] + 1, "visibilityUpdatedAt": 1600},
+        )
         self.assertEqual(0, self.record()["hidden"])
         self.assertEqual(1, self.record(20)["hidden"])
         self.assertEqual(300, self.overview()[3])

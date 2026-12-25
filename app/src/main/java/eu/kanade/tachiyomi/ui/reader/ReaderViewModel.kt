@@ -1185,8 +1185,31 @@ class ReaderViewModel @JvmOverloads constructor(
         val miennaRead = readerChapter.chapter.read
         val miennaLastPage = readerChapter.chapter.last_page_read.toLong()
         val miennaTotalPages = readerChapter.pages?.size?.toLong() ?: domainChapter?.totalPages ?: 0L
-        val mergedRead = localChapter.read || miennaRead
-        val mergedLastPage = maxOf(localChapter.lastPageRead, miennaLastPage)
+        val baseline = chapterProgressBaselines[chapterId]
+        // H5 CAS 护栏：若本机镜像章节在阅读期间已被后台跨端同步推进超过本次基线，绝不用旧壳子覆盖较新的远端进度
+        val localAdvancedExternally = baseline != null &&
+            !miennaRead &&
+            (
+                (localChapter.read && !baseline.read) ||
+                    (!localChapter.read && localChapter.lastPageRead > maxOf(baseline.lastPageRead, miennaLastPage))
+                )
+        if (localAdvancedExternally) {
+            return localChapter.id
+        }
+        // H5 显式未读与未读重读修复：
+        // - 若本次打开时基线为已读且用户在壳子内显式撤回为未读，允许同步压回 localChapter.read = false；
+        // - 未读重读回退时按当前真实阅读页落盘，不再被 maxOf 永久锁死在旧页码。
+        val explicitUnreadFromMirror = baseline?.read == true && !miennaRead
+        val mergedRead = when {
+            explicitUnreadFromMirror -> false
+            else -> localChapter.read || miennaRead
+        }
+        val mergedLastPage = when {
+            explicitUnreadFromMirror -> miennaLastPage
+            mergedRead -> maxOf(localChapter.lastPageRead, miennaLastPage)
+            miennaLastPage > 1L -> miennaLastPage
+            else -> maxOf(localChapter.lastPageRead, miennaLastPage)
+        }
         val mergedTotalPages = miennaTotalPages.takeIf { it > 0L && localChapter.totalPages <= 0L }
         if (mergedRead != localChapter.read ||
             mergedLastPage != localChapter.lastPageRead ||
