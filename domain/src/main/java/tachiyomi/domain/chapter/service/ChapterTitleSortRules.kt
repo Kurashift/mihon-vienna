@@ -27,7 +27,7 @@ internal object ChapterTitleSortRules {
         if (prefix.lastOrNull() in openingParentheses && title.getOrNull(marker.range.last + 1) in closingParentheses) {
             prefix = prefix.dropLast(1)
         }
-        return prefix + marker.sortToken
+        return insertSubtitleZeroHalf(prefix) + marker.sortToken
     }
 
     private fun normalizeFullwidthDigits(title: String): String {
@@ -42,16 +42,85 @@ internal object ChapterTitleSortRules {
     }
 
     private fun unnumberedTitleKey(title: String): String {
-        val suffix = trailingMetadata.find(title) ?: return title
-        if (suffix.range.first == 0) return title
-        val titleBody = title.substring(0, suffix.range.first).trimEnd()
-        // Never append "0" onto an existing trailing digit (e.g. "Series 7 [Uncensored]" must
-        // stay 7, not become 70 and sort after "Series 14").
-        if (titleBody.isEmpty() || titleBody.last().isDigit()) return title
-        // A trailing all-Roman ASCII word can be an English title fragment (for example "MIX").
-        // Keep it untouched unless the strict suffix matcher above accepted it as a numeral.
-        if (romanLetterWordAtEnd.containsMatchIn(titleBody)) return title
-        return titleBody + "0" + suffix.value
+        val suffix = trailingMetadata.find(title)?.takeIf { it.range.first > 0 }
+        val bodyEnd = suffix?.range?.first ?: title.length
+        val rawBody = title.substring(0, bodyEnd)
+        val tail = title.substring(bodyEnd)
+
+        val body = insertSubtitleZeroHalf(rawBody)
+
+        if (tail.isNotEmpty()) {
+            val bodyTrimmed = body.trimEnd()
+            // Never append "0" onto an existing trailing digit (e.g. "Series 7 [Uncensored]" must
+            // stay 7, not become 70 and sort after "Series 14").
+            // A trailing all-Roman ASCII word can be an English title fragment (for example "MIX").
+            // Keep it untouched unless the strict suffix matcher above accepted it as a numeral.
+            if (
+                bodyTrimmed.isNotEmpty() &&
+                !bodyTrimmed.last().isDigit() &&
+                !romanLetterWordAtEnd.containsMatchIn(bodyTrimmed)
+            ) {
+                return bodyTrimmed + "0" + tail
+            }
+        }
+        return body + tail
+    }
+
+    /**
+     * Inserts a virtual `0.5` token before the first outside-brackets subtitle delimiter so that
+     * unnumbered first entries with subtitles sort cleanly before numbered sequels while still
+     * sorting after bare base entries:
+     * `Base (0) < Base ～Subtitle～ (0.5) < Base 1 (1) < Base 2 (2) < ...`.
+     */
+    private fun insertSubtitleZeroHalf(rawBody: String): String {
+        val subIdx = findSubtitleDelimiter(rawBody) ?: return rawBody
+        val head = rawBody.substring(0, subIdx).trimEnd()
+        val lastAlnum = head.lastOrNull(Char::isLetterOrDigit)
+        if (
+            head.isNotEmpty() &&
+            lastAlnum != null &&
+            !lastAlnum.isDigit() &&
+            !romanLetterWordAtEnd.containsMatchIn(head)
+        ) {
+            return "$head 0.5 ${rawBody.substring(subIdx)}"
+        }
+        return rawBody
+    }
+
+    private fun findSubtitleDelimiter(body: String): Int? {
+        var openRound = 0
+        var openFullRound = 0
+        var openSquare = 0
+        var openCorner = 0
+        var prev: Char? = null
+
+        for (i in body.indices) {
+            val ch = body[i]
+            when (ch) {
+                '(' -> openRound++
+                ')' -> openRound--
+                '（' -> openFullRound++
+                '）' -> openFullRound--
+                '[' -> openSquare++
+                ']' -> openSquare--
+                '【' -> openCorner++
+                '】' -> openCorner--
+            }
+            val inBrackets = openRound > 0 || openFullRound > 0 || openSquare > 0 || openCorner > 0
+            if (!inBrackets && i > 0) {
+                if (ch == '～' || ch == '〜' || ch == '「' || ch == '『') {
+                    return i
+                }
+                if (ch == '~' && (prev == null || prev.isWhitespace() || !prev.isDigit())) {
+                    return i
+                }
+                if ((ch == '-' || ch == '－' || ch == '—' || ch == '–') && prev?.isWhitespace() == true) {
+                    return i
+                }
+            }
+            prev = ch
+        }
+        return null
     }
 
     private fun markerIsOutsideMetadata(title: String, markerStart: Int, marker: String): Boolean {
