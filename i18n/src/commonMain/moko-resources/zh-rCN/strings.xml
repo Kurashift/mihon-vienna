@@ -1310,7 +1310,6 @@
     <string name="action_import_local_chapters">导入本地作品</string>
     <string name="action_import_local_chapters_short">导入本地</string>
     <string name="action_move_to">移动到</string>
-    <string name="action_mark_group">标记</string>
     <string name="notification_local_transfer_complete">已导入 %1$d，跳过 %2$d，失败 %3$d</string>
     <string name="notification_local_move_complete">已移动 %1$d，跳过 %2$d，失败 %3$d</string>
     <string name="local_transfer_conflict_title">发现同名篇目</string>

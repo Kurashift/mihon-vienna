@@ -1209,7 +1209,6 @@
     <string name="pref_permissions">應用程式權限</string>
     <string name="action_import_local_chapters">匯入本機作品</string>
     <string name="action_move_to">移動到</string>
-    <string name="action_mark_group">標記</string>
     <string name="notification_local_transfer_complete">已匯入 %1$d，略過 %2$d，失敗 %3$d</string>
     <string name="notification_local_move_complete">已移動 %1$d，略過 %2$d，失敗 %3$d</string>
     <string name="action_delete_local_files">刪除本機檔案</string>
