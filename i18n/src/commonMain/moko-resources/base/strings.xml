@@ -639,7 +639,8 @@
 
       <!-- Data and storage section -->
     <string name="pref_storage_location">Storage location</string>
-    <string name="pref_storage_location_info">Stores backups, downloads, and the local library (inside the local folder).</string>
+    <string name="pref_storage_location_info">Stores backups, downloads, and the local library (in the local subfolder).</string>
+    <string name="pref_storage_location_info_with_path">Stores backups, downloads, and the local library (local library: %1$s/local).</string>
     <string name="pref_permissions">App permissions</string>
     <string name="pref_create_backup">Create backup</string>
     <string name="pref_create_backup_summ">Can be used to restore current library</string>

@@ -910,7 +910,8 @@
     <string name="onboarding_permission_ignore_battery_opts">后台电池使用</string>
     <string name="ext_permission_install_apps_warning">安装插件需要权限，点按授予。</string>
     <string name="private_settings">包含敏感设置（例如进度记录平台的账号信息）</string>
-    <string name="pref_storage_location_info">存放备份、下载与藏库（藏库位于 local 文件夹内）。</string>
+    <string name="pref_storage_location_info">存放备份、下载与藏库（藏库位于所选目录的 local 子文件夹内）。</string>
+    <string name="pref_storage_location_info_with_path">存放备份、下载与藏库（藏库位于 %1$s/local）。</string>
     <string name="manga_interval_expected_update">预计大约 %1$s 后更新，每 %2$s 检查一次。</string>
     <string name="manga_interval_custom_amount">自定义更新频率：</string>
     <string name="onboarding_permission_install_apps">应用安装权限</string>
