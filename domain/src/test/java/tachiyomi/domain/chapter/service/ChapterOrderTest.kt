@@ -101,6 +101,94 @@ class ChapterOrderTest {
     }
 
     @Test
+    fun `title sort recognizes square and corner bracketed phase markers without breaking composites`() {
+        displayedTitlesSorted(
+            "对风野灯织做坏事的故事【后篇】 (偶像大师 闪耀色彩)",
+            "对风野灯织做坏事的故事【前篇】 (偶像大师 闪耀色彩)",
+        ) shouldBe listOf(
+            "对风野灯织做坏事的故事【前篇】 (偶像大师 闪耀色彩)",
+            "对风野灯织做坏事的故事【后篇】 (偶像大师 闪耀色彩)",
+        )
+        displayedTitlesSorted(
+            "研讨会的忘年会【后篇】 [无修]",
+            "研讨会的忘年会【前篇】 [无修]",
+        ) shouldBe listOf(
+            "研讨会的忘年会【前篇】 [无修]",
+            "研讨会的忘年会【后篇】 [无修]",
+        )
+        displayedTitlesSorted(
+            "作品[下]",
+            "作品[上]",
+            "作品[中]",
+        ) shouldBe listOf(
+            "作品[上]",
+            "作品[中]",
+            "作品[下]",
+        )
+        displayedTitlesSorted(
+            "物語【後編】 [中国翻訳]",
+            "物語【前編】 [中国翻訳]",
+        ) shouldBe listOf(
+            "物語【前編】 [中国翻訳]",
+            "物語【後編】 [中国翻訳]",
+        )
+        // Composite phase collections remain untouched
+        ChapterTitleSortRules.sortKey("对胡桃做坏事的故事【前篇+后篇】 [1-2话] (原神)") shouldBe
+            "对胡桃做坏事的故事0【前篇+后篇】 [1-2话] (原神)"
+        ChapterTitleSortRules.sortKey("对后藤一里做坏事的故事【前篇】+【后篇】 (孤独摇滚！)") shouldBe
+            "对后藤一里做坏事的故事【前篇】+0【后篇】 (孤独摇滚！)"
+        ChapterTitleSortRules.sortKey("对住在隔壁的女孩做坏事的故事 【前+后篇】") shouldBe
+            "对住在隔壁的女孩做坏事的故事0 【前+后篇】"
+    }
+
+    @Test
+    fun `title sort recognizes phase subtitles, prologues, jo-ha-kyu and formal chinese numerals`() {
+        displayedTitlesSorted(
+            "千鹤开发日记 后篇 ～堕落的前纯情优等生～ [无修]",
+            "千鹤开发日记 前篇 ～为了单恋的老师～ [无修]",
+            "千鹤开发日记 ~兔女郎调教篇~",
+        ) shouldBe listOf(
+            "千鹤开发日记 ~兔女郎调教篇~",
+            "千鹤开发日记 前篇 ～为了单恋的老师～ [无修]",
+            "千鹤开发日记 后篇 ～堕落的前纯情优等生～ [无修]",
+        )
+        displayedTitlesSorted(
+            "玻璃的残缺 -前篇- (COMIC 快乐天 2024年12月号) [无修]",
+            "玻璃的残缺 -后篇- (COMIC 快乐天 2024年12月号) [无修]",
+            "玻璃的残缺 -序章- (COMIC 快乐天 2024年11月号) [无修]",
+        ) shouldBe listOf(
+            "玻璃的残缺 -序章- (COMIC 快乐天 2024年11月号) [无修]",
+            "玻璃的残缺 -前篇- (COMIC 快乐天 2024年12月号) [无修]",
+            "玻璃的残缺 -后篇- (COMIC 快乐天 2024年12月号) [无修]",
+        )
+        displayedTitlesSorted(
+            "CITY no.109 爱丽丝篇·破",
+            "CITY no.109 爱丽丝篇·急",
+            "CITY no.109 爱丽丝篇·序",
+        ) shouldBe listOf(
+            "CITY no.109 爱丽丝篇·序",
+            "CITY no.109 爱丽丝篇·破",
+            "CITY no.109 爱丽丝篇·急",
+        )
+        displayedTitlesSorted(
+            "CITY no.109 双子篇·贰",
+            "CITY no.109 双子篇·壹",
+            "CITY no.109 双子篇·叁",
+        ) shouldBe listOf(
+            "CITY no.109 双子篇·壹",
+            "CITY no.109 双子篇·贰",
+            "CITY no.109 双子篇·叁",
+        )
+        displayedTitlesSorted(
+            "消失长门的幸福 贰 (凉宫春日的忧郁)",
+            "消失长门的幸福 壹 (凉宫春日的忧郁)",
+        ) shouldBe listOf(
+            "消失长门的幸福 壹 (凉宫春日的忧郁)",
+            "消失长门的幸福 贰 (凉宫春日的忧郁)",
+        )
+    }
+
+    @Test
     fun `title sort recognizes strict roman numeral suffixes`() {
         displayedTitlesSorted(
             "秘密花园Plus III (花骑士)",

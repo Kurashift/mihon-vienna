@@ -21,13 +21,18 @@ internal object ChapterTitleSortRules {
         if (candidates.size != 1) return unnumberedTitleKey(title)
 
         val marker = candidates.single()
-        if (!metadataTail.matches(title.substring(marker.range.last + 1))) return unnumberedTitleKey(title)
-
         var prefix = title.substring(0, marker.range.first)
-        if (prefix.lastOrNull() in openingParentheses && title.getOrNull(marker.range.last + 1) in closingParentheses) {
+        var tail = title.substring(marker.range.last + 1)
+        if (isMatchingBracketPair(prefix.lastOrNull(), tail.firstOrNull())) {
             prefix = prefix.dropLast(1)
+            tail = tail.drop(1)
         }
-        return insertSubtitleZeroHalf(prefix) + marker.sortToken
+        return when {
+            metadataTail.matches(tail) -> insertSubtitleZeroHalf(prefix) + marker.sortToken
+            marker.allowSubtitleTail && startsWithSubtitleTail(tail) ->
+                insertSubtitleZeroHalf(prefix) + marker.sortToken + tail
+            else -> unnumberedTitleKey(title)
+        }
     }
 
     private fun normalizeFullwidthDigits(title: String): String {
@@ -129,14 +134,35 @@ internal object ChapterTitleSortRules {
         val openFullWidthRound = prefix.count { it == '（' } - prefix.count { it == '）' }
         val openSquare = prefix.count { it == '[' } - prefix.count { it == ']' }
         val openCorner = prefix.count { it == '【' } - prefix.count { it == '】' }
-        if (openSquare > 0 || openCorner > 0) return false
-        if (openRound <= 0 && openFullWidthRound <= 0) return true
+        val totalOpen = openRound + openFullWidthRound + openSquare + openCorner
+        if (totalOpen <= 0) return true
+        if (totalOpen != 1) return false
 
-        // Parenthesized phase labels such as "（前篇）" are meaningful. Numbers inside metadata
-        // such as "(COMIC X-EROS #32)" must never become chapter sequence markers.
+        // Tightly bracketed phase/episode labels such as "（前篇）", "【前篇】", "[后篇]", "【上】"
+        // are meaningful. Numbers inside metadata such as "(COMIC X-EROS #32)" or composite labels
+        // such as "【前篇+后篇】" must never become chapter sequence markers.
         val previous = title.getOrNull(markerStart - 1)
         val next = title.getOrNull(markerStart + marker.length)
-        return (previous == '(' && next == ')') || (previous == '（' && next == '）')
+        return (openRound == 1 && previous == '(' && next == ')') ||
+            (openFullWidthRound == 1 && previous == '（' && next == '）') ||
+            (openSquare == 1 && previous == '[' && next == ']') ||
+            (openCorner == 1 && previous == '【' && next == '】')
+    }
+
+    private fun isMatchingBracketPair(open: Char?, close: Char?): Boolean {
+        return (open == '(' && close == ')') ||
+            (open == '（' && close == '）') ||
+            (open == '[' && close == ']') ||
+            (open == '【' && close == '】')
+    }
+
+    private fun startsWithSubtitleTail(tail: String): Boolean {
+        val trimmed = tail.trimStart()
+        val first = trimmed.firstOrNull() ?: return false
+        if (first == '～' || first == '〜' || first == '~' || first == '「' || first == '『') {
+            return true
+        }
+        return (first == '-' || first == '－' || first == '—' || first == '–') && trimmed.length < tail.length
     }
 
     private data class MarkerPattern(
@@ -147,15 +173,18 @@ internal object ChapterTitleSortRules {
     private data class SequenceMarker(
         val range: IntRange,
         val sortToken: String,
+        val allowSubtitleTail: Boolean = false,
     )
 
     private val markerPatterns = listOf(
         MarkerPattern(
-            regex = Regex("第\\s*(\\d+|[零〇一二两三四五六七八九十百千万]+)\\s*([话話章回集部卷册])"),
+            regex = Regex("第\\s*(\\d+|[零〇一二两三四五六七八九十百千万]+)\\s*([话話章回集部卷巻册冊])"),
             toMarker = { match ->
                 val order = parseNumber(match.groupValues[1]) ?: return@MarkerPattern null
                 val counter = when (match.groupValues[2]) {
                     "話" -> "话"
+                    "巻" -> "卷"
+                    "冊" -> "册"
                     else -> match.groupValues[2]
                 }
                 SequenceMarker(match.range, "第$order$counter")
@@ -184,18 +213,24 @@ internal object ChapterTitleSortRules {
             },
         ),
         MarkerPattern(
-            regex = Regex("前篇|中篇|后篇|後篇|前編|中編|後編|上篇|下篇|上卷|中卷|下卷"),
+            regex = Regex(
+                "序章|序篇|序幕|序編|序编|" +
+                    "前篇|中篇|后篇|後篇|前編|中編|後編|前编|中编|后编|" +
+                    "上篇|下篇|上卷|中卷|下卷|上巻|中巻|下巻|上册|中册|下册|上冊|中冊|下冊|" +
+                    "前卷|前巻|后卷|後卷|後巻",
+            ),
             toMarker = { match ->
                 val order = when (match.value.first()) {
+                    '序' -> 0
                     '前', '上' -> 1
                     '中' -> 2
                     else -> 3
                 }
-                SequenceMarker(match.range, "sequence$order")
+                SequenceMarker(match.range, "sequence$order", allowSubtitleTail = true)
             },
         ),
         MarkerPattern(
-            regex = Regex("(?:^|(?<=[\\s（(_\\-~～—·・]))([上中下])(?=$|[\\s）)\\[\\]【】_\\-~～—·・])"),
+            regex = Regex("(?:^|(?<=[\\s（(\\[【_\\-~～—·・]))([上中下])(?=$|[\\s）)\\[\\]【】_\\-~～—·・])"),
             toMarker = { match ->
                 val order = when (match.groupValues[1]) {
                     "上" -> 1
@@ -203,6 +238,25 @@ internal object ChapterTitleSortRules {
                     else -> 3
                 }
                 SequenceMarker(match.range, "sequence$order")
+            },
+        ),
+        MarkerPattern(
+            regex = Regex("(?<=[\\s（(\\[【_\\-—·・])([序破急])(?=$|[\\s）)\\[\\]【】_\\-—·・])"),
+            toMarker = { match ->
+                val order = when (match.groupValues[1]) {
+                    "序" -> 0
+                    "破" -> 2
+                    else -> 3
+                }
+                SequenceMarker(match.range, "sequence$order")
+            },
+        ),
+        MarkerPattern(
+            regex = Regex("(?<=[\\s（(\\[【_\\-—·・])([壹贰貳叁參肆伍陆陸柒捌玖拾])(?=$|[\\s）)\\[\\]【】_\\-—·・])"),
+            toMarker = { match ->
+                formalChineseNumbers[match.groupValues[1].first()]?.let { order ->
+                    SequenceMarker(match.range, order.toString())
+                }
             },
         ),
         MarkerPattern(
@@ -293,8 +347,21 @@ internal object ChapterTitleSortRules {
         }
     }
 
-    private val openingParentheses = setOf('(', '（')
-    private val closingParentheses = setOf(')', '）')
+    private val formalChineseNumbers = mapOf(
+        '壹' to 1,
+        '贰' to 2,
+        '貳' to 2,
+        '叁' to 3,
+        '參' to 3,
+        '肆' to 4,
+        '伍' to 5,
+        '陆' to 6,
+        '陸' to 6,
+        '柒' to 7,
+        '捌' to 8,
+        '玖' to 9,
+        '拾' to 10,
+    )
     private val chineseDigits = mapOf(
         '零' to 0L,
         '〇' to 0L,
