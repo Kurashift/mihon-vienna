@@ -322,6 +322,7 @@ fun MangaScreen(
     var exitingFolderHold by remember(state.manga.id) {
         mutableStateOf<Pair<LocalFolderUiGroup, Set<Long>>?>(null)
     }
+    var exitCatchPulse by remember(state.manga.id) { mutableStateOf<Pair<Int, Long>?>(null) }
     var folderExitTransition by remember(state.manga.id) {
         mutableStateOf(FolderExitTransitionPhase.IDLE)
     }
@@ -341,16 +342,24 @@ fun MangaScreen(
     }
     LaunchedEffect(exitingFolderHold) {
         val hold = exitingFolderHold ?: return@LaunchedEffect
-        // 让顶栏「已移出」先接住并发力向左轻推（0..185ms），再柔顺淡出空合集（185..355ms），最后丝滑切回顶层并亮出落位篇目
-        kotlinx.coroutines.delay(185L)
+        // 仅当由拖拽触发顶栏接住脉冲时等待前拍（185ms）；菜单触发解散/移出时无需等顶栏动效，直接柔和淡出切回顶层
+        if (exitCatchPulse != null) {
+            kotlinx.coroutines.delay(185L)
+        }
         folderExitTransition = FolderExitTransitionPhase.EXITING
-        kotlinx.coroutines.delay(175L)
+        kotlinx.coroutines.delay(160L)
+        exitCatchPulse = null
         activeFolderRelPath = null
         exitingFolderHold = null
         folderExitTransition = FolderExitTransitionPhase.ENTERING
         landedChapterPulse = hold.second to System.currentTimeMillis()
         kotlinx.coroutines.delay(240L)
         folderExitTransition = FolderExitTransitionPhase.IDLE
+    }
+    LaunchedEffect(activeFolderRelPath) {
+        if (activeFolderRelPath == null) {
+            exitCatchPulse = null
+        }
     }
     LaunchedEffect(landedChapterPulse?.second) {
         if (landedChapterPulse == null) return@LaunchedEffect
@@ -405,7 +414,6 @@ fun MangaScreen(
     val hapticRoot = LocalHapticFeedback.current
     var folderPulseEvent by remember(state.manga.id) { mutableStateOf<FolderPulseEvent?>(null) }
     var pendingBornFolderName by remember(state.manga.id) { mutableStateOf<Pair<String, Int>?>(null) }
-    var exitCatchPulse by remember(state.manga.id) { mutableStateOf<Pair<Int, Long>?>(null) }
     LaunchedEffect(folderPulseEvent?.key) {
         val pulse = folderPulseEvent ?: return@LaunchedEffect
         if (pulse.kind == ChapterCardPulseKind.SWALLOW) {
@@ -508,7 +516,6 @@ fun MangaScreen(
             }
             if (isInsideTarget) {
                 pendingMutationHiddenIds = pendingMutationHiddenIds + ejectedIds
-                exitCatchPulse = chaptersToEject.size to System.currentTimeMillis()
                 exitingFolderHold = folder.copy(chapters = emptyList()) to ejectedIds
             }
             onDissolveFolder(
@@ -538,7 +545,6 @@ fun MangaScreen(
             val ejectedIds = chapters.mapTo(hashSetOf()) { it.id }
             val willEmpty = chapters.size >= curFolder.chapters.size
             pendingMutationHiddenIds = pendingMutationHiddenIds + ejectedIds
-            exitCatchPulse = chapters.size to System.currentTimeMillis()
             if (willEmpty) {
                 exitingFolderHold = curFolder.copy(chapters = emptyList()) to ejectedIds
             }
