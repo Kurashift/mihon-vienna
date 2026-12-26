@@ -56,6 +56,7 @@ import kotlin.math.abs
 import kotlin.math.sign
 
 private const val LIFT_SCALE = 0.05f
+private const val DROP_HOVER_SCALE = 0.78f
 private val LIFT_ELEVATION = 8.dp
 private val COVER_SHAPE = RoundedCornerShape(4.dp)
 
@@ -86,6 +87,7 @@ fun MangaChapterGridItem(
     onLongClick: (() -> Unit)?,
     onChapterSwipe: (LibraryPreferences.ChapterSwipeAction) -> Unit,
     dragging: Boolean = false,
+    dropTargetLabel: String? = null,
     dragOffset: () -> Offset = { Offset.Zero },
     settleOffset: () -> Offset = { Offset.Zero },
     onTitlePlaced: ((LayoutCoordinates) -> Unit)? = null,
@@ -97,6 +99,14 @@ fun MangaChapterGridItem(
     // 瞬时切换时两张卡各自都已经是正确尺寸——被挤开的那张此刻正被位移留在原处——接缝因此
     // 看不出来。
     val lift = if (dragging) 1f else 0f
+    // 悬浮到主封面/合集封面落点时轻柔缩小卡片，让用户看清封面磁吸反馈；
+    // 仅在同一张 dragging 卡片上生效，且在 graphicsLayer 内读取避免重组。
+    val hoveringDrop = dragging && dropTargetLabel != null
+    val dropScale = animateFloatAsState(
+        targetValue = if (hoveringDrop) DROP_HOVER_SCALE else 1f,
+        animationSpec = tween(durationMillis = 140),
+        label = "chapterGridDropScale",
+    )
     // 拖拽中 1:1 贴着手指走，其余时候是零。
     //
     // 这里刻意不保留任何状态：跟手偏移属于「手指下那一张卡」，不属于格子，而格子是按位置
@@ -173,8 +183,9 @@ fun MangaChapterGridItem(
         // 放大后会压到同排邻居，抬起期间要盖在它们上面。
         .zIndex(if (dragging) 1f else 0f)
         .graphicsLayer {
-            scaleX = 1f + LIFT_SCALE * lift
-            scaleY = 1f + LIFT_SCALE * lift
+            val scale = if (dragging) (1f + LIFT_SCALE * lift) * dropScale.value else 1f
+            scaleX = scale
+            scaleY = scale
             // While the finger owns the card it is pinned to the pointer, so a glide of its own
             // would only fight it. Everything it pushed aside keeps gliding into the new cell.
             val follow = followOffset?.invoke() ?: Offset.Zero
@@ -266,6 +277,29 @@ fun MangaChapterGridItem(
                             .background(Color.Black.copy(alpha = 0.5f))
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
+                }
+
+                if (hoveringDrop && dropTargetLabel != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
+                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = dropTargetLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 

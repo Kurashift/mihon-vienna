@@ -23,6 +23,7 @@ import eu.kanade.domain.manga.interactor.SetExcludedScanlators
 import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.domain.manga.model.chaptersFiltered
 import eu.kanade.domain.manga.model.downloadedFilter
+import eu.kanade.domain.manga.model.toSManga
 import eu.kanade.domain.track.interactor.AddTracks
 import eu.kanade.domain.track.interactor.RefreshTracks
 import eu.kanade.domain.track.interactor.TrackChapter
@@ -32,6 +33,7 @@ import eu.kanade.presentation.manga.DownloadAction
 import eu.kanade.presentation.manga.components.ChapterDownloadAction
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.data.backup.create.PreClearBackup
+import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
@@ -40,6 +42,8 @@ import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.LocalFolder
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
+import eu.kanade.tachiyomi.data.manga.MangaCoverUpdate
+import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
 import eu.kanade.tachiyomi.data.manga.PersonalList
 import eu.kanade.tachiyomi.data.manga.PersonalListItem
@@ -64,6 +68,7 @@ import eu.kanade.tachiyomi.ui.browse.source.browse.LocalReadingFilter
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.chapter.getFirstChapter
 import eu.kanade.tachiyomi.util.chapter.getNextUnread
+import eu.kanade.tachiyomi.util.editCover
 import eu.kanade.tachiyomi.util.removeCovers
 import eu.kanade.tachiyomi.util.system.showSnackbarReplacing
 import eu.kanade.tachiyomi.util.system.toast
@@ -2216,7 +2221,155 @@ class MangaViewModel(
         }
     }
 
-    /** 将合集内指定分话的当前封面设为该合集的自定义封面（落盘 cover.jpg 并记录来源话）。 */
+    /** 将本地作品中指定分话的当前封面设为作品主封面，并挂全局撤销条（支持恢复旧自定义封面或还原默认封面）。 */
+    fun updateMangaCoverFromChapter(chapter: Chapter) {
+        val currentManga = successState?.manga ?: return
+        if (!currentManga.isLocal()) return
+        viewModelScope.launchIO {
+            try {
+                val chapterCoverManager = Injekt.get<tachiyomi.source.local.image.LocalChapterCoverManager>()
+                val coverFile = chapterCoverManager.getOrCreate(
+                    tachiyomi.source.local.image.LocalChapterCover(
+                        chapterId = chapter.id,
+                        chapterUrl = chapter.url,
+                        version = tachiyomi.source.local.image.LocalChapterCover.versionOf(
+                            chapterVersion = chapter.version,
+                            dateUpload = chapter.dateUpload,
+                        ),
+                    ),
+                )
+                val bytes = coverFile?.takeIf { it.isFile }?.readBytes()
+                if (bytes == null || bytes.isEmpty()) {
+                    withUIContext { context.toast(MR.strings.local_folder_cover_read_chapter_failed) }
+                    return@launchIO
+                }
+
+                val coverManager = Injekt.get<tachiyomi.source.local.image.LocalCoverManager>()
+                val coverCache = Injekt.get<CoverCache>()
+                val coverUpdateStore = Injekt.get<MangaCoverUpdateStore>()
+                val sourceManager = Injekt.get<SourceManager>()
+
+                // 替换前拍取旧封面快照，区分「显式自定义封面」与「默认首图」以支持无损撤销。
+                val latestBefore = mangaRepository.getMangaByIdOrNull(mangaId) ?: currentManga
+                val hadExplicitCustomCover = MiennaSyncMapper.isExplicitCustomCover(
+                    memo = latestBefore.memo,
+                    hasCoverCacheCustomFile = coverCache.getCustomCoverFile(mangaId).exists(),
+                )
+                val previousBytes = if (hadExplicitCustomCover) {
+                    runCatching {
+                        coverManager.find(latestBefore.url)?.openInputStream()?.use { it.readBytes() }
+                            ?: coverCache.getCustomCoverFile(mangaId).takeIf { it.isFile }?.readBytes()
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val previousCoverHash = MiennaSyncMapper.readMemoString(
+                    latestBefore.memo,
+                    MiennaSyncMapper.MEMO_KEY_CUSTOM_COVER_HASH,
+                )
+                val previousSourceChapterRel = MiennaSyncMapper.readMemoString(
+                    latestBefore.memo,
+                    MiennaSyncMapper.MEMO_KEY_COVER_CHAPTER_REL,
+                )
+                val previousSourcePageIndex = MiennaSyncMapper.readMemoLong(
+                    latestBefore.memo,
+                    MiennaSyncMapper.MEMO_KEY_COVER_PAGE_INDEX,
+                )
+
+                latestBefore.editCover(
+                    coverManager = coverManager,
+                    stream = bytes.inputStream(),
+                    updateManga = updateManga,
+                    coverCache = coverCache,
+                    coverUpdateStore = coverUpdateStore,
+                    sourceManager = sourceManager,
+                    sourceChapterRel = LocalFolderStore.normalizeRelPath(chapter.url),
+                    sourcePageIndex = 0,
+                )
+
+                withUIContext {
+                    undoPill.show(context.stringResource(MR.strings.manga_cover_updated_from_chapter)) {
+                        withIOContext {
+                            restoreMangaCoverSnapshot(
+                                hadExplicitCustomCover = hadExplicitCustomCover,
+                                previousBytes = previousBytes,
+                                previousCoverHash = previousCoverHash,
+                                previousSourceChapterRel = previousSourceChapterRel,
+                                previousSourcePageIndex = previousSourcePageIndex,
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Failed to set manga cover from chapter ${chapter.url}" }
+                withUIContext { context.toast(MR.strings.manga_cover_set_failed) }
+            }
+        }
+    }
+
+    private suspend fun restoreMangaCoverSnapshot(
+        hadExplicitCustomCover: Boolean,
+        previousBytes: ByteArray?,
+        previousCoverHash: String?,
+        previousSourceChapterRel: String?,
+        previousSourcePageIndex: Long?,
+    ) {
+        val latest = mangaRepository.getMangaByIdOrNull(mangaId) ?: return
+        if (!latest.isLocal()) return
+        val coverManager = Injekt.get<tachiyomi.source.local.image.LocalCoverManager>()
+        val coverCache = Injekt.get<CoverCache>()
+        val coverUpdateStore = Injekt.get<MangaCoverUpdateStore>()
+        val sourceManager = Injekt.get<SourceManager>()
+        val localSource = sourceManager.get(LocalSource.ID) as? LocalSource
+        // 推进单调 LWW 时间戳，避免撤销结果在跨端同步中被旧时间戳覆盖。
+        val restoreNow = maxOf(
+            System.currentTimeMillis(),
+            MiennaSyncMapper.latestCoverMutationAt(latest.memo) + 1L,
+        )
+        if (hadExplicitCustomCover && previousBytes != null && previousBytes.isNotEmpty()) {
+            val coverUri = coverManager.update(latest.toSManga(), previousBytes.inputStream())?.uri?.toString()
+                ?: return
+            coverCache.deleteCustomCover(mangaId)
+            val restoredMemo = MiennaSyncMapper.withCustomCoverMeta(
+                memo = latest.memo,
+                updatedAtMs = restoreNow,
+                coverHash = previousCoverHash,
+                sourceChapterRel = previousSourceChapterRel,
+                sourcePageIndex = previousSourcePageIndex,
+            )
+            updateManga.await(
+                MangaUpdate(
+                    id = mangaId,
+                    thumbnailUrl = coverUri,
+                    coverLastModified = restoreNow,
+                    memo = restoredMemo,
+                ),
+            )
+            runCatching { localSource?.refreshMangaCover(latest.url, coverUri) }
+            coverUpdateStore.publish(mangaId, MangaCoverUpdate(coverUri, restoreNow))
+        } else {
+            coverCache.deleteCustomCover(mangaId)
+            val restoredUri = localSource?.resetMangaCoverToDefault(latest.url)
+            val restoredMemo = MiennaSyncMapper.withCustomCoverReset(latest.memo, restoreNow)
+            updateManga.await(
+                MangaUpdate(
+                    id = mangaId,
+                    thumbnailUrl = restoredUri,
+                    coverLastModified = restoreNow,
+                    memo = restoredMemo,
+                ),
+            )
+            if (restoredUri != null) {
+                coverUpdateStore.publish(mangaId, MangaCoverUpdate(restoredUri, restoreNow))
+            }
+        }
+        runCatching {
+            Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
+                .markLocalDirtyAndScheduleSync()
+        }
+    }
+
+    /** 将合集内指定分话的当前封面设为该合集的自定义封面（落盘 cover.jpg 并挂全局撤销条）。 */
     fun updateFolderCoverFromChapter(folderRelPath: String, chapter: Chapter) {
         val currentManga = successState?.manga ?: return
         val store = localFolderStore ?: return
@@ -2240,20 +2393,69 @@ class MangaViewModel(
                     return@launchIO
                 }
                 val coverManager = Injekt.get<tachiyomi.source.local.image.LocalCoverManager>()
+
+                // 替换前拍取旧合集封面快照以支持一键撤销。
+                val previousFolder = store.getByRelPath(folderRelPath)
+                val previousBytes = runCatching {
+                    coverManager.findFolderCover(folderRelPath)?.openInputStream()?.use { it.readBytes() }
+                }.getOrNull()?.takeIf { it.isNotEmpty() }
+
                 val saved = coverManager.updateFolderCover(folderRelPath, bytes) ?: return@launchIO
                 val sha256 = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(bytes)
                     .joinToString("") { "%02x".format(it) }
+                val setNow = maxOf(
+                    System.currentTimeMillis(),
+                    (previousFolder?.customCoverUpdatedAt ?: 0L) + 1L,
+                )
                 store.setCustomCover(
                     mangaId = currentManga.id,
                     folderRelPath = folderRelPath,
                     customCoverHash = sha256,
                     coverSourceChapterRel = LocalFolderStore.normalizeRelPath(chapter.url),
                     coverSourcePageIndex = 0L,
+                    nowMs = setNow,
                 )
                 runCatching {
                     Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
                         .markLocalDirtyAndScheduleSync()
+                }
+                withUIContext {
+                    undoPill.show(context.stringResource(MR.strings.local_folder_cover_updated)) {
+                        withIOContext {
+                            val latestFolder = store.getByRelPath(folderRelPath)
+                            val restoreNow = maxOf(
+                                System.currentTimeMillis(),
+                                (latestFolder?.customCoverUpdatedAt ?: setNow) + 1L,
+                            )
+                            if (previousBytes != null) {
+                                coverManager.updateFolderCover(folderRelPath, previousBytes)
+                                val restoredHash = previousFolder?.customCoverHash?.takeIf { it.isNotBlank() }
+                                    ?: java.security.MessageDigest.getInstance("SHA-256")
+                                        .digest(previousBytes)
+                                        .joinToString("") { "%02x".format(it) }
+                                store.setCustomCover(
+                                    mangaId = currentManga.id,
+                                    folderRelPath = folderRelPath,
+                                    customCoverHash = restoredHash,
+                                    coverSourceChapterRel = previousFolder?.coverSourceChapterRel,
+                                    coverSourcePageIndex = previousFolder?.coverSourcePageIndex,
+                                    nowMs = restoreNow,
+                                )
+                            } else {
+                                runCatching { coverManager.deleteFolderCover(folderRelPath) }
+                                store.resetCustomCover(
+                                    mangaId = currentManga.id,
+                                    folderRelPath = folderRelPath,
+                                    nowMs = restoreNow,
+                                )
+                            }
+                            runCatching {
+                                Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
+                                    .markLocalDirtyAndScheduleSync()
+                            }
+                        }
+                    }
                 }
                 logcat(LogPriority.DEBUG) { "Updated folder cover from chapter ${chapter.url} -> ${saved.uri}" }
             } catch (e: Exception) {

@@ -103,11 +103,19 @@ class ChapterGridDragState(
     private val items: SnapshotStateList<ChapterList.Item>,
     private val columns: Int,
     private val onCommit: () -> Unit,
+    private val resolveExternalDrop: (Offset) -> MangaDetailDropTarget = { MangaDetailDropTarget.NONE },
+    private val onDraggingActiveChanged: (Boolean) -> Unit = {},
+    private val onExternalDropChanged: (MangaDetailDropTarget) -> Unit = {},
+    private val onExternalDropCommit: (Long, MangaDetailDropTarget) -> Unit = { _, _ -> },
 ) {
     var draggingId by mutableStateOf<Long?>(null)
         private set
 
     val isDragging: Boolean get() = draggingId != null
+
+    /** 当前拖拽是否悬浮在外部非排序落点（如顶部主封面/合集封面）。 */
+    var activeExternalDrop by mutableStateOf(MangaDetailDropTarget.NONE)
+        private set
 
     /** Cell rectangles in root coordinates, keyed by slot. Only visible cells are registered. */
     private val slotBounds = SnapshotStateMap<Int, Rect>()
@@ -138,6 +146,9 @@ class ChapterGridDragState(
 
     /** 按下那一刻的顺序。手势结束时和它比，才知道这次到底有没有改过顺序。 */
     private var pressOrder: List<Long> = emptyList()
+
+    /** 按下那一刻的完整条目快照，悬浮到封面等非排序落点时用于无损复原网格顺序。 */
+    private var pressSnapshot: List<ChapterList.Item> = emptyList()
 
     /** How far each card is currently drawn away from the cell it occupies. */
     private val settleShift = SnapshotStateMap<Int, Offset>()
@@ -216,7 +227,10 @@ class ChapterGridDragState(
         hitSlopPx = slopPx
         movedAfterLongPress = false
         orderChanged = false
-        pressOrder = items.map { it.id }
+        pressSnapshot = items.toList()
+        pressOrder = pressSnapshot.map { it.id }
+        activeExternalDrop = MangaDetailDropTarget.NONE
+        onExternalDropChanged(MangaDetailDropTarget.NONE)
         settleShift.clear()
         settleVelocity.clear()
         lastSwapFrom = -1
@@ -242,13 +256,84 @@ class ChapterGridDragState(
         draggingId = null
         pressedId = null
         grabOffset = Offset.Zero
+        val wasMoved = movedAfterLongPress
         movedAfterLongPress = false
         orderChanged = false
+        if (activeExternalDrop != MangaDetailDropTarget.NONE) {
+            activeExternalDrop = MangaDetailDropTarget.NONE
+            onExternalDropChanged(MangaDetailDropTarget.NONE)
+        }
+        if (wasMoved) {
+            onDraggingActiveChanged(false)
+        }
         lastSwapFrom = -1
         lastSwapTo = -1
         lastSwapNanos = 0L
         // 落位还要走一段，唤醒帧循环把它跑完。
         settleSignal.trySend(Unit)
+    }
+
+    /**
+     * 将网格恢复到按下前的原始顺序（保留最新条目状态），并为归位卡片注入平滑滑回偏移。
+     * 拖入封面等非排序落点时调用，避免沿途挤开卡片误改成「手动排序」。
+     */
+    internal fun restorePressOrder() {
+        if (pressOrder.isEmpty() || items.size != pressOrder.size) return
+        val alreadyRestored = items.indices.all { items[it].id == pressOrder[it] }
+        if (alreadyRestored) {
+            orderChanged = false
+            lastSwapFrom = -1
+            lastSwapTo = -1
+            return
+        }
+        val currentById = items.associateBy { it.id }
+        val oldSlotById = HashMap<Long, Int>(items.size)
+        for (index in items.indices) {
+            oldSlotById[items[index].id] = index
+        }
+        val carried = HashMap<Long, Offset>(items.size)
+        val carriedSpeed = HashMap<Long, Offset>(items.size)
+        for (index in items.indices) {
+            val id = items[index].id
+            carried[id] = settleShift[index] ?: Offset.Zero
+            carriedSpeed[id] = settleVelocity[index] ?: Offset.Zero
+        }
+
+        val restored = pressOrder.mapIndexed { idx, id ->
+            currentById[id] ?: pressSnapshot[idx]
+        }
+        items.clear()
+        items.addAll(restored)
+
+        settleShift.clear()
+        settleVelocity.clear()
+        for (newSlot in items.indices) {
+            val id = items[newSlot].id
+            if (id == draggingId) continue
+            val oldSlot = oldSlotById[id] ?: newSlot
+            val move = if (oldSlot == newSlot) Offset.Zero else settleMove(oldSlot, newSlot)
+            val shift = (carried[id] ?: Offset.Zero) + move
+            if (shift != Offset.Zero) {
+                settleShift[newSlot] = shift
+                val speed = projectShiftOnAxis(carriedSpeed[id] ?: Offset.Zero, shift)
+                if (speed != Offset.Zero) {
+                    settleVelocity[newSlot] = speed
+                }
+            }
+        }
+        orderChanged = false
+        lastSwapFrom = -1
+        lastSwapTo = -1
+        settleSignal.trySend(Unit)
+    }
+
+    private fun evaluateExternalDrop(): MangaDetailDropTarget {
+        val drop = resolveExternalDrop(pointerRoot)
+        if (drop != activeExternalDrop) {
+            activeExternalDrop = drop
+            onExternalDropChanged(drop)
+        }
+        return drop
     }
 
     /**
@@ -266,6 +351,12 @@ class ChapterGridDragState(
      * 防，所以这里强制补上这一格。
      */
     fun commit() {
+        val drop = evaluateExternalDrop()
+        if (drop != MangaDetailDropTarget.NONE) {
+            restorePressOrder()
+            draggingId?.let { onExternalDropCommit(it, drop) }
+            return
+        }
         var guard = 0
         while (guard++ < SNAP_STEP_LIMIT && moveToTargetAtPointer(force = true)) {
             // 一次只走一格，追上落点为止。
@@ -317,11 +408,22 @@ class ChapterGridDragState(
 
     fun onDragMove(local: Offset) {
         pointerRoot = toRoot(local)
+        val wasMoved = movedAfterLongPress
         movedAfterLongPress = movedAfterLongPress ||
             (pointerRoot - dragStartRoot).getDistance() > dragSlopPx
+        if (!wasMoved && movedAfterLongPress) {
+            onDraggingActiveChanged(true)
+        }
         if (draggingId == null && pressedId != null) settleSignal.trySend(Unit)
         draggingId = pressedId
-        if (movedAfterLongPress) moveToTargetAtPointer()
+        if (movedAfterLongPress) {
+            val drop = evaluateExternalDrop()
+            if (drop != MangaDetailDropTarget.NONE) {
+                restorePressOrder()
+            } else {
+                moveToTargetAtPointer()
+            }
+        }
     }
 
     /**
@@ -329,7 +431,7 @@ class ChapterGridDragState(
      * that was actually consumed.
      */
     suspend fun autoScroll(edgeBand: Float, maxSpeed: Float): Float {
-        if (!movedAfterLongPress) return 0f
+        if (!movedAfterLongPress || activeExternalDrop != MangaDetailDropTarget.NONE) return 0f
         val top = listTopLeft.y
         val bottom = top + listHeight
         val band = min(edgeBand, listHeight / 3f)
@@ -470,7 +572,14 @@ class ChapterGridDragState(
                     if (elapsedMillis > 0f) advanceSettle(elapsedMillis)
                 }
                 lastNanos = nanos
-                if (isDragging) moveToTargetAtPointer()
+                if (isDragging && movedAfterLongPress) {
+                    val drop = evaluateExternalDrop()
+                    if (drop != MangaDetailDropTarget.NONE) {
+                        restorePressOrder()
+                    } else {
+                        moveToTargetAtPointer()
+                    }
+                }
             }
         }
     }

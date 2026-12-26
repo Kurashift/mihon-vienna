@@ -11,6 +11,7 @@ import androidx.compose.animation.graphics.res.animatedVectorResource
 import androidx.compose.animation.graphics.res.rememberAnimatedVectorPainter
 import androidx.compose.animation.graphics.vector.AnimatedImageVector
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Sync
@@ -73,14 +77,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -155,6 +162,12 @@ fun MangaInfoBox(
     coverCacheKey: String? = null,
     titleOverride: String? = null,
     sourceNameOverride: String? = null,
+    onCoverBoundsChanged: ((LayoutCoordinates) -> Unit)? = null,
+    onCoverDisposed: (() -> Unit)? = null,
+    isCoverDropAvailable: Boolean = false,
+    isCoverDropHighlighted: Boolean = false,
+    coverDropHintLabel: String? = null,
+    coverDropActiveLabel: String? = null,
 ) {
     val context = LocalContext.current
     val isLocalSource = remember(manga.source) { manga.isLocalLike() }
@@ -211,6 +224,12 @@ fun MangaInfoBox(
                     searchLocal = searchLocal,
                     onOpenSource = onOpenSource,
                     titleSelection = titleSelection,
+                    onCoverBoundsChanged = onCoverBoundsChanged,
+                    onCoverDisposed = onCoverDisposed,
+                    isCoverDropAvailable = isCoverDropAvailable,
+                    isCoverDropHighlighted = isCoverDropHighlighted,
+                    coverDropHintLabel = coverDropHintLabel,
+                    coverDropActiveLabel = coverDropActiveLabel,
                 )
             } else {
                 MangaAndSourceTitlesLarge(
@@ -226,6 +245,12 @@ fun MangaInfoBox(
                     searchLocal = searchLocal,
                     onOpenSource = onOpenSource,
                     titleSelection = titleSelection,
+                    onCoverBoundsChanged = onCoverBoundsChanged,
+                    onCoverDisposed = onCoverDisposed,
+                    isCoverDropAvailable = isCoverDropAvailable,
+                    isCoverDropHighlighted = isCoverDropHighlighted,
+                    coverDropHintLabel = coverDropHintLabel,
+                    coverDropActiveLabel = coverDropActiveLabel,
                 )
             }
         }
@@ -624,6 +649,12 @@ private fun MangaAndSourceTitlesLarge(
     searchLocal: (query: String) -> Unit,
     onOpenSource: () -> Unit,
     titleSelection: TitleSelectionController,
+    onCoverBoundsChanged: ((LayoutCoordinates) -> Unit)? = null,
+    onCoverDisposed: (() -> Unit)? = null,
+    isCoverDropAvailable: Boolean = false,
+    isCoverDropHighlighted: Boolean = false,
+    coverDropHintLabel: String? = null,
+    coverDropActiveLabel: String? = null,
 ) {
     Column(
         modifier = Modifier
@@ -631,11 +662,16 @@ private fun MangaAndSourceTitlesLarge(
             .padding(start = 16.dp, top = appBarPadding + 16.dp, end = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        MangaCover.Book(
+        MangaDetailDropTargetCover(
             modifier = Modifier.fillMaxWidth(0.65f),
-            data = coverRequest,
-            contentDescription = stringResource(MR.strings.manga_cover),
-            onClick = onCoverClick,
+            coverRequest = coverRequest,
+            onCoverClick = onCoverClick,
+            onCoverBoundsChanged = onCoverBoundsChanged,
+            onCoverDisposed = onCoverDisposed,
+            isCoverDropAvailable = isCoverDropAvailable,
+            isCoverDropHighlighted = isCoverDropHighlighted,
+            coverDropHintLabel = coverDropHintLabel,
+            coverDropActiveLabel = coverDropActiveLabel,
         )
         Spacer(modifier = Modifier.height(16.dp))
         MangaContentInfo(
@@ -669,6 +705,12 @@ private fun MangaAndSourceTitlesSmall(
     searchLocal: (query: String) -> Unit,
     onOpenSource: () -> Unit,
     titleSelection: TitleSelectionController,
+    onCoverBoundsChanged: ((LayoutCoordinates) -> Unit)? = null,
+    onCoverDisposed: (() -> Unit)? = null,
+    isCoverDropAvailable: Boolean = false,
+    isCoverDropHighlighted: Boolean = false,
+    coverDropHintLabel: String? = null,
+    coverDropActiveLabel: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -677,13 +719,18 @@ private fun MangaAndSourceTitlesSmall(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MangaCover.Book(
+        MangaDetailDropTargetCover(
             modifier = Modifier
                 .sizeIn(maxWidth = DETAIL_COVER_MAX_WIDTH)
                 .align(Alignment.Top),
-            data = coverRequest,
-            contentDescription = stringResource(MR.strings.manga_cover),
-            onClick = onCoverClick,
+            coverRequest = coverRequest,
+            onCoverClick = onCoverClick,
+            onCoverBoundsChanged = onCoverBoundsChanged,
+            onCoverDisposed = onCoverDisposed,
+            isCoverDropAvailable = isCoverDropAvailable,
+            isCoverDropHighlighted = isCoverDropHighlighted,
+            coverDropHintLabel = coverDropHintLabel,
+            coverDropActiveLabel = coverDropActiveLabel,
         )
         Column(
             // 占满封面右侧的剩余宽度，标题等文字才能用上整列排版。
@@ -703,6 +750,120 @@ private fun MangaAndSourceTitlesSmall(
                 onOpenSource = onOpenSource,
                 titleSelection = titleSelection,
             )
+        }
+    }
+}
+
+@Composable
+private fun MangaDetailDropTargetCover(
+    coverRequest: ImageRequest,
+    onCoverClick: () -> Unit,
+    onCoverBoundsChanged: ((LayoutCoordinates) -> Unit)?,
+    onCoverDisposed: (() -> Unit)?,
+    isCoverDropAvailable: Boolean,
+    isCoverDropHighlighted: Boolean,
+    coverDropHintLabel: String?,
+    coverDropActiveLabel: String?,
+    modifier: Modifier = Modifier,
+) {
+    val coverShape = MaterialTheme.shapes.extraSmall
+    val scale = animateFloatAsState(
+        targetValue = if (isCoverDropHighlighted) 1.04f else 1f,
+        label = "detailCoverDropScale",
+    )
+    if (onCoverDisposed != null) {
+        DisposableEffect(onCoverDisposed) {
+            onDispose { onCoverDisposed() }
+        }
+    }
+    Box(
+        modifier = modifier
+            .aspectRatio(MangaCover.Book.ratio)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
+            .then(
+                if (onCoverBoundsChanged != null) {
+                    Modifier.onGloballyPositioned(onCoverBoundsChanged)
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                when {
+                    isCoverDropHighlighted -> Modifier.border(
+                        width = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = coverShape,
+                    )
+                    isCoverDropAvailable -> Modifier.border(
+                        width = 1.5.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                        shape = coverShape,
+                    )
+                    else -> Modifier
+                },
+            )
+            .clip(coverShape),
+    ) {
+        MangaCover.Book(
+            modifier = Modifier.fillMaxSize(),
+            data = coverRequest,
+            contentDescription = stringResource(MR.strings.manga_cover),
+            onClick = onCoverClick,
+        )
+        when {
+            isCoverDropHighlighted -> {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.82f))
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        if (!coverDropActiveLabel.isNullOrBlank()) {
+                            Text(
+                                text = coverDropActiveLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            isCoverDropAvailable && !coverDropHintLabel.isNullOrBlank() -> {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = coverDropHintLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

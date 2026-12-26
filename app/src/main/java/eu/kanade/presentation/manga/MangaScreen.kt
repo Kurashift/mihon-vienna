@@ -59,6 +59,7 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -69,6 +70,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -98,6 +100,9 @@ import eu.kanade.presentation.manga.components.MangaActionRow
 import eu.kanade.presentation.manga.components.MangaBottomActionMenu
 import eu.kanade.presentation.manga.components.MangaChapterGridItem
 import eu.kanade.presentation.manga.components.MangaChapterListItem
+import eu.kanade.presentation.manga.components.MangaDetailDropCoordinator
+import eu.kanade.presentation.manga.components.MangaDetailDropTarget
+import eu.kanade.presentation.manga.components.MangaDetailFloatingCoverDropDock
 import eu.kanade.presentation.manga.components.MangaInfoBox
 import eu.kanade.presentation.manga.components.MangaToolbar
 import eu.kanade.presentation.manga.components.PartitionedLocalChapters
@@ -214,6 +219,7 @@ fun MangaScreen(
 
     // For local 3-level folder actions
     onEditFolderTranslatedTitle: (folderRelPath: String, translatedTitle: String) -> Unit = { _, _ -> },
+    onUpdateMangaCoverFromChapter: (chapter: Chapter) -> Unit = {},
     onUpdateFolderCover: (folderRelPath: String, uri: Uri) -> Unit = { _, _ -> },
     onUpdateFolderCoverFromChapter: (folderRelPath: String, chapter: Chapter) -> Unit = { _, _ -> },
     onResetFolderCover: (folderRelPath: String) -> Unit = {},
@@ -333,6 +339,23 @@ fun MangaScreen(
             pendingChaptersForPersonalList = chapters
         }
     }
+    val onDropCoverForItem: (ChapterList.Item, LocalFolderUiGroup?, MangaDetailDropTarget) -> Unit = {
+            item,
+            folder,
+            target,
+        ->
+        val sourceChapter = folder?.chapters?.minByOrNull { it.chapter.sourceOrder }?.chapter
+            ?: item.chapter
+        when (target) {
+            MangaDetailDropTarget.WORK_COVER -> onUpdateMangaCoverFromChapter(sourceChapter)
+            MangaDetailDropTarget.FOLDER_COVER -> {
+                activeFolder?.folderRelPath?.let { rel ->
+                    onUpdateFolderCoverFromChapter(rel, sourceChapter)
+                }
+            }
+            MangaDetailDropTarget.NONE -> Unit
+        }
+    }
     if (!isTabletUi) {
         MangaScreenSmallImpl(
             state = state,
@@ -381,6 +404,7 @@ fun MangaScreen(
             onChapterSwipe = onChapterSwipe,
             onFolderSwipe = { folder, action -> pendingFolderSwipe = folder to action },
             onReorderChapters = onReorderChapters,
+            onDropCoverForItem = onDropCoverForItem,
             onEditChapterTranslatedTitle = onEditChapterTranslatedTitle,
             onEditFolderTranslatedTitle = onEditFolderTitleFromSelection,
             onChapterSelected = onChapterSelected,
@@ -445,6 +469,7 @@ fun MangaScreen(
             onChapterSwipe = onChapterSwipe,
             onFolderSwipe = { folder, action -> pendingFolderSwipe = folder to action },
             onReorderChapters = onReorderChapters,
+            onDropCoverForItem = onDropCoverForItem,
             onEditChapterTranslatedTitle = onEditChapterTranslatedTitle,
             onEditFolderTranslatedTitle = onEditFolderTitleFromSelection,
             onChapterSelected = onChapterSelected,
@@ -680,6 +705,7 @@ private fun MangaScreenSmallImpl(
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
     onFolderSwipe: (LocalFolderUiGroup, LibraryPreferences.ChapterSwipeAction) -> Unit,
     onReorderChapters: (List<Long>) -> Unit,
+    onDropCoverForItem: (ChapterList.Item, LocalFolderUiGroup?, MangaDetailDropTarget) -> Unit,
     onEditChapterTranslatedTitle: (ChapterList.Item) -> Unit,
     onEditFolderTranslatedTitle: (LocalFolderUiGroup) -> Unit,
 
@@ -740,7 +766,33 @@ private fun MangaScreenSmallImpl(
     // state, the list from the gesture observer in sharedChapterItems.
     var gridDragging by remember { mutableStateOf(false) }
     var chapterDragMoved by remember { mutableStateOf(false) }
+    var listDraggingItemId by remember(folderScopeKey) { mutableStateOf<Long?>(null) }
     val isDraggingChapter = gridDragging || chapterDragMoved
+    val coverDropEnabled = state.manga.isLocal()
+    val dropCoordinator = remember(folderScopeKey) { MangaDetailDropCoordinator() }
+    val coverDropTargetKind = when {
+        !coverDropEnabled -> MangaDetailDropTarget.NONE
+        activeFolder != null -> MangaDetailDropTarget.FOLDER_COVER
+        else -> MangaDetailDropTarget.WORK_COVER
+    }
+    dropCoordinator.updateTargetKind(coverDropTargetKind)
+    val coverDropHintLabel = stringResource(
+        if (activeFolder != null) MR.strings.local_folder_cover_drop_hint else MR.strings.manga_cover_drop_hint,
+    )
+    val coverDropReleaseLabel = stringResource(
+        if (activeFolder != null) MR.strings.local_folder_cover_drop_release else MR.strings.manga_cover_drop_release,
+    )
+    val coverDropDockLabel = stringResource(
+        if (activeFolder != null) {
+            MR.strings.local_folder_cover_drop_dock_label
+        } else {
+            MR.strings.manga_cover_drop_dock_label
+        },
+    )
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val dropSlopPx = with(density) { COVER_DROP_HIT_SLOP.toPx() }
+    var listTopLeft by remember { mutableStateOf(Offset.Zero) }
 
     BackHandler(enabled = isAnySelected) {
         onAllChapterSelected(false)
@@ -873,12 +925,22 @@ private fun MangaScreenSmallImpl(
             scrollPadding = reorderScrollPadding,
             onReorderChapters = onReorderChapters,
             onGridDraggingChanged = { gridDragging = it },
-            onResetChapterDragMoved = { chapterDragMoved = false },
+            onResetChapterDragMoved = {
+                chapterDragMoved = false
+                listDraggingItemId = null
+                dropCoordinator.resetDrag()
+            },
+            dropCoordinator = dropCoordinator,
+            coverDropEnabled = coverDropEnabled,
+            dropSlopPx = dropSlopPx,
+            onDropTargetEntered = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+            onDropCoverForItem = onDropCoverForItem,
         )
         val chapterItems = reorderController.chapterItems
         val reorderableState = reorderController.reorderableState
         val gridDragState = reorderController.gridDragState
         val commitReorder = reorderController.commitReorder
+        val topPaddingPx = with(density) { topPadding.toPx() }
 
         Box(modifier = Modifier.fillMaxSize()) {
             PullRefresh(
@@ -897,7 +959,12 @@ private fun MangaScreenSmallImpl(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .onGloballyPositioned { gridDragState.onListPlaced(it) }
+                            .onGloballyPositioned { coords ->
+                                gridDragState.onListPlaced(coords)
+                                val topLeft = coords.positionInRoot()
+                                listTopLeft = topLeft
+                                dropCoordinator.onViewportTopChanged(topLeft.y + topPaddingPx)
+                            }
                             .chapterGridDragSource(
                                 state = gridDragState,
                                 enabled = chapterLayoutAvailable && chapterLayoutGridEnabled,
@@ -914,6 +981,14 @@ private fun MangaScreenSmallImpl(
                                         },
                                     )
                                 },
+                            )
+                            .observeListDragDropTarget(
+                                enabled = coverDropEnabled && !(chapterLayoutAvailable && chapterLayoutGridEnabled),
+                                isListDragging = { listDraggingItemId != null },
+                                listTopLeftProvider = { listTopLeft },
+                                dropCoordinator = dropCoordinator,
+                                slopPx = dropSlopPx,
+                                onEnterTarget = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                             )
                             .twoFingerScrollDuringReorder(reorderableState, chapterListState) {
                                 gridDragState.isDragging
@@ -940,6 +1015,20 @@ private fun MangaScreenSmallImpl(
                                 coverCacheKey = activeFolder?.coverCacheKey,
                                 titleOverride = activeFolder?.displayTitle,
                                 sourceNameOverride = activeFolder?.let { state.manga.title },
+                                onCoverBoundsChanged = if (coverDropEnabled) {
+                                    dropCoordinator::onInlineCoverPlaced
+                                } else {
+                                    null
+                                },
+                                onCoverDisposed = if (coverDropEnabled) {
+                                    dropCoordinator::clearInlineCoverBounds
+                                } else {
+                                    null
+                                },
+                                isCoverDropAvailable = dropCoordinator.isInlineCoverDropAvailable,
+                                isCoverDropHighlighted = dropCoordinator.isInlineCoverHighlighted,
+                                coverDropHintLabel = coverDropHintLabel,
+                                coverDropActiveLabel = coverDropReleaseLabel,
                             )
                         }
 
@@ -1039,6 +1128,27 @@ private fun MangaScreenSmallImpl(
                             localChapterCoverGridEnabled = chapterLayoutGridEnabled,
                             reorderableState = reorderableState,
                             gridDragState = gridDragState,
+                            dropCoordinator = dropCoordinator,
+                            coverDropEnabled = coverDropEnabled,
+                            coverDropReleaseLabel = coverDropReleaseLabel,
+                            listDraggingItemId = listDraggingItemId,
+                            onListDragStarted = { itemId ->
+                                reorderController.captureListPressSnapshot()
+                                listDraggingItemId = itemId
+                                dropCoordinator.updateDraggingSingleItem(coverDropEnabled)
+                            },
+                            onListDragStopped = { item, folder ->
+                                val dropped = dropCoordinator.activeTarget
+                                listDraggingItemId = null
+                                dropCoordinator.resetDrag()
+                                if (dropped != MangaDetailDropTarget.NONE) {
+                                    reorderController.cancelListReorderAndRestore()
+                                    onDropCoverForItem(item, folder, dropped)
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                             onReorder = { commitReorder() },
                             isAnyChapterSelected = isAnyChapterSelected,
                             isDraggingChapter = isDraggingChapter,
@@ -1056,6 +1166,21 @@ private fun MangaScreenSmallImpl(
                         )
                     }
                 }
+            }
+
+            if (coverDropEnabled) {
+                MangaDetailFloatingCoverDropDock(
+                    visible = dropCoordinator.showFloatingCoverDock,
+                    highlighted = dropCoordinator.isFloatingCoverHighlighted,
+                    coverModel = activeFolder?.buildCoverRequest(context) ?: state.manga,
+                    idleLabel = coverDropDockLabel,
+                    activeLabel = coverDropReleaseLabel,
+                    onPlaced = dropCoordinator::onFloatingCoverPlaced,
+                    onDisposed = dropCoordinator::clearFloatingCoverBounds,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topPadding + 8.dp),
+                )
             }
 
             if (state.processedChapters.isNotEmpty() && !isAnySelected) {
@@ -1144,6 +1269,7 @@ fun MangaScreenLargeImpl(
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
     onFolderSwipe: (LocalFolderUiGroup, LibraryPreferences.ChapterSwipeAction) -> Unit,
     onReorderChapters: (List<Long>) -> Unit,
+    onDropCoverForItem: (ChapterList.Item, LocalFolderUiGroup?, MangaDetailDropTarget) -> Unit,
     onEditChapterTranslatedTitle: (ChapterList.Item) -> Unit,
     onEditFolderTranslatedTitle: (LocalFolderUiGroup) -> Unit,
 
@@ -1196,6 +1322,31 @@ fun MangaScreenLargeImpl(
     var topBarHeight by remember { mutableIntStateOf(0) }
 
     val folderScopeKey = activeFolder?.folderRelPath
+    var listDraggingItemId by remember(folderScopeKey) { mutableStateOf<Long?>(null) }
+    val coverDropEnabled = state.manga.isLocal()
+    val dropCoordinator = remember(folderScopeKey) { MangaDetailDropCoordinator() }
+    val coverDropTargetKind = when {
+        !coverDropEnabled -> MangaDetailDropTarget.NONE
+        activeFolder != null -> MangaDetailDropTarget.FOLDER_COVER
+        else -> MangaDetailDropTarget.WORK_COVER
+    }
+    dropCoordinator.updateTargetKind(coverDropTargetKind)
+    val coverDropHintLabel = stringResource(
+        if (activeFolder != null) MR.strings.local_folder_cover_drop_hint else MR.strings.manga_cover_drop_hint,
+    )
+    val coverDropReleaseLabel = stringResource(
+        if (activeFolder != null) MR.strings.local_folder_cover_drop_release else MR.strings.manga_cover_drop_release,
+    )
+    val coverDropDockLabel = stringResource(
+        if (activeFolder != null) {
+            MR.strings.local_folder_cover_drop_dock_label
+        } else {
+            MR.strings.manga_cover_drop_dock_label
+        },
+    )
+    val haptic = LocalHapticFeedback.current
+    val dropSlopPx = with(density) { COVER_DROP_HIT_SLOP.toPx() }
+    var listTopLeft by remember { mutableStateOf(Offset.Zero) }
     val topListState = rememberLazyListState()
     val folderListState = rememberSaveable(
         state.manga.id,
@@ -1316,185 +1467,263 @@ fun MangaScreenLargeImpl(
         } else {
             liveBottomPadding
         }
-        PullRefresh(
-            refreshing = state.isRefreshingData,
-            onRefresh = onRefresh,
-            enabled = !isAnySelected,
-            indicatorPadding = PaddingValues(
-                start = insetPadding.calculateStartPadding(layoutDirection),
-                top = with(density) { topBarHeight.toDp() },
-                end = insetPadding.calculateEndPadding(layoutDirection),
-            ),
-        ) {
-            TwoPanelBox(
-                modifier = Modifier.padding(
-                    start = contentPadding.calculateStartPadding(layoutDirection),
-                    end = contentPadding.calculateEndPadding(layoutDirection),
+        Box(modifier = Modifier.fillMaxSize()) {
+            PullRefresh(
+                refreshing = state.isRefreshingData,
+                onRefresh = onRefresh,
+                enabled = !isAnySelected,
+                indicatorPadding = PaddingValues(
+                    start = insetPadding.calculateStartPadding(layoutDirection),
+                    top = with(density) { topBarHeight.toDp() },
+                    end = insetPadding.calculateEndPadding(layoutDirection),
                 ),
-                startContent = {
-                    Column(
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(bottom = bottomPadding),
-                    ) {
-                        MangaInfoBox(
-                            isTabletUi = true,
-                            appBarPadding = contentPadding.calculateTopPadding(),
-                            manga = state.manga,
-                            sourceName = remember { state.source.getNameForMangaInfo() },
-                            isStubSource = remember { state.source is StubSource },
-                            onCoverClick = onCoverClicked,
-                            doSearch = onSearch,
-                            searchLocal = onLocalSearch,
-                            onOpenSource = if (activeFolder != null) onExitFolder else onOpenSource,
-                            titleSelection = titleSelection,
-                            coverModelOverride = activeFolder?.coverModel,
-                            coverCacheKey = activeFolder?.coverCacheKey,
-                            titleOverride = activeFolder?.displayTitle,
-                            sourceNameOverride = activeFolder?.let { state.manga.title },
+            ) {
+                val topPaddingPx = with(density) { contentPadding.calculateTopPadding().toPx() }
+                TwoPanelBox(
+                    modifier = Modifier
+                        .padding(
+                            start = contentPadding.calculateStartPadding(layoutDirection),
+                            end = contentPadding.calculateEndPadding(layoutDirection),
                         )
-                        MangaActionRow(
-                            favorite = state.manga.favorite,
-                            trackingCount = state.trackingCount,
-                            nextUpdate = nextUpdate,
-                            isUserIntervalMode = state.manga.fetchInterval < 0,
-                            isLocalSource = state.manga.isLocalLike(),
-                            onAddToLibraryClicked = onAddToLibraryClicked,
-                            onWebViewClicked = onWebViewClicked,
-                            onWebViewLongClicked = onWebViewLongClicked,
-                            onTrackingClicked = onTrackingClicked,
-                            onEditIntervalClicked = onEditIntervalClicked,
-                            onEditCategory = onEditCategoryClicked,
-                            personalListBadges = state.mangaPersonalListBadges,
-                            onPersonalListsClicked = onMangaPersonalListsClicked,
-                        )
-                        ExpandableMangaDescription(
-                            defaultExpandState = true,
-                            description = state.manga.description,
-                            tagsProvider = { state.manga.genre },
-                            notes = state.manga.notes,
-                            isLocalSource = state.manga.isLocalLike(),
-                            onTagSearch = onTagSearch,
-                            onCopyTagToClipboard = onCopyTagToClipboard,
-                            onEditNotes = onEditNotesClicked,
-                        )
-                    }
-                },
-                endContent = {
-                    val chapterContentPadding = PaddingValues(
-                        top = contentPadding.calculateTopPadding(),
-                        bottom = bottomPadding,
-                    )
-                    val reorderController = rememberMangaChapterReorderController(
-                        folderScopeKey = folderScopeKey,
-                        chapters = chapters,
-                        folderByRepId = folderByRepId,
-                        mangaSorting = state.manga.sorting,
-                        chapterListState = chapterListState,
-                        scrollPadding = chapterContentPadding,
-                        onReorderChapters = onReorderChapters,
-                        onGridDraggingChanged = { gridDragging = it },
-                        onResetChapterDragMoved = { chapterDragMoved = false },
-                    )
-                    val chapterItems = reorderController.chapterItems
-                    val reorderableState = reorderController.reorderableState
-                    val gridDragState = reorderController.gridDragState
-                    val commitReorder = reorderController.commitReorder
-                    VerticalFastScroller(
-                        listState = chapterListState,
-                        proportionalThumb = true,
-                        listKey = folderScopeKey to chapterLayoutGridEnabled,
-                        topContentPadding = contentPadding.calculateTopPadding(),
-                    ) {
-                        LazyColumn(
+                        .onGloballyPositioned { coords ->
+                            dropCoordinator.onViewportTopChanged(coords.positionInRoot().y + topPaddingPx)
+                        },
+                    startContent = {
+                        Column(
                             modifier = Modifier
-                                .fillMaxHeight()
-                                .onGloballyPositioned { gridDragState.onListPlaced(it) }
-                                .chapterGridDragSource(
-                                    state = gridDragState,
-                                    enabled = chapterLayoutAvailable && chapterLayoutGridEnabled,
-                                    onLongPressInPlace = { itemId, onTitle ->
-                                        val targetItem = chapterItems.firstOrNull { it.id == itemId }
-                                        val targetFolder = targetItem?.let { folderByRepId[it.id] }
-                                        onChapterGridLongPress(
-                                            item = targetItem,
-                                            folder = targetFolder,
-                                            onTitle = onTitle && !isAnyChapterSelected,
-                                            context = context,
-                                            onSelect = { item ->
-                                                onToggleVisibleItemSelection(item, !item.selected, true)
-                                            },
-                                        )
-                                    },
-                                )
-                                .twoFingerScrollDuringReorder(reorderableState, chapterListState) {
-                                    gridDragState.isDragging
-                                },
-                            state = chapterListState,
-                            contentPadding = chapterContentPadding,
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = bottomPadding),
                         ) {
-                            item(
-                                key = MangaScreenItem.CHAPTER_HEADER,
-                                contentType = MangaScreenItem.CHAPTER_HEADER,
-                            ) {
-                                if (activeFolder != null) {
-                                    LocalFolderInlineHeader(
-                                        mangaTitle = state.manga.title,
-                                        folder = activeFolder,
-                                        enabled = !isAnySelected,
-                                        onBackToAuthor = onExitFolder,
-                                    )
-                                } else {
-                                    ChapterHeader(
-                                        enabled = !isAnySelected,
-                                        chapterCount = partitionedFolders.topLevelCount,
-                                        onClick = onFilterButtonClicked,
-                                    )
-                                }
-                            }
-
-                            // See the small layout: a narrowed list can come out empty, and
-                            // `state.chapters` tells an empty work from a filtered one. Held back
-                            // while a fetch is in flight, when empty only means "not read yet".
-                            if (chapterItems.isEmpty() && !state.isRefreshingData) {
-                                item(
-                                    key = MangaScreenItem.EMPTY_CHAPTERS,
-                                    contentType = MangaScreenItem.EMPTY_CHAPTERS,
-                                ) {
-                                    ChapterListEmptyState(
-                                        hasChapters = state.chapters.isNotEmpty(),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-
-                            sharedChapterItems(
+                            MangaInfoBox(
+                                isTabletUi = true,
+                                appBarPadding = contentPadding.calculateTopPadding(),
                                 manga = state.manga,
-                                chapters = chapterItems,
-                                folderByRepId = folderByRepId,
-                                localChapterCoversEnabled = chapterLayoutAvailable,
-                                localChapterCoverGridEnabled = chapterLayoutGridEnabled,
-                                reorderableState = reorderableState,
-                                gridDragState = gridDragState,
-                                onReorder = { commitReorder() },
-                                isAnyChapterSelected = isAnyChapterSelected,
-                                isDraggingChapter = isDraggingChapter,
-                                onChapterDragMovedChanged = { chapterDragMoved = it },
-                                chapterSwipeStartAction = chapterSwipeStartAction,
-                                chapterSwipeEndAction = chapterSwipeEndAction,
-                                chapterPersonalLists = chapterPersonalLists,
-                                goodDoujinChapterIds = goodDoujinChapterIds,
-                                onChapterClicked = onChapterClicked,
-                                onOpenFolder = handleOpenFolder,
-                                onDownloadChapter = onDownloadChapter,
-                                onChapterSelected = selection.onToggleVisibleItemSelection,
-                                onChapterSwipe = onChapterSwipe,
-                                onFolderSwipe = onFolderSwipe,
+                                sourceName = remember { state.source.getNameForMangaInfo() },
+                                isStubSource = remember { state.source is StubSource },
+                                onCoverClick = onCoverClicked,
+                                doSearch = onSearch,
+                                searchLocal = onLocalSearch,
+                                onOpenSource = if (activeFolder != null) onExitFolder else onOpenSource,
+                                titleSelection = titleSelection,
+                                coverModelOverride = activeFolder?.coverModel,
+                                coverCacheKey = activeFolder?.coverCacheKey,
+                                titleOverride = activeFolder?.displayTitle,
+                                sourceNameOverride = activeFolder?.let { state.manga.title },
+                                onCoverBoundsChanged = if (coverDropEnabled) {
+                                    dropCoordinator::onInlineCoverPlaced
+                                } else {
+                                    null
+                                },
+                                onCoverDisposed = if (coverDropEnabled) {
+                                    dropCoordinator::clearInlineCoverBounds
+                                } else {
+                                    null
+                                },
+                                isCoverDropAvailable = dropCoordinator.isInlineCoverDropAvailable,
+                                isCoverDropHighlighted = dropCoordinator.isInlineCoverHighlighted,
+                                coverDropHintLabel = coverDropHintLabel,
+                                coverDropActiveLabel = coverDropReleaseLabel,
+                            )
+                            MangaActionRow(
+                                favorite = state.manga.favorite,
+                                trackingCount = state.trackingCount,
+                                nextUpdate = nextUpdate,
+                                isUserIntervalMode = state.manga.fetchInterval < 0,
+                                isLocalSource = state.manga.isLocalLike(),
+                                onAddToLibraryClicked = onAddToLibraryClicked,
+                                onWebViewClicked = onWebViewClicked,
+                                onWebViewLongClicked = onWebViewLongClicked,
+                                onTrackingClicked = onTrackingClicked,
+                                onEditIntervalClicked = onEditIntervalClicked,
+                                onEditCategory = onEditCategoryClicked,
+                                personalListBadges = state.mangaPersonalListBadges,
+                                onPersonalListsClicked = onMangaPersonalListsClicked,
+                            )
+                            ExpandableMangaDescription(
+                                defaultExpandState = true,
+                                description = state.manga.description,
+                                tagsProvider = { state.manga.genre },
+                                notes = state.manga.notes,
+                                isLocalSource = state.manga.isLocalLike(),
+                                onTagSearch = onTagSearch,
+                                onCopyTagToClipboard = onCopyTagToClipboard,
+                                onEditNotes = onEditNotesClicked,
                             )
                         }
-                    }
-                },
-            )
+                    },
+                    endContent = {
+                        val chapterContentPadding = PaddingValues(
+                            top = contentPadding.calculateTopPadding(),
+                            bottom = bottomPadding,
+                        )
+                        val reorderController = rememberMangaChapterReorderController(
+                            folderScopeKey = folderScopeKey,
+                            chapters = chapters,
+                            folderByRepId = folderByRepId,
+                            mangaSorting = state.manga.sorting,
+                            chapterListState = chapterListState,
+                            scrollPadding = chapterContentPadding,
+                            onReorderChapters = onReorderChapters,
+                            onGridDraggingChanged = { gridDragging = it },
+                            onResetChapterDragMoved = {
+                                chapterDragMoved = false
+                                listDraggingItemId = null
+                                dropCoordinator.resetDrag()
+                            },
+                            dropCoordinator = dropCoordinator,
+                            coverDropEnabled = coverDropEnabled,
+                            dropSlopPx = dropSlopPx,
+                            onDropTargetEntered = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                            onDropCoverForItem = onDropCoverForItem,
+                        )
+                        val chapterItems = reorderController.chapterItems
+                        val reorderableState = reorderController.reorderableState
+                        val gridDragState = reorderController.gridDragState
+                        val commitReorder = reorderController.commitReorder
+                        VerticalFastScroller(
+                            listState = chapterListState,
+                            proportionalThumb = true,
+                            listKey = folderScopeKey to chapterLayoutGridEnabled,
+                            topContentPadding = contentPadding.calculateTopPadding(),
+                        ) {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .onGloballyPositioned { coords ->
+                                        gridDragState.onListPlaced(coords)
+                                        listTopLeft = coords.positionInRoot()
+                                    }
+                                    .chapterGridDragSource(
+                                        state = gridDragState,
+                                        enabled = chapterLayoutAvailable && chapterLayoutGridEnabled,
+                                        onLongPressInPlace = { itemId, onTitle ->
+                                            val targetItem = chapterItems.firstOrNull { it.id == itemId }
+                                            val targetFolder = targetItem?.let { folderByRepId[it.id] }
+                                            onChapterGridLongPress(
+                                                item = targetItem,
+                                                folder = targetFolder,
+                                                onTitle = onTitle && !isAnyChapterSelected,
+                                                context = context,
+                                                onSelect = { item ->
+                                                    onToggleVisibleItemSelection(item, !item.selected, true)
+                                                },
+                                            )
+                                        },
+                                    )
+                                    .observeListDragDropTarget(
+                                        enabled =
+                                        coverDropEnabled && !(chapterLayoutAvailable && chapterLayoutGridEnabled),
+                                        isListDragging = { listDraggingItemId != null },
+                                        listTopLeftProvider = { listTopLeft },
+                                        dropCoordinator = dropCoordinator,
+                                        slopPx = dropSlopPx,
+                                        onEnterTarget = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                                    )
+                                    .twoFingerScrollDuringReorder(reorderableState, chapterListState) {
+                                        gridDragState.isDragging
+                                    },
+                                state = chapterListState,
+                                contentPadding = chapterContentPadding,
+                            ) {
+                                item(
+                                    key = MangaScreenItem.CHAPTER_HEADER,
+                                    contentType = MangaScreenItem.CHAPTER_HEADER,
+                                ) {
+                                    if (activeFolder != null) {
+                                        LocalFolderInlineHeader(
+                                            mangaTitle = state.manga.title,
+                                            folder = activeFolder,
+                                            enabled = !isAnySelected,
+                                            onBackToAuthor = onExitFolder,
+                                        )
+                                    } else {
+                                        ChapterHeader(
+                                            enabled = !isAnySelected,
+                                            chapterCount = partitionedFolders.topLevelCount,
+                                            onClick = onFilterButtonClicked,
+                                        )
+                                    }
+                                }
+
+                                // See the small layout: a narrowed list can come out empty, and
+                                // `state.chapters` tells an empty work from a filtered one. Held back
+                                // while a fetch is in flight, when empty only means "not read yet".
+                                if (chapterItems.isEmpty() && !state.isRefreshingData) {
+                                    item(
+                                        key = MangaScreenItem.EMPTY_CHAPTERS,
+                                        contentType = MangaScreenItem.EMPTY_CHAPTERS,
+                                    ) {
+                                        ChapterListEmptyState(
+                                            hasChapters = state.chapters.isNotEmpty(),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+
+                                sharedChapterItems(
+                                    manga = state.manga,
+                                    chapters = chapterItems,
+                                    folderByRepId = folderByRepId,
+                                    localChapterCoversEnabled = chapterLayoutAvailable,
+                                    localChapterCoverGridEnabled = chapterLayoutGridEnabled,
+                                    reorderableState = reorderableState,
+                                    gridDragState = gridDragState,
+                                    dropCoordinator = dropCoordinator,
+                                    coverDropEnabled = coverDropEnabled,
+                                    coverDropReleaseLabel = coverDropReleaseLabel,
+                                    listDraggingItemId = listDraggingItemId,
+                                    onListDragStarted = { itemId ->
+                                        reorderController.captureListPressSnapshot()
+                                        listDraggingItemId = itemId
+                                        dropCoordinator.updateDraggingSingleItem(coverDropEnabled)
+                                    },
+                                    onListDragStopped = { item, folder ->
+                                        val dropped = dropCoordinator.activeTarget
+                                        listDraggingItemId = null
+                                        dropCoordinator.resetDrag()
+                                        if (dropped != MangaDetailDropTarget.NONE) {
+                                            reorderController.cancelListReorderAndRestore()
+                                            onDropCoverForItem(item, folder, dropped)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
+                                    onReorder = { commitReorder() },
+                                    isAnyChapterSelected = isAnyChapterSelected,
+                                    isDraggingChapter = isDraggingChapter,
+                                    onChapterDragMovedChanged = { chapterDragMoved = it },
+                                    chapterSwipeStartAction = chapterSwipeStartAction,
+                                    chapterSwipeEndAction = chapterSwipeEndAction,
+                                    chapterPersonalLists = chapterPersonalLists,
+                                    goodDoujinChapterIds = goodDoujinChapterIds,
+                                    onChapterClicked = onChapterClicked,
+                                    onOpenFolder = handleOpenFolder,
+                                    onDownloadChapter = onDownloadChapter,
+                                    onChapterSelected = selection.onToggleVisibleItemSelection,
+                                    onChapterSwipe = onChapterSwipe,
+                                    onFolderSwipe = onFolderSwipe,
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+
+            if (coverDropEnabled) {
+                MangaDetailFloatingCoverDropDock(
+                    visible = dropCoordinator.showFloatingCoverDock,
+                    highlighted = dropCoordinator.isFloatingCoverHighlighted,
+                    coverModel = activeFolder?.buildCoverRequest(context) ?: state.manga,
+                    idleLabel = coverDropDockLabel,
+                    activeLabel = coverDropReleaseLabel,
+                    onPlaced = dropCoordinator::onFloatingCoverPlaced,
+                    onDisposed = dropCoordinator::clearFloatingCoverBounds,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = contentPadding.calculateTopPadding() + 8.dp),
+                )
+            }
         }
     }
 }
@@ -1586,6 +1815,8 @@ private class MangaChapterReorderController(
     val reorderableState: ReorderableLazyListState,
     val gridDragState: ChapterGridDragState,
     val commitReorder: () -> Boolean,
+    val captureListPressSnapshot: () -> Unit,
+    val cancelListReorderAndRestore: () -> Unit,
 )
 
 @Composable
@@ -1599,11 +1830,20 @@ private fun rememberMangaChapterReorderController(
     onReorderChapters: (List<Long>) -> Unit,
     onGridDraggingChanged: (Boolean) -> Unit,
     onResetChapterDragMoved: () -> Unit,
+    dropCoordinator: MangaDetailDropCoordinator,
+    coverDropEnabled: Boolean,
+    dropSlopPx: Float,
+    onDropTargetEntered: () -> Unit,
+    onDropCoverForItem: (ChapterList.Item, LocalFolderUiGroup?, MangaDetailDropTarget) -> Unit,
 ): MangaChapterReorderController {
     val chapterItems = remember(folderScopeKey) { chapters.toMutableStateList() }
     val reorderFlags = remember(folderScopeKey) { ChapterReorderFlags() }
     val currentChapters by rememberUpdatedState(chapters)
     val currentFolderByRepId by rememberUpdatedState(folderByRepId)
+    val currentCoverDropEnabled by rememberUpdatedState(coverDropEnabled)
+    val currentDropSlopPx by rememberUpdatedState(dropSlopPx)
+    val currentOnDropTargetEntered by rememberUpdatedState(onDropTargetEntered)
+    val currentOnDropCoverForItem by rememberUpdatedState(onDropCoverForItem)
     val commitReorder: () -> Boolean = {
         if (!reorderFlags.reorderChanged) {
             false
@@ -1625,7 +1865,22 @@ private fun rememberMangaChapterReorderController(
             }
         }
     }
+    val captureListPressSnapshot: () -> Unit = {
+        reorderFlags.listPressSnapshot = chapterItems.toList()
+    }
+    val cancelListReorderAndRestore: () -> Unit = {
+        reorderFlags.reorderChanged = false
+        val snapshot = reorderFlags.listPressSnapshot
+        if (snapshot.isNotEmpty()) {
+            val latestById = chapterItems.associateBy { it.id }
+            val restored = snapshot.map { latestById[it.id] ?: it }
+            chapterItems.clear()
+            chapterItems.addAll(restored)
+        }
+        reorderFlags.listPressSnapshot = emptyList()
+    }
     val reorderableState = rememberReorderableLazyListState(chapterListState, scrollPadding) { from, to ->
+        if (dropCoordinator.activeTarget != MangaDetailDropTarget.NONE) return@rememberReorderableLazyListState
         val fromIndex = chapterItems.indexOfFirst { chapterListItemKey(it, currentFolderByRepId) == from.key }
         val toIndex = chapterItems.indexOfFirst { chapterListItemKey(it, currentFolderByRepId) == to.key }
         if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
@@ -1634,7 +1889,7 @@ private fun rememberMangaChapterReorderController(
             reorderFlags.reorderChanged = true
         }
     }
-    val gridDragState = remember(chapterListState, chapterItems) {
+    val gridDragState = remember(chapterListState, chapterItems, dropCoordinator) {
         ChapterGridDragState(
             listState = chapterListState,
             items = chapterItems,
@@ -1642,6 +1897,29 @@ private fun rememberMangaChapterReorderController(
             onCommit = {
                 reorderFlags.reorderChanged = true
                 commitReorder()
+            },
+            resolveExternalDrop = { pointerRoot ->
+                if (currentCoverDropEnabled) {
+                    dropCoordinator.hitTest(pointerRoot, currentDropSlopPx)
+                } else {
+                    MangaDetailDropTarget.NONE
+                }
+            },
+            onDraggingActiveChanged = { active ->
+                dropCoordinator.updateDraggingSingleItem(active && currentCoverDropEnabled)
+            },
+            onExternalDropChanged = { target ->
+                val prev = dropCoordinator.activeTarget
+                dropCoordinator.updateActiveTarget(target)
+                if (prev == MangaDetailDropTarget.NONE && target != MangaDetailDropTarget.NONE) {
+                    currentOnDropTargetEntered()
+                }
+            },
+            onExternalDropCommit = { draggedId, target ->
+                val item = chapterItems.firstOrNull { it.id == draggedId }
+                if (item != null) {
+                    currentOnDropCoverForItem(item, currentFolderByRepId[item.id], target)
+                }
             },
         )
     }
@@ -1669,6 +1947,8 @@ private fun rememberMangaChapterReorderController(
         reorderableState = reorderableState,
         gridDragState = gridDragState,
         commitReorder = commitReorder,
+        captureListPressSnapshot = captureListPressSnapshot,
+        cancelListReorderAndRestore = cancelListReorderAndRestore,
     )
 }
 
@@ -1830,6 +2110,7 @@ private class SelectionMemory {
 private class ChapterReorderFlags {
     var pendingReorder: Boolean = false
     var reorderChanged: Boolean = false
+    var listPressSnapshot: List<ChapterList.Item> = emptyList()
 }
 
 /**
@@ -1955,6 +2236,12 @@ private fun LazyListScope.sharedChapterItems(
     localChapterCoverGridEnabled: Boolean,
     reorderableState: ReorderableLazyListState,
     gridDragState: ChapterGridDragState,
+    dropCoordinator: MangaDetailDropCoordinator,
+    coverDropEnabled: Boolean,
+    coverDropReleaseLabel: String,
+    listDraggingItemId: Long?,
+    onListDragStarted: (Long) -> Unit,
+    onListDragStopped: (ChapterList.Item, LocalFolderUiGroup?) -> Boolean,
     onReorder: () -> Boolean,
     isAnyChapterSelected: Boolean,
     isDraggingChapter: Boolean,
@@ -1994,6 +2281,7 @@ private fun LazyListScope.sharedChapterItems(
             folderByRepId = folderByRepId,
             isAnyChapterSelected = isAnyChapterSelected,
             gridDragState = gridDragState,
+            coverDropReleaseLabel = coverDropReleaseLabel,
             onChapterClicked = onChapterClicked,
             onOpenFolder = onOpenFolder,
             onChapterSelected = onChapterSelected,
@@ -2068,8 +2356,18 @@ private fun LazyListScope.sharedChapterItems(
             // gesture hanging off the same press: a slow swipe would spend 400 ms inside the
             // slop, land the long press and fire it, which is what buzzed the device.
             val dragDetectionEnabled = manga.isLocal()
+            val hoveringCoverDrop = coverDropEnabled &&
+                listDraggingItemId == item.id &&
+                dropCoordinator.activeTarget != MangaDetailDropTarget.NONE
             MangaChapterListItem(
                 modifier = Modifier
+                    .graphicsLayer {
+                        if (hoveringCoverDrop) {
+                            scaleX = 0.94f
+                            scaleY = 0.94f
+                            alpha = 0.85f
+                        }
+                    }
                     .then(
                         if (dragDetectionEnabled) {
                             // Observe the pointer without consuming it: once the finger really
@@ -2144,9 +2442,13 @@ private fun LazyListScope.sharedChapterItems(
                             // Vibrate as soon as the long-press registers so the user
                             // feels it immediately instead of waiting for the release.
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onListDragStarted(item.id)
                         },
                         onDragStopped = {
                             onChapterDragMovedChanged(false)
+                            if (onListDragStopped(item, folder)) {
+                                return@longPressDraggableHandle
+                            }
                             // 动过手指就只是拖：松手要么落成排序，要么换位没成、行自己弹回去。
                             // 选中只属于"完全没动"的那一次长按——行都已经跟着手指走了，再退回
                             // 去选中等于否掉用户刚看到的画面。没换位时不写库，由 onReorder 判断。
@@ -2231,6 +2533,7 @@ private fun LazyListScope.sharedChapterGridItems(
     folderByRepId: Map<Long, LocalFolderUiGroup>,
     isAnyChapterSelected: Boolean,
     gridDragState: ChapterGridDragState,
+    coverDropReleaseLabel: String,
     onChapterClicked: (Chapter) -> Unit,
     onOpenFolder: (LocalFolderUiGroup) -> Unit,
     onChapterSelected: (ChapterList.Item, Boolean, Boolean) -> Unit,
@@ -2293,6 +2596,7 @@ private fun LazyListScope.sharedChapterGridItems(
                         folder = folder,
                         slot = slot,
                         gridDragState = gridDragState,
+                        coverDropReleaseLabel = coverDropReleaseLabel,
                         isAnyChapterSelected = isAnyChapterSelected,
                         dragEnabled = dragEnabled,
                         personalLists = folder?.personalLists ?: chapterPersonalLists[item.chapter.id].orEmpty(),
@@ -2327,6 +2631,7 @@ private fun ChapterGridCard(
     folder: LocalFolderUiGroup?,
     slot: Int,
     gridDragState: ChapterGridDragState,
+    coverDropReleaseLabel: String,
     isAnyChapterSelected: Boolean,
     dragEnabled: Boolean,
     personalLists: List<PersonalList>,
@@ -2467,6 +2772,14 @@ private fun ChapterGridCard(
         chapterSwipeEndAction = chapterSwipeEndAction,
         downloadStateProvider = downloadStateProvider,
         dragging = dragEnabled && gridDragState.draggingId == item.id,
+        dropTargetLabel = if (dragEnabled &&
+            gridDragState.draggingId == item.id &&
+            gridDragState.activeExternalDrop != MangaDetailDropTarget.NONE
+        ) {
+            coverDropReleaseLabel
+        } else {
+            null
+        },
         dragOffset = dragOffset,
         // 被挤开的卡片从它原来那格滑到新格子，而不是直接跳过去。
         settleOffset = settleOffset,
@@ -2569,4 +2882,42 @@ private fun onChapterItemClick(
     }
 }
 
+/**
+ * 列表模式下在固定坐标系（LazyColumn）监听长按拖拽指针，实时驱动顶部原位封面或离屏磁吸槽高亮。
+ */
+private fun Modifier.observeListDragDropTarget(
+    enabled: Boolean,
+    isListDragging: () -> Boolean,
+    listTopLeftProvider: () -> Offset,
+    dropCoordinator: MangaDetailDropCoordinator,
+    slopPx: Float,
+    onEnterTarget: () -> Unit,
+): Modifier {
+    if (!enabled) return this
+    return pointerInput(dropCoordinator, slopPx) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial,
+            )
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                if (isListDragging()) {
+                    val prev = dropCoordinator.activeTarget
+                    val next = dropCoordinator.updateHover(
+                        pointerRoot = listTopLeftProvider() + change.position,
+                        slopPx = slopPx,
+                    )
+                    if (prev == MangaDetailDropTarget.NONE && next != MangaDetailDropTarget.NONE) {
+                        onEnterTarget()
+                    }
+                }
+            }
+        }
+    }
+}
+
 private const val LOCAL_CHAPTER_GRID_COLUMNS = 3
+private val COVER_DROP_HIT_SLOP = 12.dp
