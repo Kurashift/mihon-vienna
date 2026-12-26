@@ -1,5 +1,6 @@
 package eu.kanade.presentation.manga.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -25,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -32,9 +34,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
@@ -50,6 +58,7 @@ import eu.kanade.presentation.mylists.accentColor
 import eu.kanade.presentation.mylists.imageVector
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.manga.PersonalList
+import kotlinx.coroutines.launch
 import me.saket.swipe.SwipeableActionsBox
 import me.saket.swipe.rememberSwipeableActionsState
 import tachiyomi.domain.library.service.LibraryPreferences
@@ -82,6 +91,14 @@ enum class ChapterCardFolderDropState {
     STACK_CREATE,
 }
 
+/** 合集收纳/新建完成以及移出回顶层落位时的弹性仪式感脉冲类型。 */
+enum class ChapterCardPulseKind {
+    NONE,
+    SWALLOW,
+    BORN,
+    LANDED,
+}
+
 @Composable
 fun MangaChapterGridItem(
     title: String,
@@ -101,12 +118,19 @@ fun MangaChapterGridItem(
     onChapterSwipe: (LibraryPreferences.ChapterSwipeAction) -> Unit,
     dragging: Boolean = false,
     elevated: Boolean = dragging,
+    stackCount: Int = 1,
+    stackPreviewCovers: List<Any> = emptyList(),
     dropTargetLabel: String? = null,
     dropTargetIsCancel: Boolean = false,
     dropTargetIsExternal: Boolean = false,
     folderDropState: ChapterCardFolderDropState = ChapterCardFolderDropState.NONE,
     folderDwellProgress: Float = 0f,
     folderTargetBadge: String? = null,
+    isCreateStandbySlot: Boolean = false,
+    createStandbyCovers: List<Any> = emptyList(),
+    folderPulseKey: Long = 0L,
+    folderPulseKind: ChapterCardPulseKind = ChapterCardPulseKind.NONE,
+    folderPulseCount: Int = 0,
     dragOffset: () -> Offset = { Offset.Zero },
     settleOffset: () -> Offset = { Offset.Zero },
     onTitlePlaced: ((LayoutCoordinates) -> Unit)? = null,
@@ -151,6 +175,73 @@ fun MangaChapterGridItem(
         animationSpec = tween(durationMillis = 120),
         label = "chapterGridFolderTargetScale",
     )
+    // 收纳吞咽（SWALLOW）与新建成团（BORN）双拍脉冲：全走 graphicsLayer，0 次重组开销
+    val pulseScale = remember { Animatable(1f) }
+    val pulseBadgeAlpha = remember { Animatable(0f) }
+    val pulseBadgeLift = remember { Animatable(0f) }
+    val pulseRingAlpha = remember { Animatable(0f) }
+    val pulseSheen = remember { Animatable(-1.2f) }
+    val pulseCountScale = remember { Animatable(1f) }
+    LaunchedEffect(folderPulseKey) {
+        if (folderPulseKey == 0L || folderPulseKind == ChapterCardPulseKind.NONE) return@LaunchedEffect
+        // SWALLOW 延后 105ms 进入第 2 拍（拇指刚离开屏幕瞬间爆发），让吞咽形变、斜光、话数跳动与 +N 一览无余
+        if (folderPulseKind == ChapterCardPulseKind.SWALLOW) {
+            kotlinx.coroutines.delay(105L)
+        }
+        val scaleJob = launch {
+            when (folderPulseKind) {
+                ChapterCardPulseKind.SWALLOW -> {
+                    pulseScale.snapTo(1.04f)
+                    pulseScale.animateTo(0.91f, tween(105, easing = FastOutSlowInEasing))
+                    pulseScale.animateTo(1.06f, tween(145, easing = FastOutSlowInEasing))
+                    pulseScale.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
+                }
+                ChapterCardPulseKind.BORN -> {
+                    pulseScale.snapTo(0.86f)
+                    pulseScale.animateTo(1.06f, tween(210, easing = FastOutSlowInEasing))
+                    pulseScale.animateTo(0.985f, tween(105, easing = FastOutSlowInEasing))
+                    pulseScale.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
+                }
+                ChapterCardPulseKind.LANDED -> {
+                    pulseScale.snapTo(0.90f)
+                    pulseScale.animateTo(1.045f, tween(200, easing = FastOutSlowInEasing))
+                    pulseScale.animateTo(1f, tween(190, easing = FastOutSlowInEasing))
+                }
+                ChapterCardPulseKind.NONE -> Unit
+            }
+        }
+        val sheenJob = launch {
+            pulseSheen.snapTo(-1.2f)
+            pulseSheen.animateTo(1.8f, tween(420, easing = FastOutSlowInEasing))
+        }
+        val countJob = launch {
+            if (folderPulseKind == ChapterCardPulseKind.LANDED) return@launch
+            pulseCountScale.snapTo(1f)
+            pulseCountScale.animateTo(1.28f, tween(115, easing = FastOutSlowInEasing))
+            pulseCountScale.animateTo(0.96f, tween(105, easing = FastOutSlowInEasing))
+            pulseCountScale.animateTo(1f, tween(130, easing = FastOutSlowInEasing))
+        }
+        val ringJob = launch {
+            pulseRingAlpha.snapTo(if (folderPulseKind == ChapterCardPulseKind.LANDED) 0.72f else 0.88f)
+            pulseRingAlpha.animateTo(0f, tween(480, easing = FastOutSlowInEasing))
+        }
+        val badgeJob = launch {
+            if (folderPulseCount <= 0 || folderPulseKind == ChapterCardPulseKind.LANDED) return@launch
+            pulseBadgeAlpha.snapTo(0f)
+            pulseBadgeLift.snapTo(0f)
+            launch {
+                pulseBadgeAlpha.animateTo(1f, tween(125, easing = FastOutSlowInEasing))
+                kotlinx.coroutines.delay(250)
+                pulseBadgeAlpha.animateTo(0f, tween(275, easing = FastOutSlowInEasing))
+            }
+            pulseBadgeLift.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
+        }
+        scaleJob.join()
+        sheenJob.join()
+        countJob.join()
+        ringJob.join()
+        badgeJob.join()
+    }
     // 拖拽中 1:1 贴着手指走，其余时候是零。
     //
     // 这里刻意不保留任何状态：跟手偏移属于「手指下那一张卡」，不属于格子，而格子是按位置
@@ -227,14 +318,14 @@ fun MangaChapterGridItem(
         // 拖拽及松手回弹期间都持续保持 zIndex=1f，避免松手归位瞬间钻到邻居卡片下面。
         .zIndex(if (elevated) 1f else 0f)
         .graphicsLayer {
-            val scale = if (dragging) {
-                (1f + LIFT_SCALE * lift) * dropScale.value
-            } else {
-                folderTargetScale.value
+            val scale = when {
+                dragging -> (1f + LIFT_SCALE * lift) * dropScale.value
+                elevated -> dropScale.value
+                else -> folderTargetScale.value * pulseScale.value
             }
             scaleX = scale
             scaleY = scale
-            alpha = if (dragging) dropAlpha.value else 1f
+            alpha = if (elevated) dropAlpha.value else 1f
             // While the finger owns the card it is pinned to the pointer, so a glide of its own
             // would only fight it. Everything it pushed aside keeps gliding into the new cell.
             val follow = followOffset?.invoke() ?: Offset.Zero
@@ -242,171 +333,417 @@ fun MangaChapterGridItem(
             translationX = follow.x + settle.x
             translationY = follow.y + settle.y
         }
+    val isStandbyTarget = !dragging && createStandbyCovers.isNotEmpty()
+    val standbyDashColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.62f)
+    val standbyFillColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.36f)
+    val standbyPrimaryColor = MaterialTheme.colorScheme.primary
     val card: @Composable (Modifier) -> Unit = { base ->
         Column(
             modifier = base
-                .selectedBackground(selected)
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .selectedBackground(selected && !isCreateStandbySlot)
+                .then(
+                    if (isCreateStandbySlot) {
+                        Modifier
+                    } else {
+                        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                    },
+                )
                 .padding(4.dp),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .shadow(elevation = LIFT_ELEVATION * lift, shape = COVER_SHAPE)
-                    .then(
-                        when (folderDropState) {
-                            ChapterCardFolderDropState.ABSORB_FOLDER,
-                            ChapterCardFolderDropState.STACK_CREATE,
-                            -> Modifier.border(
-                                width = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = COVER_SHAPE,
-                            )
-                            ChapterCardFolderDropState.DWELL_PENDING -> Modifier.border(
-                                width = 1.5.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(
-                                    alpha = 0.35f + 0.55f * folderDwellProgress.coerceIn(0f, 1f),
-                                ),
-                                shape = COVER_SHAPE,
-                            )
-                            ChapterCardFolderDropState.NONE -> Modifier
-                        },
-                    )
-                    .clip(COVER_SHAPE)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    .aspectRatio(2f / 3f),
             ) {
-                AsyncImage(
-                    model = cover,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
-                    error = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
-                    modifier = Modifier
-                        .matchParentSize()
-                        .graphicsLayer { alpha = coverAlpha.value },
-                )
-
-                if (isFolder || read || bookmark || goodDoujinMarked || personalLists.isNotEmpty()) {
-                    Row(
+                if (isCreateStandbySlot) {
+                    // 方向 A 原地虚线待命槽：锁住几何尺寸绝不提前合拢网格，取消后卡片顺滑弹回此槽
+                    Box(
                         modifier = Modifier
-                            // 与图书馆封面一致：状态徽章靠左，进度靠右。
-                            .align(Alignment.TopStart)
-                            .padding(4.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.58f))
-                            .padding(horizontal = 4.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (isFolder) {
-                            Icon(Icons.Outlined.Folder, null, Modifier.size(12.dp), tint = Color.White)
-                        }
-                        // 顺序与列表模式一致：已读 → 好本子 → 书签 → 旗子。右下角那颗爱心是
-                        // 好本子标记，眼睛先落在它上面，所以把它排到旗子前面。
-                        if (read) {
-                            Icon(Icons.Filled.CheckCircle, null, Modifier.size(12.dp), tint = Color.White)
-                        }
-                        if (goodDoujinMarked) {
-                            Icon(
-                                Icons.Filled.Favorite,
-                                null,
-                                Modifier.size(12.dp),
-                                tint = GOOD_DOUJIN_HEART_COLOR,
-                            )
-                        }
-                        if (bookmark) {
-                            Icon(Icons.Filled.Bookmark, null, Modifier.size(12.dp), tint = Color.White)
-                        }
-                        personalLists.take(2).forEach { list ->
-                            Icon(
-                                imageVector = list.icon.imageVector(),
-                                contentDescription = list.name,
-                                modifier = Modifier.size(12.dp),
-                                tint = list.color.accentColor(),
-                            )
-                        }
-                    }
-                }
-
-                if (readProgress != null) {
-                    // 与图书馆卡片右上角完全同一个读法：黑底白字直接压在封面角上，不留一圈
-                    // 内边距、也不做圆角，避免出现一个悬在封面上的小框。
-                    Text(
-                        text = readProgress,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .background(Color.Black.copy(alpha = 0.5f))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                            .matchParentSize()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(standbyFillColor)
+                            .drawBehind {
+                                val strokePx = 1.8.dp.toPx()
+                                val dashPx = 6.dp.toPx()
+                                val gapPx = 4.dp.toPx()
+                                val radiusPx = 6.dp.toPx()
+                                drawRoundRect(
+                                    color = standbyDashColor,
+                                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                                    style = Stroke(
+                                        width = strokePx,
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, gapPx), 0f),
+                                    ),
+                                )
+                            },
                     )
-                }
-
-                val bottomBannerText = when {
-                    hoveringDrop && dropTargetLabel != null -> dropTargetLabel
-                    !dragging &&
-                        (
-                            folderDropState == ChapterCardFolderDropState.ABSORB_FOLDER ||
-                                folderDropState == ChapterCardFolderDropState.STACK_CREATE
-                            ) &&
-                        !folderTargetBadge.isNullOrBlank() -> folderTargetBadge
-                    else -> null
-                }
-                if (bottomBannerText != null) {
-                    val isCancelBanner = hoveringDrop && dropTargetIsCancel
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(
-                                if (isCancelBanner) {
-                                    MaterialTheme.colorScheme.error.copy(alpha = 0.94f)
-                                } else {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
-                                },
-                            )
-                            .padding(horizontal = 4.dp, vertical = 3.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = bottomBannerText,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = if (isCancelBanner) {
-                                    MaterialTheme.colorScheme.onError
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimary
-                                },
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                } else {
+                    // 多选成堆拖拽或方向 A 叠牌待命时，在卡后绘制 1–2 张轻微错位扇形叠牌
+                    val backFanCover = when {
+                        dragging && stackCount >= 3 -> stackPreviewCovers.getOrNull(1)
+                        isStandbyTarget -> createStandbyCovers.getOrNull(1)
+                        else -> null
                     }
-                } else if (
-                    !dragging &&
-                    folderDropState == ChapterCardFolderDropState.DWELL_PENDING &&
-                    folderDwellProgress > 0.02f
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .background(Color.Black.copy(alpha = 0.28f)),
-                    ) {
+                    val midFanCover = when {
+                        dragging && stackCount >= 2 -> stackPreviewCovers.getOrNull(0)
+                        isStandbyTarget -> createStandbyCovers.getOrNull(0)
+                        else -> null
+                    }
+                    val showBackFan = (dragging && stackCount >= 3) ||
+                        (isStandbyTarget && createStandbyCovers.size >= 2)
+                    val showMidFan = (dragging && stackCount >= 2) || isStandbyTarget
+                    if (showBackFan) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(folderDwellProgress.coerceIn(0f, 1f))
-                                .height(3.dp)
-                                .background(MaterialTheme.colorScheme.primary),
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    rotationZ = -5.5f
+                                    translationX = (-5).dp.toPx()
+                                    translationY = 4.dp.toPx()
+                                }
+                                .shadow(elevation = 4.dp, shape = COVER_SHAPE)
+                                .clip(COVER_SHAPE)
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    shape = COVER_SHAPE,
+                                )
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                        ) {
+                            backFanCover?.let { backCover ->
+                                AsyncImage(
+                                    model = backCover,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    error = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .graphicsLayer { alpha = 0.82f },
+                                )
+                            }
+                        }
+                    }
+                    if (showMidFan) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    rotationZ = if (isStandbyTarget) 5.2f else 4.5f
+                                    translationX = 5.dp.toPx()
+                                    translationY = if (isStandbyTarget) 2.5.dp.toPx() else 3.dp.toPx()
+                                }
+                                .shadow(elevation = 5.dp, shape = COVER_SHAPE)
+                                .clip(COVER_SHAPE)
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                    shape = COVER_SHAPE,
+                                )
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        ) {
+                            midFanCover?.let { midCover ->
+                                AsyncImage(
+                                    model = midCover,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                    error = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .graphicsLayer { alpha = 0.92f },
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .shadow(
+                                elevation = if (isStandbyTarget) 6.dp else LIFT_ELEVATION * lift,
+                                shape = COVER_SHAPE,
+                            )
+                            .then(
+                                when {
+                                    isStandbyTarget -> Modifier.drawBehind {
+                                        val strokePx = 2.dp.toPx()
+                                        val dashPx = 6.dp.toPx()
+                                        val gapPx = 4.dp.toPx()
+                                        val radiusPx = 5.dp.toPx()
+                                        drawRoundRect(
+                                            color = standbyPrimaryColor,
+                                            topLeft = Offset(-2.dp.toPx(), -2.dp.toPx()),
+                                            size = size.copy(
+                                                width = size.width + 4.dp.toPx(),
+                                                height = size.height + 4.dp.toPx(),
+                                            ),
+                                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                                            style = Stroke(
+                                                width = strokePx,
+                                                pathEffect = PathEffect.dashPathEffect(
+                                                    floatArrayOf(dashPx, gapPx),
+                                                    0f,
+                                                ),
+                                            ),
+                                        )
+                                    }
+                                    folderDropState == ChapterCardFolderDropState.ABSORB_FOLDER ||
+                                        folderDropState == ChapterCardFolderDropState.STACK_CREATE -> Modifier.border(
+                                        width = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shape = COVER_SHAPE,
+                                    )
+                                    folderDropState == ChapterCardFolderDropState.DWELL_PENDING -> Modifier.border(
+                                        width = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.primary.copy(
+                                            alpha = 0.35f + 0.55f * folderDwellProgress.coerceIn(0f, 1f),
+                                        ),
+                                        shape = COVER_SHAPE,
+                                    )
+                                    else -> Modifier
+                                },
+                            )
+                            .clip(COVER_SHAPE)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    ) {
+                        AsyncImage(
+                            model = cover,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            error = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer { alpha = coverAlpha.value },
                         )
+
+                        if (isFolder || read || bookmark || goodDoujinMarked || personalLists.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    // 与图书馆封面一致：状态徽章靠左，进度靠右。
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color.Black.copy(alpha = 0.58f))
+                                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (isFolder) {
+                                    Icon(Icons.Outlined.Folder, null, Modifier.size(12.dp), tint = Color.White)
+                                }
+                                // 顺序与列表模式一致：已读 → 好本子 → 书签 → 旗子。右下角那颗爱心是
+                                // 好本子标记，眼睛先落在它上面，所以把它排到旗子前面。
+                                if (read) {
+                                    Icon(Icons.Filled.CheckCircle, null, Modifier.size(12.dp), tint = Color.White)
+                                }
+                                if (goodDoujinMarked) {
+                                    Icon(
+                                        Icons.Filled.Favorite,
+                                        null,
+                                        Modifier.size(12.dp),
+                                        tint = GOOD_DOUJIN_HEART_COLOR,
+                                    )
+                                }
+                                if (bookmark) {
+                                    Icon(Icons.Filled.Bookmark, null, Modifier.size(12.dp), tint = Color.White)
+                                }
+                                personalLists.take(2).forEach { list ->
+                                    Icon(
+                                        imageVector = list.icon.imageVector(),
+                                        contentDescription = list.name,
+                                        modifier = Modifier.size(12.dp),
+                                        tint = list.color.accentColor(),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (readProgress != null && !(dragging && stackCount > 1)) {
+                            // 与图书馆卡片右上角完全同一个读法：黑底白字直接压在封面角上，不留一圈
+                            // 内边距、也不做圆角，避免出现一个悬在封面上的小框。
+                            Text(
+                                text = readProgress,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .graphicsLayer {
+                                        val s = pulseCountScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                        transformOrigin = TransformOrigin(1f, 0f)
+                                    }
+                                    .background(Color.Black.copy(alpha = 0.5f))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+
+                        if (dragging && stackCount > 1) {
+                            val badgeShape = RoundedCornerShape(10.dp)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .shadow(elevation = 4.dp, shape = badgeShape)
+                                    .clip(badgeShape)
+                                    .border(
+                                        width = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = badgeShape,
+                                    )
+                                    .background(
+                                        if (dropTargetIsCancel) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stackCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = if (dropTargetIsCancel) {
+                                            MaterialTheme.colorScheme.onError
+                                        } else {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        val bottomBannerText = when {
+                            hoveringDrop && dropTargetLabel != null -> dropTargetLabel
+                            !dragging &&
+                                (
+                                    folderDropState == ChapterCardFolderDropState.ABSORB_FOLDER ||
+                                        folderDropState == ChapterCardFolderDropState.STACK_CREATE
+                                    ) &&
+                                !folderTargetBadge.isNullOrBlank() -> folderTargetBadge
+                            else -> null
+                        }
+                        if (folderPulseKey != 0L && folderPulseKind != ChapterCardPulseKind.NONE) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .graphicsLayer {
+                                        val p = pulseSheen.value
+                                        alpha = if (p <= -1.15f || p >= 1.75f) 0f else 1f
+                                        translationX = size.width * p
+                                        rotationZ = 22f
+                                        scaleY = 1.45f
+                                    }
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0f to Color.Transparent,
+                                            0.30f to Color.Transparent,
+                                            0.50f to Color.White.copy(alpha = 0.44f),
+                                            0.70f to Color.Transparent,
+                                            1f to Color.Transparent,
+                                        ),
+                                    ),
+                            )
+                            val ringColor = MaterialTheme.colorScheme.primary
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .graphicsLayer { alpha = pulseRingAlpha.value }
+                                    .border(width = 2.5.dp, color = ringColor, shape = COVER_SHAPE),
+                            )
+                            if (folderPulseCount > 0 && folderPulseKind != ChapterCardPulseKind.LANDED) {
+                                val plusShape = RoundedCornerShape(12.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .graphicsLayer {
+                                            alpha = pulseBadgeAlpha.value
+                                            translationY = -20.dp.toPx() * pulseBadgeLift.value
+                                            val s = 0.85f + 0.2f * (1f - pulseBadgeLift.value)
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .shadow(elevation = 4.dp, shape = plusShape)
+                                        .clip(plusShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "+$folderPulseCount",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (bottomBannerText != null) {
+                            val isCancelBanner = hoveringDrop && dropTargetIsCancel
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (isCancelBanner) {
+                                            MaterialTheme.colorScheme.error.copy(alpha = 0.94f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                                        },
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = bottomBannerText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = if (isCancelBanner) {
+                                            MaterialTheme.colorScheme.onError
+                                        } else {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        },
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else if (
+                            !dragging &&
+                            folderDropState == ChapterCardFolderDropState.DWELL_PENDING &&
+                            folderDwellProgress > 0.02f
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .background(Color.Black.copy(alpha = 0.28f)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(folderDwellProgress.coerceIn(0f, 1f))
+                                        .height(3.dp)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -428,7 +765,7 @@ fun MangaChapterGridItem(
                     .padding(start = 2.dp, top = 5.dp, end = 2.dp)
                     // 与列表模式一致：已读时标题一起变淡。只灰封面会让整格看着还没读。
                     // 同上，走绘制层的 alpha 而不是把值读进组合里。
-                    .graphicsLayer { alpha = titleAlpha.value }
+                    .graphicsLayer { alpha = if (isCreateStandbySlot) 0f else titleAlpha.value }
                     .then(
                         if (onTitlePlaced != null) {
                             Modifier.onGloballyPositioned(onTitlePlaced)

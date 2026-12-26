@@ -1,6 +1,7 @@
 package eu.kanade.presentation.manga.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -30,10 +31,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.min
 
 /** 详情页拖拽期间的外部非排序落点类型（主封面、合集封面、移出合集、取消拖拽）。 */
@@ -333,8 +338,16 @@ class MangaDetailDropCoordinator {
     }
 
     fun updateDraggingSingleItem(dragging: Boolean) {
-        isDraggingSingleItem = dragging
-        isDraggingForExit = dragging
+        updateDragging(dragging = dragging, allowCoverDrop = dragging, allowExitDrop = dragging)
+    }
+
+    fun updateDragging(
+        dragging: Boolean,
+        allowCoverDrop: Boolean = dragging,
+        allowExitDrop: Boolean = dragging,
+    ) {
+        isDraggingSingleItem = dragging && allowCoverDrop
+        isDraggingForExit = dragging && allowExitDrop
         isDraggingForCancel = dragging
         if (!dragging) {
             activeTarget = MangaDetailDropTarget.NONE
@@ -351,8 +364,8 @@ class MangaDetailDropCoordinator {
             topBarExitBounds = floatingExitBounds,
             topBarCancelBounds = floatingCancelBounds,
             isDragging = showTopDragBar,
-            coverTargetKind = targetKind,
-            exitEnabled = exitFolderEnabled,
+            coverTargetKind = if (isDraggingSingleItem) targetKind else MangaDetailDropTarget.NONE,
+            exitEnabled = exitFolderEnabled && isDraggingForExit,
             topBarSlopPx = topBarSlop,
         )
         if (topHit != MangaDetailDropTarget.NONE) {
@@ -425,13 +438,39 @@ fun MangaDetailTopDragBar(
     cancelLabel: String = "",
     onCancelPlaced: ((LayoutCoordinates) -> Unit)? = null,
     onCancelDisposed: (() -> Unit)? = null,
+    exitCatchCount: Int = 0,
+    exitCatchKey: Long = 0L,
+    exitCatchLabel: String = "",
     modifier: Modifier = Modifier,
 ) {
-    val anyHighlighted = coverHighlighted || exitHighlighted || cancelHighlighted
+    val isCatchHolding = !visible && exitCatchCount > 0
+    val effectiveVisible = visible || isCatchHolding
+    val anyHighlighted = coverHighlighted || exitHighlighted || cancelHighlighted || isCatchHolding
+    val catchScale = remember { Animatable(1f) }
+    val catchTranslateX = remember { Animatable(0f) }
+    LaunchedEffect(exitCatchKey) {
+        if (exitCatchKey == 0L || exitCatchCount <= 0) return@LaunchedEffect
+        catchScale.snapTo(1.08f)
+        catchTranslateX.snapTo(0f)
+        // 第 1 拍（0..105ms）：接住刚松手的卡片；第 2 拍（105..450ms）：向左轻推把卡片送回顶层并 Q 弹回正
+        delay(105L)
+        val scaleJob = launch {
+            catchScale.animateTo(0.91f, tween(95, easing = FastOutSlowInEasing))
+            catchScale.animateTo(1.07f, tween(125, easing = FastOutSlowInEasing))
+            catchScale.animateTo(1f, tween(115, easing = FastOutSlowInEasing))
+        }
+        val nudgeJob = launch {
+            catchTranslateX.animateTo(-12f, tween(110, easing = FastOutSlowInEasing))
+            catchTranslateX.animateTo(2f, tween(125, easing = FastOutSlowInEasing))
+            catchTranslateX.animateTo(0f, tween(105, easing = FastOutSlowInEasing))
+        }
+        scaleJob.join()
+        nudgeJob.join()
+    }
     AnimatedVisibility(
-        visible = visible,
+        visible = effectiveVisible,
         enter = fadeIn(tween(120)),
-        exit = fadeOut(tween(100)),
+        exit = fadeOut(tween(140)),
         modifier = modifier,
     ) {
         Surface(
@@ -449,7 +488,7 @@ fun MangaDetailTopDragBar(
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (showCoverSlot) {
+                    if (visible && showCoverSlot) {
                         val scale = animateFloatAsState(
                             targetValue = when {
                                 coverHighlighted -> 1.08f
@@ -529,10 +568,11 @@ fun MangaDetailTopDragBar(
                         }
                     }
 
-                    if (showExitSlot) {
+                    if ((visible && showExitSlot) || isCatchHolding) {
+                        val exitActive = exitHighlighted || isCatchHolding
                         val exitScale = animateFloatAsState(
                             targetValue = when {
-                                exitHighlighted -> 1.08f
+                                exitActive -> 1.08f
                                 anyHighlighted -> 0.95f
                                 else -> 1f
                             },
@@ -540,7 +580,7 @@ fun MangaDetailTopDragBar(
                             label = "topBarExitDropScale",
                         )
                         val exitAlpha = animateFloatAsState(
-                            targetValue = if (anyHighlighted && !exitHighlighted) 0.45f else 1f,
+                            targetValue = if (anyHighlighted && !exitActive) 0.45f else 1f,
                             animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                             label = "topBarExitDropAlpha",
                         )
@@ -551,20 +591,20 @@ fun MangaDetailTopDragBar(
                         }
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = if (exitHighlighted) {
+                            color = if (exitActive) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerHighest
                             },
-                            contentColor = if (exitHighlighted) {
+                            contentColor = if (exitActive) {
                                 MaterialTheme.colorScheme.onPrimary
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
-                            shadowElevation = if (exitHighlighted) 6.dp else 0.dp,
+                            shadowElevation = if (exitActive) 6.dp else 0.dp,
                             border = BorderStroke(
-                                width = if (exitHighlighted) 2.dp else 1.dp,
-                                color = if (exitHighlighted) {
+                                width = if (exitActive) 2.dp else 1.dp,
+                                color = if (exitActive) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
@@ -572,8 +612,10 @@ fun MangaDetailTopDragBar(
                             ),
                             modifier = Modifier
                                 .graphicsLayer {
-                                    scaleX = exitScale.value
-                                    scaleY = exitScale.value
+                                    val s = if (isCatchHolding) catchScale.value else exitScale.value
+                                    scaleX = s
+                                    scaleY = s
+                                    translationX = if (isCatchHolding) catchTranslateX.value.dp.toPx() else 0f
                                     alpha = exitAlpha.value
                                 }
                                 .then(
@@ -593,16 +635,20 @@ fun MangaDetailTopDragBar(
                                     imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
-                                    tint = if (exitHighlighted) {
+                                    tint = if (exitActive) {
                                         MaterialTheme.colorScheme.onPrimary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                 )
                                 Text(
-                                    text = exitLabel,
+                                    text = if (isCatchHolding && exitCatchLabel.isNotBlank()) {
+                                        exitCatchLabel
+                                    } else {
+                                        exitLabel
+                                    },
                                     style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = if (exitHighlighted) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontWeight = if (exitActive) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -611,7 +657,7 @@ fun MangaDetailTopDragBar(
                         }
                     }
 
-                    if (cancelLabel.isNotBlank()) {
+                    if (visible && cancelLabel.isNotBlank()) {
                         val cancelScale = animateFloatAsState(
                             targetValue = when {
                                 cancelHighlighted -> 1.08f

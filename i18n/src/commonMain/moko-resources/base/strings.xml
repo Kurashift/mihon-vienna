@@ -1778,6 +1778,7 @@
     <string name="manga_chapters_reordered_undo">Order updated</string>
     <string name="local_folder_drag_absorb_release">Move in</string>
     <string name="local_folder_drag_create_release">New folder</string>
+    <string name="local_folder_drag_create_standby">Pending · %1$d</string>
     <string name="local_folder_drag_exit_hint">Move out</string>
     <string name="local_folder_drag_exit_release">Move out</string>
     <string name="local_folder_drag_exit_dock_label">Move out</string>
