@@ -638,4 +638,33 @@ class ChapterGridDragStateTest {
             ),
         )
     }
+
+    @Test
+    fun `multi-select stack collapse and expand preserve relative order across non-contiguous selections`() {
+        val original = listOf(10L, 20L, 30L, 40L, 50L, 60L, 70L)
+        val selected = setOf(20L, 50L, 60L)
+        // Grabbing middle/second selected card (50L) folds 20L & 60L into 50L, preserving stack order [20, 50, 60].
+        val (collapsed, stack) = collapseSelectedStackOrder(original, leadId = 50L, selectedIds = selected)
+        assertEquals(listOf(20L, 50L, 60L), stack)
+        assertEquals(listOf(10L, 30L, 40L, 50L, 70L), collapsed)
+
+        // Move collapsed lead (50L) right after 10L -> expands contiguously to [10, 20, 50, 60, 30, 40, 70].
+        val movedCollapsed = listOf(10L, 50L, 30L, 40L, 70L)
+        assertEquals(
+            listOf(10L, 20L, 50L, 60L, 30L, 40L, 70L),
+            expandSelectedStackOrder(movedCollapsed, leadId = 50L, stackIds = stack),
+        )
+
+        // Move collapsed lead (50L) to the very end -> [10, 30, 40, 70, 20, 50, 60].
+        val movedToEnd = listOf(10L, 30L, 40L, 70L, 50L)
+        assertEquals(
+            listOf(10L, 30L, 40L, 70L, 20L, 50L, 60L),
+            expandSelectedStackOrder(movedToEnd, leadId = 50L, stackIds = stack),
+        )
+
+        // Grabbing an unselected card (30L) while selection is open drags ONLY that single card.
+        val (singleCollapsed, singleStack) = collapseSelectedStackOrder(original, leadId = 30L, selectedIds = selected)
+        assertEquals(listOf(30L), singleStack)
+        assertEquals(original, singleCollapsed)
+    }
 }

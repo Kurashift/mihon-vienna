@@ -133,25 +133,42 @@ class ChapterGridDragState(
     private val columns: Int,
     private val onCommit: () -> Unit,
     private val resolveExternalDrop: (Offset) -> MangaDetailDropTarget = { MangaDetailDropTarget.NONE },
+    private val selectedIdsProvider: () -> Set<Long> = { emptySet() },
     private val onDraggingActiveChanged: (Boolean) -> Unit = {},
+    private val onStackDragStateChanged: (Boolean, List<Long>) -> Unit = { _, _ -> },
     private val onExternalDropChanged: (MangaDetailDropTarget) -> Unit = {},
-    private val onExternalDropCommit: (Long, MangaDetailDropTarget) -> Unit = { _, _ -> },
+    private val onExternalDropCommit: (List<Long>, MangaDetailDropTarget) -> Unit = { _, _ -> },
     private val isFolderCenterInteractEnabled: () -> Boolean = { false },
     private val isFolderItem: (Long) -> Boolean = { false },
     private val onFolderDwellLocked: () -> Unit = {},
-    private val onAbsorbIntoFolderCommit: (Long, Long) -> Unit = { _, _ -> },
-    private val onStackCreateFolderCommit: (Long, Long) -> Unit = { _, _ -> },
+    private val onAbsorbIntoFolderCommit: (List<Long>, Long) -> Unit = { _, _ -> },
+    private val onStackCreateFolderCommit: (List<Long>, Long) -> Unit = { _, _ -> },
+    private val onBatchReorderCommitted: (Boolean) -> Unit = {},
     private val onTravelledForCancelChanged: (Boolean) -> Unit = {},
     private val onDragCancelled: (Int, Int) -> Unit = { _, _ -> },
 ) {
     var draggingId by mutableStateOf<Long?>(null)
         private set
 
+    /** 拖拽中的完整卡片 ID 栈（保持按下瞬间在当前列表中的相对顺序）；单卡拖拽时为单元素列表。 */
+    var draggingStackIds by mutableStateOf<List<Long>>(emptyList())
+        private set
+
     /** 松手后正在弹性回弹归位的卡片 ID：回弹动画结束前持续保持 zIndex=1f，绝不钻到邻居卡片下面。 */
     var settlingDraggedId by mutableStateOf<Long?>(null)
         private set
 
+    /** 多选或取消叠牌后同时回弹的卡片集合，用于归位途中保持全叠置顶不钻邻居下面。 */
+    var settlingCardIds by mutableStateOf<Set<Long>>(emptySet())
+        private set
+
     val isDragging: Boolean get() = draggingId != null
+
+    val draggingStackCount: Int
+        get() = if (draggingId != null) max(1, draggingStackIds.size) else 0
+
+    val isMultiStackDrag: Boolean
+        get() = draggingId != null && draggingStackIds.size > 1
 
     /** 当前拖拽是否悬浮在外部非排序落点（如顶栏设为封面/移出合集/取消，或原位封面/返回条）。 */
     var activeExternalDrop by mutableStateOf(MangaDetailDropTarget.NONE)
@@ -190,6 +207,7 @@ class ChapterGridDragState(
     private var pressStartListOffset = 0
     private var notifiedTravelledForCancel = false
     private var cancelledDuringCommit = false
+    private var consumedDuringCommit = false
 
     /** 双指滑动或原生惯性滑行期间为 true：主指卡片静默悬浮，不误触发换位和合集吸附。 */
     var isExternalScrolling: Boolean = false
@@ -225,8 +243,17 @@ class ChapterGridDragState(
     /** 按下那一刻的顺序。手势结束时和它比，才知道这次到底有没有改过顺序。 */
     private var pressOrder: List<Long> = emptyList()
 
-    /** 按下那一刻的完整条目快照，悬浮到封面等非排序落点时用于无损复原网格顺序。 */
+    /** 按下那一刻的完整条目快照，悬浮到封面等非排序落点或取消时用于无损复原网格顺序。 */
     private var pressSnapshot: List<ChapterList.Item> = emptyList()
+
+    /** 本次按下预判出的叠卡 ID 列表（真正移动跨过阈值时才收拢其余已选卡片）。 */
+    private var pendingStackIds: List<Long> = emptyList()
+
+    /** 多选叠卡已收拢时的初始折叠顺序（仅含领头卡与未选卡）。 */
+    private var collapsedInitialOrder: List<Long> = emptyList()
+
+    /** 当前是否已将非领头选中卡片从 [items] 中折叠收拢进领头卡。 */
+    private var stackCollapsed: Boolean = false
 
     /** How far each card is currently drawn away from the cell it occupies. */
     private val settleShift = SnapshotStateMap<Int, Offset>()
@@ -327,7 +354,9 @@ class ChapterGridDragState(
         movedAfterLongPress = false
         orderChanged = false
         cancelledDuringCommit = false
+        consumedDuringCommit = false
         settlingDraggedId = null
+        settlingCardIds = emptySet()
         settlingDraggedSlot = -1
         pointerVelocityPxPerSec = Offset.Zero
         lastMoveNanos = System.nanoTime()
@@ -338,6 +367,15 @@ class ChapterGridDragState(
         edgeHoldSeconds = 0f
         pressSnapshot = items.toList()
         pressOrder = pressSnapshot.map { it.id }
+        val (collapsedPreview, resolvedStack) = collapseSelectedStackOrder(
+            order = pressOrder,
+            leadId = id,
+            selectedIds = selectedIdsProvider(),
+        )
+        pendingStackIds = resolvedStack
+        collapsedInitialOrder = collapsedPreview
+        stackCollapsed = false
+        draggingStackIds = emptyList()
         activeExternalDrop = MangaDetailDropTarget.NONE
         onExternalDropChanged(MangaDetailDropTarget.NONE)
         clearFolderDwell()
@@ -353,11 +391,15 @@ class ChapterGridDragState(
     }
 
     fun endDrag() {
+        // 兜底不变量：若外部打断导致 commit 未执行且叠卡仍处于折叠态，必须无损展开原列表避免丢失卡片。
+        if (stackCollapsed && !consumedDuringCommit) {
+            restorePressOrder()
+        }
         var nextSettlingId: Long? = null
         var nextSettlingSlot = -1
         draggingId?.let { id ->
             val slot = items.indexOfFirst { it.id == id }
-            if (!cancelledDuringCommit && slotBounds[slot]?.let(::isVisible) == true) {
+            if (!cancelledDuringCommit && !consumedDuringCommit && slotBounds[slot]?.let(::isVisible) == true) {
                 // 卡片此刻画在手指下，离它落定的格子还差一段。把这段距离交给挤开用的那条弹簧，
                 // 松手就有了柔和落位，也免得跟手位移和挤开位移两套时钟叠在一起打架。
                 val remaining = offsetFor(id)
@@ -374,8 +416,13 @@ class ChapterGridDragState(
             settleVelocity.remove(slot)
         }
         settlingDraggedId = nextSettlingId
+        settlingCardIds = if (nextSettlingId != null) setOf(nextSettlingId) else emptySet()
         settlingDraggedSlot = nextSettlingSlot
         draggingId = null
+        draggingStackIds = emptyList()
+        pendingStackIds = emptyList()
+        collapsedInitialOrder = emptyList()
+        stackCollapsed = false
         pressedId = null
         grabOffset = Offset.Zero
         pointerVelocityPxPerSec = Offset.Zero
@@ -383,6 +430,7 @@ class ChapterGridDragState(
         movedAfterLongPress = false
         orderChanged = false
         cancelledDuringCommit = false
+        consumedDuringCommit = false
         edgeHoldSeconds = 0f
         isExternalScrolling = false
         if (notifiedTravelledForCancel) {
@@ -398,6 +446,7 @@ class ChapterGridDragState(
         recentlyUnlockedTargetId = null
         if (wasMoved) {
             onDraggingActiveChanged(false)
+            onStackDragStateChanged(false, emptyList())
         }
         lastSwapFrom = -1
         lastSwapTo = -1
@@ -407,12 +456,113 @@ class ChapterGridDragState(
     }
 
     /**
-     * 将网格恢复到按下前的原始顺序（保留最新条目状态），并为归位卡片注入平滑滑回偏移。
-     * 拖入封面等非排序落点时调用，避免沿途挤开卡片误改成「手动排序」。
+     * 多选叠卡拖拽启动时将非领头选中卡片从可见网格收拢进领头卡，并给其余未选卡片注入
+     * 平滑滑入空位的补位动画；同步裁剪末尾已失效的格子几何，避免幻影命中。
+     */
+    private fun collapseStackInGrid(leadId: Long, stackIds: List<Long>) {
+        if (stackCollapsed || stackIds.size <= 1) return
+        val stackSet = stackIds.toHashSet()
+        val oldSlotById = HashMap<Long, Int>(items.size)
+        for (index in items.indices) {
+            oldSlotById[items[index].id] = index
+        }
+        val collapsedItems = items.filter { it.id == leadId || it.id !in stackSet }
+        collapsedInitialOrder = collapsedItems.map { it.id }
+        items.clear()
+        items.addAll(collapsedItems)
+        stackCollapsed = true
+
+        settleShift.clear()
+        settleVelocity.clear()
+        for (newSlot in items.indices) {
+            val itemId = items[newSlot].id
+            if (itemId == leadId) continue
+            val oldSlot = oldSlotById[itemId] ?: newSlot
+            if (oldSlot != newSlot) {
+                val move = settleMove(oldSlot, newSlot)
+                if (move != Offset.Zero) {
+                    settleShift[newSlot] = move
+                }
+            }
+        }
+        slotBounds.entries.removeAll { it.key >= items.size }
+        settleSignal.trySend(Unit)
+    }
+
+    /**
+     * 松手触发「移出合集 / 移入合集 / 叠放新建合集」时调用：
+     * 直接将已被消费的卡片组从当前可见网格平滑移除，并给顺势前移补位的其余卡片注入临界阻尼弹簧偏移。
+     * 绝不先还原原序或把卡片倒飞回原槽，彻底消除“先弹回露脸再瞬间消失”的闪烁。
+     */
+    private fun consumeItemsSmoothly(idsToRemove: Set<Long>) {
+        if (idsToRemove.isEmpty()) return
+        val oldSlotById = HashMap<Long, Int>(items.size)
+        val carried = HashMap<Long, Offset>(items.size)
+        val carriedSpeed = HashMap<Long, Offset>(items.size)
+        for (index in items.indices) {
+            val id = items[index].id
+            oldSlotById[id] = index
+            carried[id] = settleShift[index] ?: Offset.Zero
+            carriedSpeed[id] = settleVelocity[index] ?: Offset.Zero
+        }
+        val remaining = items.filter { it.id !in idsToRemove }
+        items.clear()
+        items.addAll(remaining)
+        stackCollapsed = false
+        consumedDuringCommit = true
+
+        settleShift.clear()
+        settleVelocity.clear()
+        for (newSlot in items.indices) {
+            val id = items[newSlot].id
+            val oldSlot = oldSlotById[id] ?: newSlot
+            val move = if (oldSlot == newSlot) Offset.Zero else settleMove(oldSlot, newSlot)
+            val shift = (carried[id] ?: Offset.Zero) + move
+            if (shift != Offset.Zero) {
+                settleShift[newSlot] = shift
+                val speed = projectShiftOnAxis(carriedSpeed[id] ?: Offset.Zero, shift)
+                if (speed != Offset.Zero) {
+                    settleVelocity[newSlot] = speed
+                }
+            }
+        }
+        slotBounds.entries.removeAll { it.key >= items.size }
+        orderChanged = false
+        lastSwapFrom = -1
+        lastSwapTo = -1
+        settleSignal.trySend(Unit)
+    }
+
+    /**
+     * 松手完成多选整组重排时，把领头卡所在槽位按原相对顺序展开为完整的选中卡片组。
+     */
+    private fun expandStackInGrid(leadId: Long, stackIds: List<Long>) {
+        if (!stackCollapsed || stackIds.size <= 1) return
+        val currentById = items.associateBy { it.id }
+        val snapshotById = pressSnapshot.associateBy { it.id }
+        val expandedIds = expandSelectedStackOrder(
+            collapsedOrder = items.map { it.id },
+            leadId = leadId,
+            stackIds = stackIds,
+        )
+        val expandedItems = expandedIds.mapNotNull { id -> currentById[id] ?: snapshotById[id] }
+        items.clear()
+        items.addAll(expandedItems)
+        stackCollapsed = false
+        settleShift.clear()
+        settleVelocity.clear()
+    }
+
+    /**
+     * 将网格完整恢复到按下前的原始顺序（包括展开所有被收拢的多选卡片），并为可见归位卡片注入平滑滑回偏移。
      */
     internal fun restorePressOrder() {
-        if (pressOrder.isEmpty() || items.size != pressOrder.size) return
-        val alreadyRestored = items.indices.all { items[it].id == pressOrder[it] }
+        if (pressOrder.isEmpty()) return
+        val wasCollapsed = stackCollapsed
+        stackCollapsed = false
+        val alreadyRestored = !wasCollapsed &&
+            items.size == pressOrder.size &&
+            items.indices.all { items[it].id == pressOrder[it] }
         if (alreadyRestored) {
             orderChanged = false
             lastSwapFrom = -1
@@ -443,7 +593,7 @@ class ChapterGridDragState(
         for (newSlot in items.indices) {
             val id = items[newSlot].id
             if (id == draggingId) continue
-            val oldSlot = oldSlotById[id] ?: newSlot
+            val oldSlot = oldSlotById[id] ?: continue
             val move = if (oldSlot == newSlot) Offset.Zero else settleMove(oldSlot, newSlot)
             val shift = (carried[id] ?: Offset.Zero) + move
             if (shift != Offset.Zero) {
@@ -482,7 +632,9 @@ class ChapterGridDragState(
      */
     private fun evaluateFolderDwell(elapsedMillis: Float): Boolean {
         val dragId = draggingId ?: return false
-        if (!isFolderCenterInteractEnabled() || isFolderItem(dragId)) {
+        val activeStackIds = draggingStackIds.ifEmpty { listOf(dragId) }
+        val stackHasFolder = activeStackIds.any { isFolderItem(it) }
+        if (!isFolderCenterInteractEnabled() || stackHasFolder) {
             clearFolderDwell()
             clearNearRimGrace()
             recentlyUnlockedTargetId = null
@@ -646,36 +798,62 @@ class ChapterGridDragState(
      */
     fun commit() {
         val dragId = draggingId
+        val activeStackIds = when {
+            draggingStackIds.isNotEmpty() -> draggingStackIds
+            dragId != null -> listOf(dragId)
+            else -> emptyList()
+        }
+        val wasMultiStack = activeStackIds.size > 1
         val drop = evaluateExternalDrop()
         if (drop == MangaDetailDropTarget.CANCEL_DRAG) {
-            cancelledDuringCommit = true
+            val scrolledAway = abs(listState.firstVisibleItemIndex - pressStartListIndex) >= 1 ||
+                abs(listState.firstVisibleItemScrollOffset - pressStartListOffset) > 80
+            cancelledDuringCommit = scrolledAway
             restorePressOrder()
             clearFolderDwell()
             clearNearRimGrace()
-            onDragCancelled(pressStartListIndex, pressStartListOffset)
+            if (scrolledAway) {
+                onDragCancelled(pressStartListIndex, pressStartListOffset)
+            }
+            return
+        }
+        if (drop == MangaDetailDropTarget.EXIT_FOLDER) {
+            clearFolderDwell()
+            clearNearRimGrace()
+            if (activeStackIds.isNotEmpty()) {
+                consumeItemsSmoothly(activeStackIds.toHashSet())
+                onExternalDropCommit(activeStackIds, drop)
+            }
             return
         }
         if (drop != MangaDetailDropTarget.NONE) {
             restorePressOrder()
             clearFolderDwell()
             clearNearRimGrace()
-            dragId?.let { onExternalDropCommit(it, drop) }
+            if (activeStackIds.isNotEmpty()) {
+                onExternalDropCommit(activeStackIds, drop)
+            }
             return
         }
         val absorbTarget = absorbingTargetId
-        if (dragId != null && absorbTarget != null) {
-            restorePressOrder()
+        if (activeStackIds.isNotEmpty() && absorbTarget != null) {
             clearFolderDwell()
             clearNearRimGrace()
-            onAbsorbIntoFolderCommit(dragId, absorbTarget)
+            consumeItemsSmoothly(activeStackIds.toHashSet())
+            onAbsorbIntoFolderCommit(activeStackIds, absorbTarget)
             return
         }
         val createTarget = creatingFolderTargetId
-        if (dragId != null && createTarget != null) {
-            restorePressOrder()
+        if (activeStackIds.isNotEmpty() && createTarget != null) {
             clearFolderDwell()
             clearNearRimGrace()
-            onStackCreateFolderCommit(dragId, createTarget)
+            if (stackCollapsed && dragId != null) {
+                expandStackInGrid(leadId = dragId, stackIds = activeStackIds)
+            }
+            // 方向 A（原地叠牌待命）：弹窗命名期间绝不提前移除卡片或重排网格，
+            // 原槽以安静虚线占位保持稳定，只有点「确定」才合拢，点「取消」原位弹回。
+            consumedDuringCommit = true
+            onStackCreateFolderCommit(activeStackIds, createTarget)
             return
         }
         // 严格所见即所得（WYSIWYG）：若手指正压在一张尚未挤开、也未锁定合并态的卡片上松手，
@@ -689,9 +867,25 @@ class ChapterGridDragState(
                 // 一次只走一格，追上落点为止。
             }
         }
+        if (stackCollapsed && dragId != null) {
+            val collapsedChanged = orderChanged && items.map { it.id } != collapsedInitialOrder
+            if (!collapsedChanged) {
+                restorePressOrder()
+                return
+            }
+            expandStackInGrid(leadId = dragId, stackIds = activeStackIds)
+            if (items.map { it.id } != pressOrder) {
+                onCommit()
+                onBatchReorderCommitted(wasMultiStack)
+            }
+            return
+        }
         // 对齐之后和按下时的顺序比：拖出去又拖回来等于没改，不必提交，排序方式也就不会跟着
         // 变成「手动」。
-        if (orderChanged && items.map { it.id } != pressOrder) onCommit()
+        if (orderChanged && items.map { it.id } != pressOrder) {
+            onCommit()
+            onBatchReorderCommitted(wasMultiStack)
+        }
     }
 
     fun toRoot(local: Offset): Offset = listTopLeft + local
@@ -751,19 +945,26 @@ class ChapterGridDragState(
         val wasMoved = movedAfterLongPress
         movedAfterLongPress = movedAfterLongPress ||
             (pointerRoot - dragStartRoot).getDistance() > dragSlopPx
-        if (!wasMoved && movedAfterLongPress) {
-            onDraggingActiveChanged(true)
-        }
         if (draggingId == null && pressedId != null) settleSignal.trySend(Unit)
         draggingId = pressedId
+        if (!wasMoved && movedAfterLongPress) {
+            val leadId = pressedId
+            val resolvedStack = pendingStackIds.ifEmpty { listOfNotNull(leadId) }
+            draggingStackIds = resolvedStack
+            if (leadId != null && resolvedStack.size > 1) {
+                collapseStackInGrid(leadId = leadId, stackIds = resolvedStack)
+            }
+            onDraggingActiveChanged(true)
+            onStackDragStateChanged(true, resolvedStack)
+        }
         if (movedAfterLongPress) {
             updateTravelledForCancel()
             if (isExternalScrolling) return
             val drop = evaluateExternalDrop()
             if (drop != MangaDetailDropTarget.NONE) {
+                // 悬停顶栏只冻结网格不动，不提前把沿途卡片全部退回原位造成界面剧烈跳动
                 clearFolderDwell()
                 clearNearRimGrace()
-                restorePressOrder()
             } else if (!evaluateFolderDwell(0f)) {
                 moveToTargetAtPointer()
             }
@@ -982,7 +1183,6 @@ class ChapterGridDragState(
                         if (drop != MangaDetailDropTarget.NONE) {
                             clearFolderDwell()
                             clearNearRimGrace()
-                            restorePressOrder()
                         } else if (abs(autoScrollSpeed) > AUTO_SCROLL_SWAP_PAUSE_DP_PER_SEC) {
                             clearFolderDwell()
                             clearNearRimGrace()
@@ -997,6 +1197,53 @@ class ChapterGridDragState(
                 }
             }
         }
+    }
+
+    /** 命名弹窗点击「确定」后，平滑合拢原本保留为虚线待命的卡片槽位。 */
+    fun confirmCreateStandby(draggedIds: Set<Long>) {
+        if (draggedIds.isEmpty()) return
+        consumeItemsSmoothly(draggedIds)
+    }
+
+    /**
+     * 命名弹窗点击「取消」后：
+     * - 若拖向目标途中曾挤开过邻居，先平滑复原原序；
+     * - 将叠牌在目标卡上的卡片从目标卡中心柔和弹回一直为它留着的原槽，保持置顶不钻邻居下方。
+     */
+    fun cancelCreateStandby(draggedIds: Set<Long>, targetId: Long) {
+        restorePressOrder()
+        val targetSlot = items.indexOfFirst { it.id == targetId }
+        val targetCenter = slotBounds[targetSlot]?.center ?: return
+        if (draggedIds.isEmpty()) return
+        var firstSettlingId: Long? = null
+        var firstSettlingSlot = -1
+        val nextElevated = HashSet<Long>(draggedIds.size)
+        for (id in draggedIds) {
+            val slot = items.indexOfFirst { it.id == id }
+            val slotCenter = slotBounds[slot]?.center ?: continue
+            val delta = targetCenter - slotCenter
+            if (delta != Offset.Zero) {
+                settleShift[slot] = delta
+                settleVelocity.remove(slot)
+                nextElevated.add(id)
+                if (firstSettlingId == null) {
+                    firstSettlingId = id
+                    firstSettlingSlot = slot
+                }
+            }
+        }
+        if (firstSettlingId != null) {
+            settlingDraggedId = firstSettlingId
+            settlingCardIds = nextElevated
+            settlingDraggedSlot = firstSettlingSlot
+            settleSignal.trySend(Unit)
+        }
+    }
+
+    /** 仅供单元测试推进中心靶心蓄力状态，复现真实帧循环停稳锁定路径。 */
+    internal fun stepFolderDwellForTest(elapsedMillis: Float): Boolean {
+        pointerVelocityPxPerSec = Offset.Zero
+        return evaluateFolderDwell(elapsedMillis)
     }
 
     private fun advanceSettle(elapsedMillis: Float) {
@@ -1019,8 +1266,9 @@ class ChapterGridDragState(
                 settlingDraggedSlot = -1
             }
         }
-        if (settleShift.isEmpty() && settlingDraggedId != null) {
+        if (settleShift.isEmpty()) {
             settlingDraggedId = null
+            settlingCardIds = emptySet()
             settlingDraggedSlot = -1
         }
     }
@@ -1345,6 +1593,53 @@ internal fun computeAutoScrollSpeedDpPerSec(
     val smoothCruise = cruiseT * cruiseT * (3f - 2f * cruiseT)
     val multiplier = 1f + smoothCruise * (AUTO_SCROLL_CRUISE_MAX_MULT - 1f)
     return base * multiplier
+}
+
+/**
+ * 多选成堆拖拽收拢算法：若拖起的领头卡 [leadId] 属于多选集合 [selectedIds] 且选中数 >= 2，
+ * 按原列表相对顺序抽出 `stackIds`，并把其余已选卡片临时折叠进领头卡；否则保持单卡拖拽。
+ */
+internal fun collapseSelectedStackOrder(
+    order: List<Long>,
+    leadId: Long,
+    selectedIds: Set<Long>,
+): Pair<List<Long>, List<Long>> {
+    if (leadId !in selectedIds || selectedIds.size <= 1) {
+        return order to listOf(leadId)
+    }
+    val stackIds = order.filter { it in selectedIds }
+    if (stackIds.size <= 1) {
+        return order to listOf(leadId)
+    }
+    val stackSet = stackIds.toHashSet()
+    val collapsed = order.filter { it == leadId || it !in stackSet }
+    return collapsed to stackIds
+}
+
+/**
+ * 多选成堆拖拽展开算法：把折叠后列表 [collapsedOrder] 中的领头卡 [leadId] 原地替换为
+ * 保持相对顺序的完整卡片组 [stackIds]。
+ */
+internal fun expandSelectedStackOrder(
+    collapsedOrder: List<Long>,
+    leadId: Long,
+    stackIds: List<Long>,
+): List<Long> {
+    if (stackIds.size <= 1) return collapsedOrder
+    val out = ArrayList<Long>(collapsedOrder.size + stackIds.size - 1)
+    var inserted = false
+    for (id in collapsedOrder) {
+        if (id == leadId && !inserted) {
+            out.addAll(stackIds)
+            inserted = true
+        } else {
+            out.add(id)
+        }
+    }
+    if (!inserted) {
+        out.addAll(stackIds)
+    }
+    return out
 }
 
 /** How far [y] lies outside [rect] vertically; zero while it is inside the band. */

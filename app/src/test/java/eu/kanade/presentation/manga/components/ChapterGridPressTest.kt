@@ -116,6 +116,129 @@ class ChapterGridPressTest {
         assertEquals(0, commits, "顺序没变就不该提交")
     }
 
+    @Test
+    fun `hovering cancel freezes displaced order and only restores on release`() {
+        var dropTarget = MangaDetailDropTarget.NONE
+        val items = gridItems(rows = 2)
+        val state = ChapterGridDragState(
+            listState = LazyListState(0, 0),
+            items = items,
+            columns = COLUMNS,
+            onCommit = {},
+            resolveExternalDrop = { dropTarget },
+        )
+        state.onListPlaced(FakeCoordinates(Offset.Zero, IntSize(600, 800)))
+        for (index in 0 until 2 * COLUMNS) {
+            val left = (index % COLUMNS) * (CELL_WIDTH + GUTTER)
+            val top = (index / COLUMNS) * (CELL_HEIGHT + GUTTER)
+            state.onSlotPlaced(
+                index,
+                FakeCoordinates(Offset(left.toFloat(), top.toFloat()), IntSize(CELL_WIDTH, CELL_HEIGHT)),
+            )
+        }
+
+        state.beginPress(1L, Offset(50f, 75f), SLOP, SLOP)
+        state.onDragMove(Offset(160f, 75f))
+        assertEquals(listOf(2L, 1L, 3L, 4L, 5L, 6L), items.map { it.id })
+
+        // 悬停到顶部「取消」：网格保持冻结，不提前弹回原位挖空
+        dropTarget = MangaDetailDropTarget.CANCEL_DRAG
+        state.onDragMove(Offset(160f, 10f))
+        assertEquals(listOf(2L, 1L, 3L, 4L, 5L, 6L), items.map { it.id }, "悬停取消期间不应提前打乱还原")
+
+        // 真正松手才还原原序
+        state.commit()
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L), items.map { it.id })
+    }
+
+    @Test
+    fun `dropping on exit folder consumes dragged card smoothly without bouncing back`() {
+        var dropTarget = MangaDetailDropTarget.NONE
+        var committedExitIds: List<Long> = emptyList()
+        val items = gridItems(rows = 2)
+        val state = ChapterGridDragState(
+            listState = LazyListState(0, 0),
+            items = items,
+            columns = COLUMNS,
+            onCommit = {},
+            resolveExternalDrop = { dropTarget },
+            onExternalDropCommit = { ids, target ->
+                if (target == MangaDetailDropTarget.EXIT_FOLDER) committedExitIds = ids
+            },
+        )
+        state.onListPlaced(FakeCoordinates(Offset.Zero, IntSize(600, 800)))
+        for (index in 0 until 2 * COLUMNS) {
+            val left = (index % COLUMNS) * (CELL_WIDTH + GUTTER)
+            val top = (index / COLUMNS) * (CELL_HEIGHT + GUTTER)
+            state.onSlotPlaced(
+                index,
+                FakeCoordinates(Offset(left.toFloat(), top.toFloat()), IntSize(CELL_WIDTH, CELL_HEIGHT)),
+            )
+        }
+
+        state.beginPress(1L, Offset(50f, 75f), SLOP, SLOP)
+        state.onDragMove(Offset(160f, 75f))
+        dropTarget = MangaDetailDropTarget.EXIT_FOLDER
+        state.onDragMove(Offset(160f, 10f))
+        state.commit()
+        state.endDrag()
+
+        assertEquals(listOf(1L), committedExitIds)
+        assertEquals(listOf(2L, 3L, 4L, 5L, 6L), items.map { it.id }, "松手移出应平滑移除卡片并补位")
+        assertNull(state.settlingDraggedId, "已移出的卡片绝不应倒飞回原槽")
+    }
+
+    @Test
+    fun `stack create folder keeps grid frozen in standby until confirmed or cancelled`() {
+        var createdStack: List<Long> = emptyList()
+        var createdTarget: Long? = null
+        val items = gridItems(rows = 2)
+        val state = ChapterGridDragState(
+            listState = LazyListState(0, 0),
+            items = items,
+            columns = COLUMNS,
+            onCommit = {},
+            isFolderCenterInteractEnabled = { true },
+            onStackCreateFolderCommit = { ids, target ->
+                createdStack = ids
+                createdTarget = target
+            },
+        )
+        state.onListPlaced(FakeCoordinates(Offset.Zero, IntSize(600, 800)))
+        for (index in 0 until 2 * COLUMNS) {
+            val left = (index % COLUMNS) * (CELL_WIDTH + GUTTER)
+            val top = (index / COLUMNS) * (CELL_HEIGHT + GUTTER)
+            state.onSlotPlaced(
+                index,
+                FakeCoordinates(Offset(left.toFloat(), top.toFloat()), IntSize(CELL_WIDTH, CELL_HEIGHT)),
+            )
+        }
+
+        // 从槽 0 中心拖到槽 1 中心（x=160, y=75），停稳蓄力满 400ms 锁定叠放新建合集
+        state.beginPress(1L, Offset(50f, 75f), SLOP, SLOP)
+        state.onDragMove(Offset(160f, 75f))
+        state.stepFolderDwellForTest(400f)
+        assertEquals(2L, state.creatingFolderTargetId, "停稳在单篇中心应锁定新建合集目标")
+
+        // 方向 A：松手进入命名弹窗时绝不提前移除卡片，也不把卡片弹回原槽
+        state.commit()
+        state.endDrag()
+        assertEquals(listOf(1L), createdStack)
+        assertEquals(2L, createdTarget)
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L), items.map { it.id }, "命名弹窗待命期间网格必须保持原位冻结")
+        assertNull(state.settlingDraggedId, "待命期间拖拽卡应留在目标卡上叠牌，绝不倒飞回原槽")
+
+        // 点取消：网格仍不跳动，被叠牌卡从目标卡中心（槽 1）平滑弹回原槽（槽 0）
+        state.cancelCreateStandby(setOf(1L), 2L)
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L), items.map { it.id })
+        assertEquals(1L, state.settlingDraggedId)
+        assertEquals(Offset(110f, 0f), state.settleFor(0), "取消后应从目标卡中心平滑滑回原槽")
+
+        // 点确定：才平滑合拢被消费卡片的原槽位
+        state.confirmCreateStandby(setOf(1L))
+        assertEquals(listOf(2L, 3L, 4L, 5L, 6L), items.map { it.id }, "确认新建后才合拢原槽位")
+    }
+
     private fun gridItems(rows: Int): SnapshotStateList<ChapterList.Item> {
         val items = SnapshotStateList<ChapterList.Item>()
         repeat(rows * COLUMNS) { index ->

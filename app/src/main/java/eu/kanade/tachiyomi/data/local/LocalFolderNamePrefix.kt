@@ -2,16 +2,16 @@ package eu.kanade.tachiyomi.data.local
 
 private val ARCHIVE_EXT_REGEX = Regex("""\.(cbz|cbr|cb7|cbt|zip|rar|7z|tar|pdf|epub)$""", RegexOption.IGNORE_CASE)
 private val TRAILING_VOLUME_REGEXES = listOf(
-    Regex("""[\s\-_~·・:：]+$"""),
+    Regex("""[\s\u3000\-_~～—–·・:：]+$"""),
     Regex("""(?:第\s*\d+\s*[话話卷册冊回集部篇]|[（(\[【]\s*\d+\s*[）)\]】])$"""),
     Regex(
         """(?:\b(?:vol\.?|volume|ch\.?|chapter|ep\.?|episode|part|pt\.?|no\.?)\s*\d+|#\s*\d+)$""",
         RegexOption.IGNORE_CASE,
     ),
-    Regex("""(?:[\s\-_~·・]+(?:[上中下前後]\s*篇?|\d{1,3}))$"""),
+    Regex("""(?:[\s\u3000\-_~～—–·・]+(?:[上中下前後]\s*篇?|\d{1,3}))$"""),
 )
 private val ILLEGAL_FILENAME_CHARS_REGEX = Regex("""[<>:"/\\|?*\u0000-\u001f]+""")
-private val TRAILING_PREFIX_SEPARATORS_REGEX = Regex("""[\s\-_~·・:：(\[（【]+$""")
+private val TRAILING_PREFIX_SEPARATORS_REGEX = Regex("""[\s\u3000\-_~～—–·・:：(\[（【《「『〈]+$""")
 
 /** 清洗目录名中的非法文件名字符并去掉末尾空格/句点。 */
 fun sanitizeLocalFolderName(raw: String): String {

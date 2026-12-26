@@ -1626,6 +1626,7 @@
     <string name="manga_chapters_reordered_undo">已调整顺序</string>
     <string name="local_folder_drag_absorb_release">移入合集</string>
     <string name="local_folder_drag_create_release">新建合集</string>
+    <string name="local_folder_drag_create_standby">待新建 · %1$d 篇</string>
     <string name="local_folder_drag_exit_hint">移出合集</string>
     <string name="local_folder_drag_exit_release">移出合集</string>
     <string name="local_folder_drag_exit_dock_label">移出合集</string>

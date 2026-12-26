@@ -23,6 +23,10 @@ class LocalFolderNamePrefixTest {
             "Series",
             suggestLocalFolderName(listOf("Series (1).zip", "Series (2).zip")),
         )
+        assertEquals(
+            "笼中的伊莉雅酱",
+            suggestLocalFolderName(listOf("笼中的伊莉雅酱 ～前篇～", "笼中的伊莉雅酱 ～后篇～")),
+        )
     }
 
     @Test
