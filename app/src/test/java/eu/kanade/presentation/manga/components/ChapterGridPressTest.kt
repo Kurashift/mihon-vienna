@@ -90,7 +90,7 @@ class ChapterGridPressTest {
     /**
      * 拖出去再拖回来，松手时顺序必须还原。
      *
-     * 拖动中的防回摆要求卡片越过接缝 35% 才允许换回去，手指停回原格右半边时那一次换位会被
+     * 拖动中的防回摆要求卡片越过接缝 15% 才允许换回去，手指停回原格最右侧边缘时那一次换位会被
      * 吃掉：卡片看着已经回到原格，顺序却还差一格。按这个顺序提交，"拖出去又拖回来"就被当成
      * 真的改了顺序，作品的排序方式跟着切成「手动」，而屏幕上什么都没变。
      */
@@ -105,9 +105,10 @@ class ChapterGridPressTest {
         state.onDragMove(Offset(160f, 75f))
         assertEquals(listOf(2L, 1L, 3L, 4L, 5L, 6L), items.map { it.id }, "拖到右邻格应当换位")
 
-        // 停回原格右半边：换位判定认这一格，防回摆却还差一点才放行。
+        // 停回原格最右侧边缘（x=99 在 0..100 内，但距 15% 防回摆阈值 96.75 还差一点）：
+        // 换位判定认这一格，防回摆却还差一点才放行。
         Thread.sleep(20)
-        state.onDragMove(Offset(90f, 75f))
+        state.onDragMove(Offset(99f, 75f))
         assertEquals(listOf(2L, 1L, 3L, 4L, 5L, 6L), items.map { it.id }, "防回摆会吃掉这一次换位")
 
         state.commit()

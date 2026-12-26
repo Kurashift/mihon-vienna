@@ -1,24 +1,29 @@
 package eu.kanade.presentation.manga.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -48,16 +53,18 @@ import androidx.compose.ui.unit.toSize
 import coil3.compose.AsyncImage
 import kotlin.math.min
 
-/** 详情页拖拽期间的非排序落点类型（M1 仅封面，后续里程碑可平滑扩展合集返回槽）。 */
+/** 详情页拖拽期间的外部非排序落点类型（主封面、合集封面、移出合集、取消拖拽）。 */
 enum class MangaDetailDropTarget {
     NONE,
     WORK_COVER,
     FOLDER_COVER,
+    EXIT_FOLDER,
+    CANCEL_DRAG,
 }
 
 /**
- * 判定详情页原位大封面是否仍在可视区域内（顶栏下方露出至少 35% 高度或 36px）。
- * 滚出该阈值后自动切到顶栏下方悬浮迷你封面磁吸槽，避免长列表拖回页头。
+ * 判定原位元素（主封面或合集返回条）是否仍在顶栏下方的可视区域内。
+ * 滚出该阈值后自动切到顶栏下方悬浮磁吸胶囊，避免长列表拖回页头。
  */
 internal fun isInlineCoverVisibleInViewport(
     coverBounds: Rect?,
@@ -70,7 +77,48 @@ internal fun isInlineCoverVisibleInViewport(
 }
 
 /**
- * 统一解析拖拽手指根坐标是否命中封面落点（原位大封面或离屏悬浮迷你槽）。
+ * 统一解析拖拽手指根坐标是否命中顶栏动作槽或原位大封面：
+ * - 顶栏槽位严格限制在顶栏区域内（`pointerRoot.y <= viewportTopY + topBarSlopPx`），绝不抢占顶栏下方列表的向上自动滚动；
+ * - 原位大封面可见时仍支持直接把卡片拖到原位大封面上替换。
+ */
+internal fun resolveTopBarDropTarget(
+    pointerRoot: Offset,
+    viewportTopY: Float,
+    topBarCoverBounds: Rect?,
+    topBarExitBounds: Rect?,
+    topBarCancelBounds: Rect?,
+    isDragging: Boolean,
+    coverTargetKind: MangaDetailDropTarget,
+    exitEnabled: Boolean,
+    topBarSlopPx: Float,
+): MangaDetailDropTarget {
+    if (!isDragging) return MangaDetailDropTarget.NONE
+    // 严格隔离顶栏与下方滚动区：只有手指确实推入顶栏范围才判定命中顶栏按钮，防止向上滚列表被吸住。
+    if (viewportTopY > 0f && pointerRoot.y > viewportTopY + topBarSlopPx) {
+        return MangaDetailDropTarget.NONE
+    }
+    fun hitsTopBarSlot(bounds: Rect?): Boolean {
+        val rect = bounds ?: return false
+        val maxY = if (viewportTopY > 0f) viewportTopY + topBarSlopPx else rect.bottom + topBarSlopPx
+        return pointerRoot.x in (rect.left - topBarSlopPx)..(rect.right + topBarSlopPx) &&
+            pointerRoot.y in 0f..maxY
+    }
+    if (hitsTopBarSlot(topBarCancelBounds)) {
+        return MangaDetailDropTarget.CANCEL_DRAG
+    }
+    if (exitEnabled && hitsTopBarSlot(topBarExitBounds)) {
+        return MangaDetailDropTarget.EXIT_FOLDER
+    }
+    val isCoverTarget = coverTargetKind == MangaDetailDropTarget.WORK_COVER ||
+        coverTargetKind == MangaDetailDropTarget.FOLDER_COVER
+    if (isCoverTarget && hitsTopBarSlot(topBarCoverBounds)) {
+        return coverTargetKind
+    }
+    return MangaDetailDropTarget.NONE
+}
+
+/**
+ * 统一解析拖拽手指根坐标是否命中封面落点（优先顶栏区域内槽位，其次原位可见大封面）。
  */
 internal fun resolveCoverDropTarget(
     pointerRoot: Offset,
@@ -81,7 +129,9 @@ internal fun resolveCoverDropTarget(
     targetKind: MangaDetailDropTarget,
     slopPx: Float,
 ): MangaDetailDropTarget {
-    if (!isDraggingSingleItem || targetKind == MangaDetailDropTarget.NONE) {
+    if (!isDraggingSingleItem ||
+        (targetKind != MangaDetailDropTarget.WORK_COVER && targetKind != MangaDetailDropTarget.FOLDER_COVER)
+    ) {
         return MangaDetailDropTarget.NONE
     }
     val inlineVisible = isInlineCoverVisibleInViewport(inlineCoverBounds, viewportTopY)
@@ -95,8 +145,33 @@ internal fun resolveCoverDropTarget(
 }
 
 /**
- * 详情页拖拽落点协调器：让三列网格与列表模式共享同一套原位封面坐标、
- * 离屏顶部悬浮迷你磁吸槽与高亮反馈。
+ * 统一解析拖拽手指根坐标是否命中「移出合集回作者顶层」落点（原位返回条或离屏悬浮槽）。
+ */
+internal fun resolveExitFolderDropTarget(
+    pointerRoot: Offset,
+    inlineExitBounds: Rect?,
+    floatingExitBounds: Rect?,
+    viewportTopY: Float,
+    isDraggingForExit: Boolean,
+    exitEnabled: Boolean,
+    slopPx: Float,
+): MangaDetailDropTarget {
+    if (!isDraggingForExit || !exitEnabled) return MangaDetailDropTarget.NONE
+    val inlineVisible = isInlineCoverVisibleInViewport(inlineExitBounds, viewportTopY)
+    val activeBounds = if (inlineVisible) inlineExitBounds else floatingExitBounds
+    val rect = activeBounds ?: return MangaDetailDropTarget.NONE
+    return if (rect.inflate(slopPx).contains(pointerRoot)) {
+        MangaDetailDropTarget.EXIT_FOLDER
+    } else {
+        MangaDetailDropTarget.NONE
+    }
+}
+
+/**
+ * 详情页拖拽落点协调器：
+ * - 拖拽期间将顶栏原位变形为固定动作栏（设为封面 / 移出合集 / 取消），从拖起第 1 帧到松手槽位完全固定、
+ *   绝不晚到也不因滚回顶部而消失，且彻底让出顶栏下方区域给向上自动滚动；
+ * - 列表顶部原位大封面与合集返回条在可见时依然同步接受直接拖放。
  */
 @Stable
 class MangaDetailDropCoordinator {
@@ -106,35 +181,91 @@ class MangaDetailDropCoordinator {
     var floatingCoverBounds by mutableStateOf<Rect?>(null)
         private set
 
+    var inlineExitBounds by mutableStateOf<Rect?>(null)
+        private set
+
+    var floatingExitBounds by mutableStateOf<Rect?>(null)
+        private set
+
+    var floatingCancelBounds by mutableStateOf<Rect?>(null)
+        private set
+
     var viewportTopY by mutableFloatStateOf(0f)
         private set
 
     var isDraggingSingleItem by mutableStateOf(false)
         private set
 
+    var isDraggingForExit by mutableStateOf(false)
+        private set
+
+    var isDraggingForCancel by mutableStateOf(false)
+        private set
+
     var targetKind by mutableStateOf(MangaDetailDropTarget.WORK_COVER)
+        private set
+
+    var exitFolderEnabled by mutableStateOf(false)
         private set
 
     var activeTarget by mutableStateOf(MangaDetailDropTarget.NONE)
         private set
 
+    var activeInTopBar by mutableStateOf(false)
+        private set
+
     val isInlineCoverVisible: Boolean
         get() = isInlineCoverVisibleInViewport(inlineCoverBounds, viewportTopY)
 
-    val showFloatingCoverDock: Boolean
-        get() = isDraggingSingleItem && targetKind != MangaDetailDropTarget.NONE && !isInlineCoverVisible
+    val isInlineExitVisible: Boolean
+        get() = isInlineCoverVisibleInViewport(inlineExitBounds, viewportTopY)
+
+    /** 拖拽启动即显示固定顶栏动作栏，不再等位移/滚出屏幕才跳出或消失。 */
+    val showTopDragBar: Boolean
+        get() = isDraggingSingleItem || isDraggingForCancel
+
+    val showTopBarCoverSlot: Boolean
+        get() = isDraggingSingleItem &&
+            (targetKind == MangaDetailDropTarget.WORK_COVER || targetKind == MangaDetailDropTarget.FOLDER_COVER)
+
+    val showTopBarExitSlot: Boolean
+        get() = isDraggingForExit && exitFolderEnabled
+
+    val isTopBarCoverHighlighted: Boolean
+        get() = activeInTopBar && (
+            activeTarget == MangaDetailDropTarget.WORK_COVER ||
+                activeTarget == MangaDetailDropTarget.FOLDER_COVER
+            )
+
+    val isTopBarExitHighlighted: Boolean
+        get() = activeInTopBar && activeTarget == MangaDetailDropTarget.EXIT_FOLDER
+
+    val isTopBarCancelHighlighted: Boolean
+        get() = activeInTopBar && activeTarget == MangaDetailDropTarget.CANCEL_DRAG
 
     val isInlineCoverHighlighted: Boolean
-        get() = activeTarget != MangaDetailDropTarget.NONE && !showFloatingCoverDock
-
-    val isFloatingCoverHighlighted: Boolean
-        get() = activeTarget != MangaDetailDropTarget.NONE && showFloatingCoverDock
+        get() = !activeInTopBar && (
+            activeTarget == MangaDetailDropTarget.WORK_COVER ||
+                activeTarget == MangaDetailDropTarget.FOLDER_COVER
+            )
 
     val isInlineCoverDropAvailable: Boolean
-        get() = isDraggingSingleItem && targetKind != MangaDetailDropTarget.NONE && isInlineCoverVisible
+        get() = isDraggingSingleItem &&
+            (targetKind == MangaDetailDropTarget.WORK_COVER || targetKind == MangaDetailDropTarget.FOLDER_COVER) &&
+            isInlineCoverVisible
+
+    val isInlineExitDropAvailable: Boolean
+        get() = isDraggingForExit && exitFolderEnabled && isInlineExitVisible
+
+    val isInlineExitHighlighted: Boolean
+        get() = !activeInTopBar && activeTarget == MangaDetailDropTarget.EXIT_FOLDER
 
     fun updateTargetKind(kind: MangaDetailDropTarget) {
         targetKind = kind
+    }
+
+    fun updateExitFolderEnabled(enabled: Boolean) {
+        exitFolderEnabled = enabled
     }
 
     fun onViewportTopChanged(rootTopY: Float) {
@@ -165,23 +296,88 @@ class MangaDetailDropCoordinator {
         floatingCoverBounds = null
     }
 
+    fun onInlineExitPlaced(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) {
+            inlineExitBounds = null
+            return
+        }
+        inlineExitBounds = Rect(coordinates.positionInRoot(), coordinates.size.toSize())
+    }
+
+    fun clearInlineExitBounds() {
+        inlineExitBounds = null
+    }
+
+    fun onFloatingExitPlaced(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) {
+            floatingExitBounds = null
+            return
+        }
+        floatingExitBounds = Rect(coordinates.positionInRoot(), coordinates.size.toSize())
+    }
+
+    fun clearFloatingExitBounds() {
+        floatingExitBounds = null
+    }
+
+    fun onFloatingCancelPlaced(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) {
+            floatingCancelBounds = null
+            return
+        }
+        floatingCancelBounds = Rect(coordinates.positionInRoot(), coordinates.size.toSize())
+    }
+
+    fun clearFloatingCancelBounds() {
+        floatingCancelBounds = null
+    }
+
     fun updateDraggingSingleItem(dragging: Boolean) {
         isDraggingSingleItem = dragging
+        isDraggingForExit = dragging
+        isDraggingForCancel = dragging
         if (!dragging) {
             activeTarget = MangaDetailDropTarget.NONE
+            activeInTopBar = false
         }
     }
 
     fun hitTest(pointerRoot: Offset, slopPx: Float): MangaDetailDropTarget {
-        return resolveCoverDropTarget(
+        val topBarSlop = min(slopPx, 6f)
+        val topHit = resolveTopBarDropTarget(
             pointerRoot = pointerRoot,
-            inlineCoverBounds = inlineCoverBounds,
-            floatingCoverBounds = floatingCoverBounds,
             viewportTopY = viewportTopY,
-            isDraggingSingleItem = isDraggingSingleItem,
-            targetKind = targetKind,
-            slopPx = slopPx,
+            topBarCoverBounds = floatingCoverBounds,
+            topBarExitBounds = floatingExitBounds,
+            topBarCancelBounds = floatingCancelBounds,
+            isDragging = showTopDragBar,
+            coverTargetKind = targetKind,
+            exitEnabled = exitFolderEnabled,
+            topBarSlopPx = topBarSlop,
         )
+        if (topHit != MangaDetailDropTarget.NONE) {
+            activeInTopBar = true
+            return topHit
+        }
+        // 原位可见返回条与原位大封面仅在顶栏下方生效
+        if (isInlineExitVisible && exitFolderEnabled && isDraggingForExit) {
+            val rect = inlineExitBounds
+            if (rect != null && rect.inflate(slopPx).contains(pointerRoot)) {
+                activeInTopBar = false
+                return MangaDetailDropTarget.EXIT_FOLDER
+            }
+        }
+        if (isInlineCoverVisible && isDraggingSingleItem &&
+            (targetKind == MangaDetailDropTarget.WORK_COVER || targetKind == MangaDetailDropTarget.FOLDER_COVER)
+        ) {
+            val rect = inlineCoverBounds
+            if (rect != null && rect.inflate(slopPx).contains(pointerRoot)) {
+                activeInTopBar = false
+                return targetKind
+            }
+        }
+        activeInTopBar = false
+        return MangaDetailDropTarget.NONE
     }
 
     fun updateHover(pointerRoot: Offset, slopPx: Float): MangaDetailDropTarget {
@@ -192,111 +388,318 @@ class MangaDetailDropCoordinator {
 
     fun updateActiveTarget(target: MangaDetailDropTarget) {
         activeTarget = target
+        if (target == MangaDetailDropTarget.NONE) {
+            activeInTopBar = false
+        }
     }
 
     fun resetDrag() {
         isDraggingSingleItem = false
+        isDraggingForExit = false
+        isDraggingForCancel = false
         activeTarget = MangaDetailDropTarget.NONE
+        activeInTopBar = false
     }
 }
 
 /**
- * 顶部主封面滚出屏幕后，在顶栏下方按需浮出的迷你封面磁吸胶囊。
- * 平时完全不渲染、不占位；仅在单卡拖拽且原位封面离屏时平滑出现。
+ * 拖拽期间在顶栏自身区域原位变形出的固定动作栏：
+ * - 位置与高度严格贴合原 `MangaToolbar`，绝不覆盖下方列表、绝不干扰向上自动滚动；
+ * - 从拖起第 1 帧到松手按钮数量与顺序完全固定，绝不迟到、消失或左右跳位。
  */
 @Composable
-fun MangaDetailFloatingCoverDropDock(
+fun MangaDetailTopDragBar(
     visible: Boolean,
-    highlighted: Boolean,
+    showCoverSlot: Boolean,
+    coverHighlighted: Boolean,
     coverModel: Any?,
-    idleLabel: String,
-    activeLabel: String,
-    onPlaced: (LayoutCoordinates) -> Unit,
-    onDisposed: () -> Unit,
+    coverLabel: String,
+    onCoverPlaced: (LayoutCoordinates) -> Unit,
+    onCoverDisposed: () -> Unit,
+    showExitSlot: Boolean = false,
+    exitHighlighted: Boolean = false,
+    exitLabel: String = "",
+    onExitPlaced: ((LayoutCoordinates) -> Unit)? = null,
+    onExitDisposed: (() -> Unit)? = null,
+    cancelHighlighted: Boolean = false,
+    cancelLabel: String = "",
+    onCancelPlaced: ((LayoutCoordinates) -> Unit)? = null,
+    onCancelDisposed: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val scale = animateFloatAsState(
-        targetValue = if (highlighted) 1.06f else 1f,
-        animationSpec = tween(durationMillis = 140),
-        label = "floatingCoverDockScale",
-    )
-
+    val anyHighlighted = coverHighlighted || exitHighlighted || cancelHighlighted
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { -it / 2 },
-        exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { -it / 2 },
+        enter = fadeIn(tween(120)),
+        exit = fadeOut(tween(100)),
         modifier = modifier,
     ) {
-        DisposableEffect(Unit) {
-            onDispose { onDisposed() }
-        }
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = if (highlighted) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
-            },
-            contentColor = if (highlighted) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            border = BorderStroke(
-                width = if (highlighted) 2.dp else 1.dp,
-                color = if (highlighted) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant
-                },
-            ),
-            shadowElevation = if (highlighted) 10.dp else 6.dp,
-            tonalElevation = 6.dp,
-            modifier = Modifier
-                .graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
-                }
-                .onGloballyPositioned(onPlaced),
+            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.98f),
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Row(
-                modifier = Modifier.padding(start = 8.dp, top = 6.dp, end = 14.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
+            Box(modifier = Modifier.fillMaxSize()) {
+                Row(
                     modifier = Modifier
-                        .width(28.dp)
-                        .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .height(64.dp)
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AsyncImage(
-                        model = coverModel,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
-                        error = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
-                        modifier = Modifier.matchParentSize(),
-                    )
+                    if (showCoverSlot) {
+                        val scale = animateFloatAsState(
+                            targetValue = when {
+                                coverHighlighted -> 1.08f
+                                anyHighlighted -> 0.95f
+                                else -> 1f
+                            },
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "topBarCoverDropScale",
+                        )
+                        val alpha = animateFloatAsState(
+                            targetValue = if (anyHighlighted && !coverHighlighted) 0.45f else 1f,
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "topBarCoverDropAlpha",
+                        )
+                        DisposableEffect(Unit) {
+                            onDispose { onCoverDisposed() }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (coverHighlighted) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            contentColor = if (coverHighlighted) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            shadowElevation = if (coverHighlighted) 6.dp else 0.dp,
+                            border = BorderStroke(
+                                width = if (coverHighlighted) 2.dp else 1.dp,
+                                color = if (coverHighlighted) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = scale.value
+                                    scaleY = scale.value
+                                    this.alpha = alpha.value
+                                }
+                                .onGloballyPositioned(onCoverPlaced),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 6.dp, top = 5.dp, end = 14.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(20.dp)
+                                        .aspectRatio(2f / 3f)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                ) {
+                                    AsyncImage(
+                                        model = coverModel,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        error = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        modifier = Modifier.matchParentSize(),
+                                    )
+                                }
+                                Text(
+                                    text = coverLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (coverHighlighted) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (showExitSlot) {
+                        val exitScale = animateFloatAsState(
+                            targetValue = when {
+                                exitHighlighted -> 1.08f
+                                anyHighlighted -> 0.95f
+                                else -> 1f
+                            },
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "topBarExitDropScale",
+                        )
+                        val exitAlpha = animateFloatAsState(
+                            targetValue = if (anyHighlighted && !exitHighlighted) 0.45f else 1f,
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "topBarExitDropAlpha",
+                        )
+                        if (onExitDisposed != null) {
+                            DisposableEffect(Unit) {
+                                onDispose { onExitDisposed() }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (exitHighlighted) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            contentColor = if (exitHighlighted) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            shadowElevation = if (exitHighlighted) 6.dp else 0.dp,
+                            border = BorderStroke(
+                                width = if (exitHighlighted) 2.dp else 1.dp,
+                                color = if (exitHighlighted) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = exitScale.value
+                                    scaleY = exitScale.value
+                                    alpha = exitAlpha.value
+                                }
+                                .then(
+                                    if (onExitPlaced != null) {
+                                        Modifier.onGloballyPositioned(onExitPlaced)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (exitHighlighted) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                Text(
+                                    text = exitLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (exitHighlighted) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (cancelLabel.isNotBlank()) {
+                        val cancelScale = animateFloatAsState(
+                            targetValue = when {
+                                cancelHighlighted -> 1.08f
+                                anyHighlighted -> 0.95f
+                                else -> 1f
+                            },
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "topBarCancelDropScale",
+                        )
+                        val cancelAlpha = animateFloatAsState(
+                            targetValue = if (anyHighlighted && !cancelHighlighted) 0.45f else 1f,
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "topBarCancelDropAlpha",
+                        )
+                        if (onCancelDisposed != null) {
+                            DisposableEffect(Unit) {
+                                onDispose { onCancelDisposed() }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (cancelHighlighted) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            contentColor = if (cancelHighlighted) {
+                                MaterialTheme.colorScheme.onError
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            shadowElevation = if (cancelHighlighted) 6.dp else 0.dp,
+                            border = BorderStroke(
+                                width = if (cancelHighlighted) 2.dp else 1.dp,
+                                color = if (cancelHighlighted) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = cancelScale.value
+                                    scaleY = cancelScale.value
+                                    alpha = cancelAlpha.value
+                                }
+                                .then(
+                                    if (onCancelPlaced != null) {
+                                        Modifier.onGloballyPositioned(onCancelPlaced)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (cancelHighlighted) {
+                                        MaterialTheme.colorScheme.onError
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                                Text(
+                                    text = cancelLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (cancelHighlighted) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
-                Icon(
-                    imageVector = Icons.Outlined.PhotoLibrary,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = if (highlighted) {
-                        MaterialTheme.colorScheme.primary
+                HorizontalDivider(
+                    color = if (cancelHighlighted) {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     },
-                )
-                Text(
-                    text = if (highlighted) activeLabel else idleLabel,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
         }

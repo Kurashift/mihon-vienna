@@ -8,8 +8,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -31,19 +31,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import eu.kanade.tachiyomi.ui.manga.ChapterList
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val AutoScrollEdgeBand: Dp = 96.dp
-private val AutoScrollMaxSpeed: Dp = 12.dp
+private val AutoScrollEdgeBand: Dp = 112.dp
 private val HitSlop: Dp = 6.dp
-private const val AUTO_SCROLL_FRAME_MILLIS = 16L
+private const val AUTO_SCROLL_MIN_DP_PER_SEC = 140f
+private const val AUTO_SCROLL_MAX_BASE_DP_PER_SEC = 1400f
+private const val AUTO_SCROLL_CRUISE_EDGE_RATIO = 0.72f
+private const val AUTO_SCROLL_CRUISE_DELAY_SEC = 0.55f
+private const val AUTO_SCROLL_CRUISE_RAMP_SEC = 0.85f
+private const val AUTO_SCROLL_CRUISE_MAX_MULT = 1.95f
+private const val AUTO_SCROLL_DWELL_PAUSE_DP_PER_SEC = 320f
+private const val AUTO_SCROLL_SWAP_PAUSE_DP_PER_SEC = 950f
+private val CANCEL_TRAVEL_THRESHOLD: Dp = 140.dp
 
 /**
  * Natural frequency of the glide that carries a displaced card into its new cell, in rad/s.
@@ -63,10 +68,10 @@ private const val SETTLE_VELOCITY_EPSILON_PX = 12f
 
 /**
  * How far past the halfway mark the dragged card has to travel before an immediately reversed
- * swap is honoured. Without it a finger resting on the seam between two cells makes the pair
- * trade places on every frame.
+ * swap is honoured. Kept light (0.15) so pushing a card back into an edge column (e.g. col 3)
+ * still has a wide, natural swap band outside the center folder bullseye.
  */
-private const val SWAP_REVERSAL_HYSTERESIS_FRACTION = 0.35f
+internal const val SWAP_REVERSAL_HYSTERESIS_FRACTION = 0.15f
 
 /**
  * Shortest gap between two swaps, in milliseconds. One frame at most: enough to stop a pointer
@@ -77,6 +82,30 @@ private const val SWAP_THROTTLE_MILLIS = 16L
 
 /** 松手时把顺序对齐到落点，最多走几格。正常只差一格，留点余量免得几何缺失时空转。 */
 private const val SNAP_STEP_LIMIT = 8
+
+/** 单篇卡片中心靶心内缩比例（四边各缩 22%，中间 56% 靶心舒适好停稳，外圈 22% 留作接缝换位带）。 */
+internal const val FOLDER_CENTER_INSET_FRACTION = 0.22f
+
+/** 已经锁定「移入/新建合集」后的出圈滞回内缩比例（四边仅缩 10%，即 80% 区域内轻微手抖不脱锁）。 */
+internal const val FOLDER_LOCKED_HOLD_INSET_FRACTION = 0.10f
+
+/** 停在已有合集卡片正中靶心触发吸附移入的时长（毫秒）。 */
+internal const val FOLDER_ABSORB_DWELL_MILLIS = 280f
+
+/** 停在另一张单篇卡片正中靶心触发叠放新建合集的时长（毫秒）。 */
+internal const val FOLDER_CREATE_DWELL_MILLIS = 380f
+
+/** 手指正以 >= 该向心速度（dp/s）朝目标卡片中心移动时，穿越缝隙与近侧边缘绝不让目标卡片提前逃跑。 */
+internal const val FOLDER_INWARD_APPROACH_DP_PER_SEC = 35f
+
+/** 手指正沿背离目标、退回原槽方向移动时的保护阈值（dp/s）：退回途中绝不反手把目标卡挤向原槽。 */
+internal const val FOLDER_RETREAT_GUARD_DP_PER_SEC = -15f
+
+/** 在近侧边缘接缝停稳后触发换位的驻留时长（毫秒）。 */
+internal const val FOLDER_NEAR_RIM_PARK_MILLIS = 150f
+
+/** 快速掠过卡片中心时的速度阈值（dp/s）：高于此速度视为路过不蓄力，低于此速度连续蓄力绝不因微调清零。 */
+private const val FOLDER_CENTER_FAST_PASS_DP_PER_SEC = 380f
 
 /**
  * Cap on how many cell rectangles are tracked at once.
@@ -107,14 +136,63 @@ class ChapterGridDragState(
     private val onDraggingActiveChanged: (Boolean) -> Unit = {},
     private val onExternalDropChanged: (MangaDetailDropTarget) -> Unit = {},
     private val onExternalDropCommit: (Long, MangaDetailDropTarget) -> Unit = { _, _ -> },
+    private val isFolderCenterInteractEnabled: () -> Boolean = { false },
+    private val isFolderItem: (Long) -> Boolean = { false },
+    private val onFolderDwellLocked: () -> Unit = {},
+    private val onAbsorbIntoFolderCommit: (Long, Long) -> Unit = { _, _ -> },
+    private val onStackCreateFolderCommit: (Long, Long) -> Unit = { _, _ -> },
+    private val onTravelledForCancelChanged: (Boolean) -> Unit = {},
+    private val onDragCancelled: (Int, Int) -> Unit = { _, _ -> },
 ) {
     var draggingId by mutableStateOf<Long?>(null)
         private set
 
+    /** 松手后正在弹性回弹归位的卡片 ID：回弹动画结束前持续保持 zIndex=1f，绝不钻到邻居卡片下面。 */
+    var settlingDraggedId by mutableStateOf<Long?>(null)
+        private set
+
     val isDragging: Boolean get() = draggingId != null
 
-    /** 当前拖拽是否悬浮在外部非排序落点（如顶部主封面/合集封面）。 */
+    /** 当前拖拽是否悬浮在外部非排序落点（如顶栏设为封面/移出合集/取消，或原位封面/返回条）。 */
     var activeExternalDrop by mutableStateOf(MangaDetailDropTarget.NONE)
+        private set
+
+    /** 单篇停在已有合集中心锁定后的目标合集代表 ID。 */
+    var absorbingTargetId by mutableStateOf<Long?>(null)
+        private set
+
+    /** 单篇停在另一单篇中心锁定后的目标单篇 ID。 */
+    var creatingFolderTargetId by mutableStateOf<Long?>(null)
+        private set
+
+    /** 正在中心靶心蓄力的目标卡片 ID（用于预备描边与进度条）。 */
+    var dwellCandidateId by mutableStateOf<Long?>(null)
+        private set
+
+    /** 当前中心靶心蓄力进度（0f..1f），供目标卡片展示克制的底部细进度条。 */
+    var dwellProgress by mutableFloatStateOf(0f)
+        private set
+
+    private var dwellElapsedMillis = 0f
+    private var nearRimTargetSlot = -1
+    private var nearRimElapsedMillis = 0f
+    private var recentlyUnlockedTargetId: Long? = null
+    private var settlingDraggedSlot = -1
+    private var pointerVelocityPxPerSec = Offset.Zero
+    private var lastMoveNanos = 0L
+    private var edgeHoldSeconds = 0f
+    private var autoScrollEdgeBandPx = 0f
+    private var densityScale = 1f
+    private var cancelTravelThresholdPx = 0f
+    private var topScrollInsetPx = 0f
+    private var bottomScrollInsetPx = 0f
+    private var pressStartListIndex = 0
+    private var pressStartListOffset = 0
+    private var notifiedTravelledForCancel = false
+    private var cancelledDuringCommit = false
+
+    /** 双指滑动或原生惯性滑行期间为 true：主指卡片静默悬浮，不误触发换位和合集吸附。 */
+    var isExternalScrolling: Boolean = false
         private set
 
     /** Cell rectangles in root coordinates, keyed by slot. Only visible cells are registered. */
@@ -179,6 +257,27 @@ class ChapterGridDragState(
         }
     }
 
+    fun updateScrollInsets(topInsetPx: Float, bottomInsetPx: Float) {
+        topScrollInsetPx = topInsetPx.coerceAtLeast(0f)
+        bottomScrollInsetPx = bottomInsetPx.coerceAtLeast(0f)
+    }
+
+    internal fun updateScrollMetrics(edgeBandPx: Float, density: Float, cancelThresholdPx: Float) {
+        autoScrollEdgeBandPx = edgeBandPx
+        densityScale = density.coerceAtLeast(0.5f)
+        cancelTravelThresholdPx = cancelThresholdPx
+    }
+
+    fun updateExternalScrolling(scrolling: Boolean) {
+        if (isExternalScrolling == scrolling) return
+        isExternalScrolling = scrolling
+        if (scrolling) {
+            clearFolderDwell()
+            clearNearRimGrace()
+            edgeHoldSeconds = 0f
+        }
+    }
+
     fun onSlotPlaced(slot: Int, coordinates: LayoutCoordinates) {
         val rect = Rect(coordinates.positionInRoot(), coordinates.size.toSize())
         slotBounds[slot] = rect
@@ -227,10 +326,23 @@ class ChapterGridDragState(
         hitSlopPx = slopPx
         movedAfterLongPress = false
         orderChanged = false
+        cancelledDuringCommit = false
+        settlingDraggedId = null
+        settlingDraggedSlot = -1
+        pointerVelocityPxPerSec = Offset.Zero
+        lastMoveNanos = System.nanoTime()
+        pressStartListIndex = listState.firstVisibleItemIndex
+        pressStartListOffset = listState.firstVisibleItemScrollOffset
+        notifiedTravelledForCancel = false
+        onTravelledForCancelChanged(false)
+        edgeHoldSeconds = 0f
         pressSnapshot = items.toList()
         pressOrder = pressSnapshot.map { it.id }
         activeExternalDrop = MangaDetailDropTarget.NONE
         onExternalDropChanged(MangaDetailDropTarget.NONE)
+        clearFolderDwell()
+        clearNearRimGrace()
+        recentlyUnlockedTargetId = null
         settleShift.clear()
         settleVelocity.clear()
         lastSwapFrom = -1
@@ -241,28 +353,49 @@ class ChapterGridDragState(
     }
 
     fun endDrag() {
+        var nextSettlingId: Long? = null
+        var nextSettlingSlot = -1
         draggingId?.let { id ->
             val slot = items.indexOfFirst { it.id == id }
-            // 卡片此刻画在手指下，离它落定的格子还差一段。把这段距离交给挤开用的那条弹簧，
-            // 松手就有了柔和落位，也免得跟手位移和挤开位移两套时钟叠在一起打架。
-            val remaining = offsetFor(id)
-            if (remaining == Offset.Zero) {
-                settleShift.remove(slot)
+            if (!cancelledDuringCommit && slotBounds[slot]?.let(::isVisible) == true) {
+                // 卡片此刻画在手指下，离它落定的格子还差一段。把这段距离交给挤开用的那条弹簧，
+                // 松手就有了柔和落位，也免得跟手位移和挤开位移两套时钟叠在一起打架。
+                val remaining = offsetFor(id)
+                if (remaining == Offset.Zero) {
+                    settleShift.remove(slot)
+                } else {
+                    settleShift[slot] = remaining
+                    nextSettlingId = id
+                    nextSettlingSlot = slot
+                }
             } else {
-                settleShift[slot] = remaining
+                settleShift.remove(slot)
             }
             settleVelocity.remove(slot)
         }
+        settlingDraggedId = nextSettlingId
+        settlingDraggedSlot = nextSettlingSlot
         draggingId = null
         pressedId = null
         grabOffset = Offset.Zero
+        pointerVelocityPxPerSec = Offset.Zero
         val wasMoved = movedAfterLongPress
         movedAfterLongPress = false
         orderChanged = false
+        cancelledDuringCommit = false
+        edgeHoldSeconds = 0f
+        isExternalScrolling = false
+        if (notifiedTravelledForCancel) {
+            notifiedTravelledForCancel = false
+            onTravelledForCancelChanged(false)
+        }
         if (activeExternalDrop != MangaDetailDropTarget.NONE) {
             activeExternalDrop = MangaDetailDropTarget.NONE
             onExternalDropChanged(MangaDetailDropTarget.NONE)
         }
+        clearFolderDwell()
+        clearNearRimGrace()
+        recentlyUnlockedTargetId = null
         if (wasMoved) {
             onDraggingActiveChanged(false)
         }
@@ -327,6 +460,167 @@ class ChapterGridDragState(
         settleSignal.trySend(Unit)
     }
 
+    private fun clearFolderDwell() {
+        absorbingTargetId = null
+        creatingFolderTargetId = null
+        dwellCandidateId = null
+        dwellElapsedMillis = 0f
+        dwellProgress = 0f
+    }
+
+    private fun clearNearRimGrace() {
+        nearRimTargetSlot = -1
+        nearRimElapsedMillis = 0f
+    }
+
+    /**
+     * 中心靶心蓄力 + 向心速度防逃跑判定：返回 true 表示当前应暂缓挤开换位。
+     * - 指针正朝目标卡片中心移动穿越近侧 22% 边缘带（向心速度 >= 35 dp/s）：目标卡片绝不逃跑；
+     * - 在近侧边缘接缝停稳 >= 150ms 或越过目标中心进入远侧/缝隙：立即平滑换位；
+     * - 进入中心 56% 靶心且非高速飞掠（<= 380 dp/s）：连续蓄力并输出 0..1 进度条（不再因高分屏微小抖动清零），
+     *   满 280ms（已有合集）/ 380ms（单篇叠放）锁定并触发震动。
+     */
+    private fun evaluateFolderDwell(elapsedMillis: Float): Boolean {
+        val dragId = draggingId ?: return false
+        if (!isFolderCenterInteractEnabled() || isFolderItem(dragId)) {
+            clearFolderDwell()
+            clearNearRimGrace()
+            recentlyUnlockedTargetId = null
+            return false
+        }
+        val dragCenter = pointerRoot - grabOffset
+        val speedDpPerSec = pointerVelocityPxPerSec.getDistance() / densityScale
+
+        // 1) 已锁定目标享更宽的 80% 出圈滞回区，防止松手前轻微偏斜就脱锁或反挤目标卡片
+        val lockedId = absorbingTargetId ?: creatingFolderTargetId
+        if (lockedId != null) {
+            val holdSlot = gridCenterZoneSlot(
+                point = dragCenter,
+                bounds = slotBounds,
+                insetFraction = FOLDER_LOCKED_HOLD_INSET_FRACTION,
+                isVisible = ::isVisible,
+            )
+            if (holdSlot != null && items.getOrNull(holdSlot)?.id == lockedId) {
+                clearNearRimGrace()
+                dwellProgress = 1f
+                return true
+            }
+            // 刚从已锁定卡片退出：记住该目标，若只是往原槽方向偏出，绝不把该目标卡反推回原槽
+            recentlyUnlockedTargetId = lockedId
+        }
+
+        val slot = gridCenterZoneSlot(
+            point = dragCenter,
+            bounds = slotBounds,
+            insetFraction = FOLDER_CENTER_INSET_FRACTION,
+            isVisible = ::isVisible,
+        )
+        if (slot != null) {
+            clearNearRimGrace()
+            val targetId = items.getOrNull(slot)?.id
+            if (targetId == null || targetId == dragId) {
+                clearFolderDwell()
+                return false
+            }
+            if (recentlyUnlockedTargetId != targetId) {
+                recentlyUnlockedTargetId = null
+            }
+            if (absorbingTargetId == targetId || creatingFolderTargetId == targetId) {
+                dwellProgress = 1f
+                return true
+            }
+            if (dwellCandidateId != targetId) {
+                dwellCandidateId = targetId
+                dwellElapsedMillis = 0f
+                dwellProgress = 0f
+                absorbingTargetId = null
+                creatingFolderTargetId = null
+            }
+            val threshold = if (isFolderItem(targetId)) {
+                FOLDER_ABSORB_DWELL_MILLIS
+            } else {
+                FOLDER_CREATE_DWELL_MILLIS
+            }
+            if (speedDpPerSec <= FOLDER_CENTER_FAST_PASS_DP_PER_SEC) {
+                dwellElapsedMillis += elapsedMillis
+                dwellProgress = (dwellElapsedMillis / threshold).coerceIn(0f, 1f)
+                if (dwellElapsedMillis >= threshold) {
+                    if (isFolderItem(targetId)) {
+                        absorbingTargetId = targetId
+                        creatingFolderTargetId = null
+                    } else {
+                        creatingFolderTargetId = targetId
+                        absorbingTargetId = null
+                    }
+                    recentlyUnlockedTargetId = null
+                    dwellProgress = 1f
+                    onFolderDwellLocked()
+                }
+            } else {
+                // 高速划过卡片正中时不锁合集，轻微回退进度让快拖顺滑穿过
+                dwellElapsedMillis = (dwellElapsedMillis - elapsedMillis * 2f).coerceAtLeast(0f)
+                dwellProgress = (dwellElapsedMillis / threshold).coerceIn(0f, 1f)
+            }
+            return true
+        }
+
+        clearFolderDwell()
+        val fromSlot = items.indexOfFirst { it.id == dragId }
+        val fromCenter = slotBounds[fromSlot]?.center
+        val targetSlot = slotAt(dragCenter, hitSlopPx)
+        val targetRect = targetSlot?.let { slotBounds[it] }
+        val targetId = targetSlot?.let { items.getOrNull(it)?.id }
+        if (targetId == null || targetId == dragId) {
+            recentlyUnlockedTargetId = null
+            clearNearRimGrace()
+            return false
+        }
+        if (recentlyUnlockedTargetId != null && recentlyUnlockedTargetId != targetId) {
+            recentlyUnlockedTargetId = null
+        }
+        if (
+            fromCenter != null &&
+            targetSlot != fromSlot &&
+            targetRect != null &&
+            isApproachingTargetNearRim(dragCenter, fromCenter, targetRect, hitSlopPx)
+        ) {
+            if (nearRimTargetSlot != targetSlot) {
+                nearRimTargetSlot = targetSlot
+                nearRimElapsedMillis = 0f
+            }
+            // 刚从该卡片的锁定态向原槽侧偏出：禁止在近侧边缘把该卡片反挤到原槽
+            if (recentlyUnlockedTargetId == targetId) {
+                nearRimElapsedMillis = 0f
+                return true
+            }
+            val inwardSpeedDpPerSec = computeInwardSpeedDpPerSec(
+                velocityPxPerSec = pointerVelocityPxPerSec,
+                fromCenter = fromCenter,
+                targetCenter = targetRect.center,
+                density = densityScale,
+            )
+            if (
+                inwardSpeedDpPerSec >= FOLDER_INWARD_APPROACH_DP_PER_SEC ||
+                inwardSpeedDpPerSec <= FOLDER_RETREAT_GUARD_DP_PER_SEC
+            ) {
+                // 正朝目标卡正中推进（防逃跑），或正往原槽方向退回（防反挤）——均保持目标卡原地不动
+                nearRimElapsedMillis = 0f
+                return true
+            }
+            nearRimElapsedMillis += elapsedMillis
+            if (nearRimElapsedMillis < FOLDER_NEAR_RIM_PARK_MILLIS) {
+                return true
+            }
+        } else {
+            // 越过目标中心进入远侧：解除刚解锁保护，立即平滑换位
+            if (recentlyUnlockedTargetId == targetId) {
+                recentlyUnlockedTargetId = null
+            }
+            clearNearRimGrace()
+        }
+        return false
+    }
+
     private fun evaluateExternalDrop(): MangaDetailDropTarget {
         val drop = resolveExternalDrop(pointerRoot)
         if (drop != activeExternalDrop) {
@@ -351,15 +645,49 @@ class ChapterGridDragState(
      * 防，所以这里强制补上这一格。
      */
     fun commit() {
+        val dragId = draggingId
         val drop = evaluateExternalDrop()
-        if (drop != MangaDetailDropTarget.NONE) {
+        if (drop == MangaDetailDropTarget.CANCEL_DRAG) {
+            cancelledDuringCommit = true
             restorePressOrder()
-            draggingId?.let { onExternalDropCommit(it, drop) }
+            clearFolderDwell()
+            clearNearRimGrace()
+            onDragCancelled(pressStartListIndex, pressStartListOffset)
             return
         }
-        var guard = 0
-        while (guard++ < SNAP_STEP_LIMIT && moveToTargetAtPointer(force = true)) {
-            // 一次只走一格，追上落点为止。
+        if (drop != MangaDetailDropTarget.NONE) {
+            restorePressOrder()
+            clearFolderDwell()
+            clearNearRimGrace()
+            dragId?.let { onExternalDropCommit(it, drop) }
+            return
+        }
+        val absorbTarget = absorbingTargetId
+        if (dragId != null && absorbTarget != null) {
+            restorePressOrder()
+            clearFolderDwell()
+            clearNearRimGrace()
+            onAbsorbIntoFolderCommit(dragId, absorbTarget)
+            return
+        }
+        val createTarget = creatingFolderTargetId
+        if (dragId != null && createTarget != null) {
+            restorePressOrder()
+            clearFolderDwell()
+            clearNearRimGrace()
+            onStackCreateFolderCommit(dragId, createTarget)
+            return
+        }
+        // 严格所见即所得（WYSIWYG）：若手指正压在一张尚未挤开、也未锁定合并态的卡片上松手，
+        // 绝不背着用户强行补一次换位——视觉上没挤开就安静弹回当前可见空位（或原位）。
+        val hoveringUnmovedCard = dwellCandidateId != null || nearRimTargetSlot >= 0
+        clearFolderDwell()
+        clearNearRimGrace()
+        if (!hoveringUnmovedCard && !isExternalScrolling) {
+            var guard = 0
+            while (guard++ < SNAP_STEP_LIMIT && moveToTargetAtPointer(force = true)) {
+                // 一次只走一格，追上落点为止。
+            }
         }
         // 对齐之后和按下时的顺序比：拖出去又拖回来等于没改，不必提交，排序方式也就不会跟着
         // 变成「手动」。
@@ -407,7 +735,19 @@ class ChapterGridDragState(
     }
 
     fun onDragMove(local: Offset) {
-        pointerRoot = toRoot(local)
+        val nextRoot = toRoot(local)
+        val nowNanos = System.nanoTime()
+        if (lastMoveNanos > 0L) {
+            val dtSec = (nowNanos - lastMoveNanos) / 1_000_000_000f
+            if (dtSec in 0.002f..0.15f) {
+                val instantV = (nextRoot - pointerRoot) / dtSec
+                pointerVelocityPxPerSec = pointerVelocityPxPerSec * 0.45f + instantV * 0.55f
+            } else if (dtSec > 0.15f) {
+                pointerVelocityPxPerSec = Offset.Zero
+            }
+        }
+        lastMoveNanos = nowNanos
+        pointerRoot = nextRoot
         val wasMoved = movedAfterLongPress
         movedAfterLongPress = movedAfterLongPress ||
             (pointerRoot - dragStartRoot).getDistance() > dragSlopPx
@@ -417,32 +757,83 @@ class ChapterGridDragState(
         if (draggingId == null && pressedId != null) settleSignal.trySend(Unit)
         draggingId = pressedId
         if (movedAfterLongPress) {
+            updateTravelledForCancel()
+            if (isExternalScrolling) return
             val drop = evaluateExternalDrop()
             if (drop != MangaDetailDropTarget.NONE) {
+                clearFolderDwell()
+                clearNearRimGrace()
                 restorePressOrder()
-            } else {
+            } else if (!evaluateFolderDwell(0f)) {
                 moveToTargetAtPointer()
             }
         }
     }
 
-    /**
-     * Nudges the list while the dragged card is held near an edge. Returns the scroll distance
-     * that was actually consumed.
-     */
-    suspend fun autoScroll(edgeBand: Float, maxSpeed: Float): Float {
-        if (!movedAfterLongPress || activeExternalDrop != MangaDetailDropTarget.NONE) return 0f
-        val top = listTopLeft.y
-        val bottom = top + listHeight
-        val band = min(edgeBand, listHeight / 3f)
-        if (band <= 0f) return 0f
-        val y = pointerRoot.y
-        val ratio = when {
-            y < top + band -> ((y - (top + band)) / band).coerceIn(-1f, 0f)
-            y > bottom - band -> ((y - (bottom - band)) / band).coerceIn(0f, 1f)
-            else -> return 0f
+    private fun updateTravelledForCancel() {
+        if (notifiedTravelledForCancel || !movedAfterLongPress) return
+        val scrolled = abs(listState.firstVisibleItemIndex - pressStartListIndex) >= 1
+        val movedFar = cancelTravelThresholdPx > 0f &&
+            (pointerRoot - dragStartRoot).getDistance() >= cancelTravelThresholdPx
+        if (orderChanged || scrolled || movedFar) {
+            notifiedTravelledForCancel = true
+            onTravelledForCancelChanged(true)
         }
-        return listState.dispatchRawDelta(ratio * maxSpeed)
+    }
+
+    /**
+     * 锁屏幕刷新率（120Hz/144Hz）的渐进巡航单指边缘自动滚动，返回本帧速度（dp/s，正向下负向上）。
+     * 顶部触发带自动避开顶栏，底部触发带自动避开导航栏；贴边持续保持 > 0.55s 后柔顺提速至高速巡航。
+     */
+    private fun stepAutoScroll(elapsedMillis: Float): Float {
+        if (
+            elapsedMillis <= 0f ||
+            !movedAfterLongPress ||
+            isExternalScrolling ||
+            activeExternalDrop != MangaDetailDropTarget.NONE ||
+            absorbingTargetId != null ||
+            creatingFolderTargetId != null ||
+            autoScrollEdgeBandPx <= 0f
+        ) {
+            edgeHoldSeconds = 0f
+            return 0f
+        }
+        val usableTop = listTopLeft.y + topScrollInsetPx
+        val usableBottom = listTopLeft.y + listHeight - bottomScrollInsetPx
+        val usableHeight = usableBottom - usableTop
+        if (usableHeight <= 0f) {
+            edgeHoldSeconds = 0f
+            return 0f
+        }
+        val band = min(autoScrollEdgeBandPx, usableHeight / 3.2f)
+        if (band <= 0f) {
+            edgeHoldSeconds = 0f
+            return 0f
+        }
+        val y = pointerRoot.y
+        val signedRatio = when {
+            y < usableTop + band -> -((usableTop + band - y) / band).coerceIn(0f, 1f)
+            y > usableBottom - band -> ((y - (usableBottom - band)) / band).coerceIn(0f, 1f)
+            else -> {
+                edgeHoldSeconds = 0f
+                return 0f
+            }
+        }
+        val absRatio = abs(signedRatio)
+        val dtSec = elapsedMillis / 1_000f
+        if (absRatio >= AUTO_SCROLL_CRUISE_EDGE_RATIO) {
+            edgeHoldSeconds =
+                (edgeHoldSeconds + dtSec).coerceAtMost(AUTO_SCROLL_CRUISE_DELAY_SEC + AUTO_SCROLL_CRUISE_RAMP_SEC)
+        } else {
+            edgeHoldSeconds = (edgeHoldSeconds - dtSec * 3f).coerceAtLeast(0f)
+        }
+        val speedDpPerSec = computeAutoScrollSpeedDpPerSec(absRatio, edgeHoldSeconds)
+        val signedDpPerSec = if (signedRatio < 0f) -speedDpPerSec else speedDpPerSec
+        val deltaPx = signedDpPerSec * densityScale * dtSec
+        if (deltaPx != 0f) {
+            listState.dispatchRawDelta(deltaPx)
+        }
+        return signedDpPerSec
     }
 
     fun moveToTargetAtPointer(force: Boolean = false): Boolean {
@@ -567,17 +958,41 @@ class ChapterGridDragState(
         var lastNanos = 0L
         while (isDragging || settleShift.isNotEmpty()) {
             withFrameNanos { nanos ->
+                var frameElapsed = 0f
                 if (lastNanos != 0L) {
                     val elapsedMillis = (nanos - lastNanos) / 1_000_000f
-                    if (elapsedMillis > 0f) advanceSettle(elapsedMillis)
+                    if (elapsedMillis > 0f) {
+                        frameElapsed = elapsedMillis.coerceAtMost(SETTLE_MAX_STEP_MILLIS)
+                        advanceSettle(elapsedMillis)
+                    }
                 }
                 lastNanos = nanos
                 if (isDragging && movedAfterLongPress) {
-                    val drop = evaluateExternalDrop()
-                    if (drop != MangaDetailDropTarget.NONE) {
-                        restorePressOrder()
-                    } else {
-                        moveToTargetAtPointer()
+                    val idleSinceMoveMs = (System.nanoTime() - lastMoveNanos) / 1_000_000f
+                    if (idleSinceMoveMs > 40f && pointerVelocityPxPerSec != Offset.Zero) {
+                        pointerVelocityPxPerSec = pointerVelocityPxPerSec * 0.6f
+                        if (pointerVelocityPxPerSec.getDistance() < 12f) {
+                            pointerVelocityPxPerSec = Offset.Zero
+                        }
+                    }
+                    updateTravelledForCancel()
+                    val autoScrollSpeed = stepAutoScroll(frameElapsed)
+                    if (!isExternalScrolling) {
+                        val drop = evaluateExternalDrop()
+                        if (drop != MangaDetailDropTarget.NONE) {
+                            clearFolderDwell()
+                            clearNearRimGrace()
+                            restorePressOrder()
+                        } else if (abs(autoScrollSpeed) > AUTO_SCROLL_SWAP_PAUSE_DP_PER_SEC) {
+                            clearFolderDwell()
+                            clearNearRimGrace()
+                        } else if (abs(autoScrollSpeed) > AUTO_SCROLL_DWELL_PAUSE_DP_PER_SEC) {
+                            clearFolderDwell()
+                            clearNearRimGrace()
+                            moveToTargetAtPointer()
+                        } else if (!evaluateFolderDwell(frameElapsed)) {
+                            moveToTargetAtPointer()
+                        }
                     }
                 }
             }
@@ -599,6 +1014,14 @@ class ChapterGridDragState(
         arrived.forEach {
             settleShift.remove(it)
             settleVelocity.remove(it)
+            if (it == settlingDraggedSlot) {
+                settlingDraggedId = null
+                settlingDraggedSlot = -1
+            }
+        }
+        if (settleShift.isEmpty() && settlingDraggedId != null) {
+            settlingDraggedId = null
+            settlingDraggedSlot = -1
         }
     }
 
@@ -838,6 +1261,92 @@ internal fun gridLatticeSlot(
     return row * columns + column
 }
 
+/**
+ * 判断 [point] 是否落在某个可见卡片的内缩中心热区（四边各缩 [insetFraction]）内。
+ * 中心热区用于识别「移入合集 / 两卡叠放新建合集」，与外围边缘快速换位解耦。
+ */
+internal fun gridCenterZoneSlot(
+    point: Offset,
+    bounds: Map<Int, Rect>,
+    insetFraction: Float,
+    isVisible: (Rect) -> Boolean,
+): Int? {
+    var bestSlot: Int? = null
+    var bestDistance = Float.MAX_VALUE
+    for ((index, rect) in bounds) {
+        if (!isVisible(rect)) continue
+        val dx = rect.width * insetFraction
+        val dy = rect.height * insetFraction
+        if (point.x in (rect.left + dx)..(rect.right - dx) &&
+            point.y in (rect.top + dy)..(rect.bottom - dy)
+        ) {
+            val d = (rect.center - point).getDistance()
+            if (d < bestDistance) {
+                bestDistance = d
+                bestSlot = index
+            }
+        }
+    }
+    return bestSlot
+}
+
+/**
+ * 判断 [point] 是否正处于 [targetRect]（含 [slopPx] 列间缝隙缓冲）面向 [fromCenter] 的「近侧边缘」内。
+ * 与 `slotAt` 使用完全一致的 [slopPx] 外扩，消除列间 `4dp` 缝隙里“还没碰到目标卡边沿就被提前挤走”的漏网区间。
+ */
+internal fun isApproachingTargetNearRim(
+    point: Offset,
+    fromCenter: Offset,
+    targetRect: Rect,
+    slopPx: Float = 0f,
+): Boolean {
+    if (!targetRect.inflate(slopPx).contains(point)) return false
+    val axisX = targetRect.center.x - fromCenter.x
+    val axisY = targetRect.center.y - fromCenter.y
+    if (axisX == 0f && axisY == 0f) return false
+    val relX = point.x - targetRect.center.x
+    val relY = point.y - targetRect.center.y
+    return (relX * axisX + relY * axisY) < 0f
+}
+
+/**
+ * 计算当前拖拽速度沿 [fromCenter] → [targetCenter] 方向的向心分量（dp/s）。
+ * 正值表示手指正朝着目标卡片中心推进，用于防止目标卡片在手指尚未落入中心靶心前逃走。
+ */
+internal fun computeInwardSpeedDpPerSec(
+    velocityPxPerSec: Offset,
+    fromCenter: Offset,
+    targetCenter: Offset,
+    density: Float,
+): Float {
+    val axisX = targetCenter.x - fromCenter.x
+    val axisY = targetCenter.y - fromCenter.y
+    val len = hypot(axisX, axisY)
+    if (len <= 0.001f || density <= 0f) return 0f
+    return ((velocityPxPerSec.x * axisX + velocityPxPerSec.y * axisY) / len) / density
+}
+
+/**
+ * 单指边缘自动滚动的二次缓起 + 贴边渐进巡航速度曲线（单位：dp/s）。
+ * - [rawRatio] ∈ [0, 1]：进入边缘带的深度（0 为刚接触边缘带，1 为贴紧屏幕边缘）；
+ * - [edgeHoldSeconds]：贴紧边缘带深处（>= 0.72）的累计保持秒数，超过 0.55s 后柔顺提速至高速巡航。
+ */
+internal fun computeAutoScrollSpeedDpPerSec(
+    rawRatio: Float,
+    edgeHoldSeconds: Float,
+): Float {
+    val clamped = rawRatio.coerceIn(0f, 1f)
+    if (clamped <= 0f) return 0f
+    val eased = clamped * clamped
+    val base = AUTO_SCROLL_MIN_DP_PER_SEC +
+        eased * (AUTO_SCROLL_MAX_BASE_DP_PER_SEC - AUTO_SCROLL_MIN_DP_PER_SEC)
+    val cruiseT = ((edgeHoldSeconds - AUTO_SCROLL_CRUISE_DELAY_SEC) / AUTO_SCROLL_CRUISE_RAMP_SEC)
+        .coerceIn(0f, 1f)
+    val smoothCruise = cruiseT * cruiseT * (3f - 2f * cruiseT)
+    val multiplier = 1f + smoothCruise * (AUTO_SCROLL_CRUISE_MAX_MULT - 1f)
+    return base * multiplier
+}
+
 /** How far [y] lies outside [rect] vertically; zero while it is inside the band. */
 private fun verticalDistance(y: Float, rect: Rect): Float = when {
     y < rect.top -> rect.top - y
@@ -866,17 +1375,19 @@ fun Modifier.chapterGridDragSource(
 ): Modifier {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    // The pointer input scope is suspension-restricted, so the auto-scroll job has to live on a
-    // scope that is free to call ordinary suspending functions.
-    val scope = rememberCoroutineScope()
     // This has to outlive the composition that created it and must never become a key of the
     // gesture below: a long press in place opens or closes the selection bar, and making that a
     // key restarts the gesture mid-press, the up event goes through unconsumed and the card's
     // own clickable opens the reader.
     val onLongPress by rememberUpdatedState(onLongPressInPlace)
     val edgePx = with(density) { AutoScrollEdgeBand.toPx() }
-    val maxSpeedPx = with(density) { AutoScrollMaxSpeed.toPx() }
     val hitSlopPx = with(density) { HitSlop.toPx() }
+    val cancelThresholdPx = with(density) { CANCEL_TRAVEL_THRESHOLD.toPx() }
+    state.updateScrollMetrics(
+        edgeBandPx = edgePx,
+        density = density.density,
+        cancelThresholdPx = cancelThresholdPx,
+    )
 
     DisposableEffect(state) {
         onDispose { state.clearBounds() }
@@ -891,11 +1402,8 @@ fun Modifier.chapterGridDragSource(
 
     return this.pointerInput(
         state,
-        edgePx,
-        maxSpeedPx,
         hitSlopPx,
         haptic,
-        scope,
     ) {
         awaitEachGesture {
             val down = awaitFirstDown(
@@ -927,34 +1435,24 @@ fun Modifier.chapterGridDragSource(
             state.beginPress(id, state.toRoot(down.position), slopPx, hitSlopPx)
 
             down.consume()
-            val scrollJob = scope.launch {
-                while (isActive) {
-                    state.autoScroll(edgePx, maxSpeedPx)
-                    delay(AUTO_SCROLL_FRAME_MILLIS)
-                }
-            }
-            try {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    // 抬起也要吃掉。卡片自己身上的 clickable 早就看到了按下，只要抬起没被
-                    // 消费它就会当成一次点击，长按原地选中或复制完标题就顺势打开阅读器。
-                    if (!change.pressed) {
-                        change.consume()
-                        break
-                    }
-                    // 从长按成立那一刻起，每一次移动都要吃掉。是否算"移动过"是在下面这次
-                    // onDragMove 里才算出来的，所以第一个移动事件上 movedAfterLongPress 必然
-                    // 还是 false —— 等到它变 true 再吃，那第一个事件就漏给了 LazyColumn 的
-                    // 滚动手势。它一路累积着长按期间手指的微小位移，正好在这一帧跨过
-                    // touchSlop，于是把这一次位移当成滚动吃掉：卡片刚被拎起，列表就向上抖
-                    // 一下。抖完我们才吃，所以它只发生一次。拖拽中想滚列表走的是边缘自动
-                    // 滚动那条路，不受影响。
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                // 抬起也要吃掉。卡片自己身上的 clickable 早就看到了按下，只要抬起没被
+                // 消费它就会当成一次点击，长按原地选中或复制完标题就顺势打开阅读器。
+                if (!change.pressed) {
                     change.consume()
-                    state.onDragMove(change.position)
+                    break
                 }
-            } finally {
-                scrollJob.cancel()
+                // 从长按成立那一刻起，每一次移动都要吃掉。是否算"移动过"是在下面这次
+                // onDragMove 里才算出来的，所以第一个移动事件上 movedAfterLongPress 必然
+                // 还是 false —— 等到它变 true 再吃，那第一个事件就漏给了 LazyColumn 的
+                // 滚动手势。它一路累积着长按期间手指的微小位移，正好在这一帧跨过
+                // touchSlop，于是把这一次位移当成滚动吃掉：卡片刚被拎起，列表就向上抖
+                // 一下。抖完我们才吃，所以它只发生一次。拖拽中想滚列表走的是边缘自动
+                // 滚动那条路，不受影响。
+                change.consume()
+                state.onDragMove(change.position)
             }
 
             // 动过就是拖：换过位才算排序，没换位就什么都不发生（卡片已经跟手走过，弹回去就是

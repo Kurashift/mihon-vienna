@@ -6,7 +6,7 @@ import java.math.BigInteger
  * Normalizes explicit sequence markers near the end of a translated chapter title. Ambiguous,
  * embedded, or composite markers keep the original title and use the normal natural comparator.
  */
-internal object ChapterTitleSortRules {
+object ChapterTitleSortRules {
 
     fun sortKey(rawTitle: String): String {
         val title = normalizeFullwidthDigits(rawTitle)
