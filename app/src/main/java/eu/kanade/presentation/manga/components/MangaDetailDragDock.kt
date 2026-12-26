@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -58,12 +59,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.min
 
-/** 详情页拖拽期间的外部非排序落点类型（主封面、合集封面、移出合集、取消拖拽）。 */
+/** 详情页拖拽期间的外部非排序落点类型（主封面、合集封面、移出合集、多选新建合集、取消拖拽）。 */
 enum class MangaDetailDropTarget {
     NONE,
     WORK_COVER,
     FOLDER_COVER,
     EXIT_FOLDER,
+    CREATE_FOLDER,
     CANCEL_DRAG,
 }
 
@@ -96,6 +98,8 @@ internal fun resolveTopBarDropTarget(
     coverTargetKind: MangaDetailDropTarget,
     exitEnabled: Boolean,
     topBarSlopPx: Float,
+    topBarCreateBounds: Rect? = null,
+    createEnabled: Boolean = false,
 ): MangaDetailDropTarget {
     if (!isDragging) return MangaDetailDropTarget.NONE
     // 严格隔离顶栏与下方滚动区：只有手指确实推入顶栏范围才判定命中顶栏按钮，防止向上滚列表被吸住。
@@ -113,6 +117,9 @@ internal fun resolveTopBarDropTarget(
     }
     if (exitEnabled && hitsTopBarSlot(topBarExitBounds)) {
         return MangaDetailDropTarget.EXIT_FOLDER
+    }
+    if (createEnabled && hitsTopBarSlot(topBarCreateBounds)) {
+        return MangaDetailDropTarget.CREATE_FOLDER
     }
     val isCoverTarget = coverTargetKind == MangaDetailDropTarget.WORK_COVER ||
         coverTargetKind == MangaDetailDropTarget.FOLDER_COVER
@@ -192,6 +199,9 @@ class MangaDetailDropCoordinator {
     var floatingExitBounds by mutableStateOf<Rect?>(null)
         private set
 
+    var floatingCreateBounds by mutableStateOf<Rect?>(null)
+        private set
+
     var floatingCancelBounds by mutableStateOf<Rect?>(null)
         private set
 
@@ -204,6 +214,9 @@ class MangaDetailDropCoordinator {
     var isDraggingForExit by mutableStateOf(false)
         private set
 
+    var isDraggingForCreate by mutableStateOf(false)
+        private set
+
     var isDraggingForCancel by mutableStateOf(false)
         private set
 
@@ -211,6 +224,9 @@ class MangaDetailDropCoordinator {
         private set
 
     var exitFolderEnabled by mutableStateOf(false)
+        private set
+
+    var createFolderEnabled by mutableStateOf(false)
         private set
 
     var activeTarget by mutableStateOf(MangaDetailDropTarget.NONE)
@@ -236,6 +252,9 @@ class MangaDetailDropCoordinator {
     val showTopBarExitSlot: Boolean
         get() = isDraggingForExit && exitFolderEnabled
 
+    val showTopBarCreateSlot: Boolean
+        get() = isDraggingForCreate && createFolderEnabled
+
     val isTopBarCoverHighlighted: Boolean
         get() = activeInTopBar && (
             activeTarget == MangaDetailDropTarget.WORK_COVER ||
@@ -244,6 +263,9 @@ class MangaDetailDropCoordinator {
 
     val isTopBarExitHighlighted: Boolean
         get() = activeInTopBar && activeTarget == MangaDetailDropTarget.EXIT_FOLDER
+
+    val isTopBarCreateHighlighted: Boolean
+        get() = activeInTopBar && activeTarget == MangaDetailDropTarget.CREATE_FOLDER
 
     val isTopBarCancelHighlighted: Boolean
         get() = activeInTopBar && activeTarget == MangaDetailDropTarget.CANCEL_DRAG
@@ -271,6 +293,10 @@ class MangaDetailDropCoordinator {
 
     fun updateExitFolderEnabled(enabled: Boolean) {
         exitFolderEnabled = enabled
+    }
+
+    fun updateCreateFolderEnabled(enabled: Boolean) {
+        createFolderEnabled = enabled
     }
 
     fun onViewportTopChanged(rootTopY: Float) {
@@ -325,6 +351,18 @@ class MangaDetailDropCoordinator {
         floatingExitBounds = null
     }
 
+    fun onFloatingCreatePlaced(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) {
+            floatingCreateBounds = null
+            return
+        }
+        floatingCreateBounds = Rect(coordinates.positionInRoot(), coordinates.size.toSize())
+    }
+
+    fun clearFloatingCreateBounds() {
+        floatingCreateBounds = null
+    }
+
     fun onFloatingCancelPlaced(coordinates: LayoutCoordinates) {
         if (!coordinates.isAttached) {
             floatingCancelBounds = null
@@ -345,9 +383,11 @@ class MangaDetailDropCoordinator {
         dragging: Boolean,
         allowCoverDrop: Boolean = dragging,
         allowExitDrop: Boolean = dragging,
+        allowCreateDrop: Boolean = false,
     ) {
         isDraggingSingleItem = dragging && allowCoverDrop
         isDraggingForExit = dragging && allowExitDrop
+        isDraggingForCreate = dragging && allowCreateDrop
         isDraggingForCancel = dragging
         if (!dragging) {
             activeTarget = MangaDetailDropTarget.NONE
@@ -367,6 +407,8 @@ class MangaDetailDropCoordinator {
             coverTargetKind = if (isDraggingSingleItem) targetKind else MangaDetailDropTarget.NONE,
             exitEnabled = exitFolderEnabled && isDraggingForExit,
             topBarSlopPx = topBarSlop,
+            topBarCreateBounds = floatingCreateBounds,
+            createEnabled = createFolderEnabled && isDraggingForCreate,
         )
         if (topHit != MangaDetailDropTarget.NONE) {
             activeInTopBar = true
@@ -409,6 +451,7 @@ class MangaDetailDropCoordinator {
     fun resetDrag() {
         isDraggingSingleItem = false
         isDraggingForExit = false
+        isDraggingForCreate = false
         isDraggingForCancel = false
         activeTarget = MangaDetailDropTarget.NONE
         activeInTopBar = false
@@ -434,6 +477,11 @@ fun MangaDetailTopDragBar(
     exitLabel: String = "",
     onExitPlaced: ((LayoutCoordinates) -> Unit)? = null,
     onExitDisposed: (() -> Unit)? = null,
+    showCreateSlot: Boolean = false,
+    createHighlighted: Boolean = false,
+    createLabel: String = "",
+    onCreatePlaced: ((LayoutCoordinates) -> Unit)? = null,
+    onCreateDisposed: (() -> Unit)? = null,
     cancelHighlighted: Boolean = false,
     cancelLabel: String = "",
     onCancelPlaced: ((LayoutCoordinates) -> Unit)? = null,
@@ -445,7 +493,11 @@ fun MangaDetailTopDragBar(
 ) {
     val isCatchHolding = !visible && exitCatchCount > 0
     val effectiveVisible = visible || isCatchHolding
-    val anyHighlighted = coverHighlighted || exitHighlighted || cancelHighlighted || isCatchHolding
+    val anyHighlighted = coverHighlighted ||
+        exitHighlighted ||
+        createHighlighted ||
+        cancelHighlighted ||
+        isCatchHolding
     val catchScale = remember { Animatable(1f) }
     val catchTranslateX = remember { Animatable(0f) }
     LaunchedEffect(exitCatchKey) {
@@ -560,6 +612,83 @@ fun MangaDetailTopDragBar(
                                     text = coverLabel,
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontWeight = if (coverHighlighted) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    if (visible && showCreateSlot && createLabel.isNotBlank()) {
+                        val createScale = animateFloatAsState(
+                            targetValue = when {
+                                createHighlighted -> 1.08f
+                                anyHighlighted -> 0.95f
+                                else -> 1f
+                            },
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "topBarCreateDropScale",
+                        )
+                        val createAlpha = animateFloatAsState(
+                            targetValue = if (anyHighlighted && !createHighlighted) 0.45f else 1f,
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            label = "topBarCreateDropAlpha",
+                        )
+                        if (onCreateDisposed != null) {
+                            DisposableEffect(Unit) {
+                                onDispose { onCreateDisposed() }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (createHighlighted) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            contentColor = if (createHighlighted) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            shadowElevation = if (createHighlighted) 6.dp else 0.dp,
+                            border = BorderStroke(
+                                width = if (createHighlighted) 2.dp else 1.dp,
+                                color = if (createHighlighted) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = createScale.value
+                                    scaleY = createScale.value
+                                    alpha = createAlpha.value
+                                }
+                                .then(
+                                    if (onCreatePlaced != null) {
+                                        Modifier.onGloballyPositioned(onCreatePlaced)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CreateNewFolder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = createLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (createHighlighted) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,

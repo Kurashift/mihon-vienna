@@ -667,4 +667,59 @@ class ChapterGridDragStateTest {
         assertEquals(listOf(30L), singleStack)
         assertEquals(original, singleCollapsed)
     }
+
+    @Test
+    fun `top bar create folder slot hits only when enabled and pointer is inside top bar`() {
+        val createBounds = Rect(40f, 24f, 180f, 72f)
+        val cancelBounds = Rect(200f, 24f, 320f, 72f)
+
+        assertEquals(
+            MangaDetailDropTarget.CREATE_FOLDER,
+            resolveTopBarDropTarget(
+                pointerRoot = Offset(110f, 48f),
+                viewportTopY = 96f,
+                topBarCoverBounds = null,
+                topBarExitBounds = null,
+                topBarCancelBounds = cancelBounds,
+                isDragging = true,
+                coverTargetKind = MangaDetailDropTarget.NONE,
+                exitEnabled = false,
+                topBarSlopPx = 6f,
+                topBarCreateBounds = createBounds,
+                createEnabled = true,
+            ),
+        )
+        assertEquals(
+            MangaDetailDropTarget.NONE,
+            resolveTopBarDropTarget(
+                pointerRoot = Offset(110f, 48f),
+                viewportTopY = 96f,
+                topBarCoverBounds = null,
+                topBarExitBounds = null,
+                topBarCancelBounds = cancelBounds,
+                isDragging = true,
+                coverTargetKind = MangaDetailDropTarget.NONE,
+                exitEnabled = false,
+                topBarSlopPx = 6f,
+                topBarCreateBounds = createBounds,
+                createEnabled = false,
+            ),
+        )
+        assertEquals(
+            MangaDetailDropTarget.NONE,
+            resolveTopBarDropTarget(
+                pointerRoot = Offset(110f, 130f),
+                viewportTopY = 96f,
+                topBarCoverBounds = null,
+                topBarExitBounds = null,
+                topBarCancelBounds = cancelBounds,
+                isDragging = true,
+                coverTargetKind = MangaDetailDropTarget.NONE,
+                exitEnabled = false,
+                topBarSlopPx = 6f,
+                topBarCreateBounds = createBounds,
+                createEnabled = true,
+            ),
+        )
+    }
 }

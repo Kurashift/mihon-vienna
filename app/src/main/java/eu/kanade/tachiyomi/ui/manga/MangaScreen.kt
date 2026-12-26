@@ -384,6 +384,7 @@ class MangaScreen(
             onAbsorbChaptersIntoFolder = viewModel::absorbChaptersIntoFolder,
             onCreateFolderFromChapters = viewModel::createFolderFromChapters,
             onEjectChaptersFromFolder = viewModel::ejectChaptersFromFolder,
+            onDissolveFolder = viewModel::dissolveFolder,
             onChapterSelected = viewModel::toggleSelection,
             onChaptersSelected = viewModel::toggleChaptersSelection,
             onInvertChaptersSelection = viewModel::invertChaptersSelection,

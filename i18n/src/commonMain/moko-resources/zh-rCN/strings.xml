@@ -1642,6 +1642,15 @@
     <string name="local_folder_organize_failed">合集整理失败</string>
     <string name="local_folder_already_exists">同名合集或文件「%1$s」已存在</string>
     <string name="local_folder_open_author_page">打开作者页</string>
+    <string name="local_folder_action_create">新建合集…</string>
+    <string name="local_folder_action_move_into">移入合集…</string>
+    <string name="local_folder_action_move_to_other">移到其他合集…</string>
+    <string name="local_folder_action_merge_into">合并到其他合集…</string>
+    <string name="local_folder_action_eject_to_root">移出至作者目录</string>
+    <string name="local_folder_action_dissolve">解散合集</string>
+    <string name="local_folder_action_move_other_author">移到其他作者…</string>
+    <string name="local_folder_pick_target_title">选择目标合集</string>
+    <string name="local_folder_dissolved_undo">已解散合集「%1$s」</string>
     <string name="personal_list_clear_confirm_title">清空「%1$s」？</string>
     <string name="personal_list_clear_confirm_message">从「%2$s」移除全部 %1$d 条记录？不会删除本地文件。</string>
     <string name="good_doujin_clear_confirm_title">清空「珍藏」？</string>

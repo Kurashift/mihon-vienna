@@ -2518,11 +2518,14 @@ class MangaViewModel(
         }
     }
 
-    /** 将同作品内指定分话移入已有三层合集子目录，保留章节 ID 与全部元数据并挂全局撤销条。 */
+    /** 将同作品内指定分话移入已有三层合集子目录（支持跨合集转移与合集合并），保留章节 ID 与全部元数据并挂全局撤销条。 */
     fun absorbChaptersIntoFolder(
         chapters: List<Chapter>,
         targetFolderRelPath: String,
         targetFolderTitle: String,
+        sourceFolderRelPath: String? = null,
+        onSourceFolderEmptied: (() -> Unit)? = null,
+        onSourceFolderRestored: ((String) -> Unit)? = null,
     ) {
         val currentManga = successState?.manga ?: return
         if (!currentManga.isLocal() || chapters.isEmpty()) return
@@ -2531,6 +2534,12 @@ class MangaViewModel(
             when (val outcome = service.moveChaptersToFolder(currentManga, chapters, targetFolderRelPath)) {
                 is LocalFolderOrganizationService.Outcome.Success -> {
                     if (outcome.movedCount <= 0) return@launchIO
+                    val snapshot = outcome.undoSnapshot
+                    val emptiedSource = sourceFolderRelPath != null &&
+                        snapshot?.cleanedFolders?.any { it.folderRelPath == sourceFolderRelPath } == true
+                    if (emptiedSource) {
+                        withUIContext { onSourceFolderEmptied?.invoke() }
+                    }
                     val msg = if (outcome.movedCount == 1) {
                         context.stringResource(MR.strings.local_folder_absorbed_one_undo)
                     } else {
@@ -2539,10 +2548,13 @@ class MangaViewModel(
                             outcome.movedCount,
                         )
                     }
-                    val snapshot = outcome.undoSnapshot
                     if (snapshot != null) {
                         withUIContext {
-                            undoPill.show(msg) { service.undo(snapshot) }
+                            undoPill.show(msg) {
+                                if (service.undo(snapshot) && emptiedSource && sourceFolderRelPath != null) {
+                                    withUIContext { onSourceFolderRestored?.invoke(sourceFolderRelPath) }
+                                }
+                            }
                         }
                     }
                 }
@@ -2630,6 +2642,51 @@ class MangaViewModel(
                         outcome.movedCount == 1 -> context.stringResource(MR.strings.local_folder_ejected_one_undo)
                         else -> context.stringResource(MR.strings.local_folder_ejected_many_undo, outcome.movedCount)
                     }
+                    val snapshot = outcome.undoSnapshot
+                    if (snapshot != null) {
+                        val wasEmptied = outcome.folderEmptied
+                        withUIContext {
+                            undoPill.show(msg) {
+                                if (service.undo(snapshot) && wasEmptied) {
+                                    withUIContext { onFolderRestored(folderRelPath) }
+                                }
+                            }
+                        }
+                    }
+                }
+                is LocalFolderOrganizationService.Outcome.AlreadyExists -> {
+                    withUIContext {
+                        context.toast(
+                            context.stringResource(MR.strings.local_folder_already_exists, outcome.folderName),
+                        )
+                    }
+                }
+                is LocalFolderOrganizationService.Outcome.Failure -> {
+                    withUIContext { context.toast(MR.strings.local_folder_organize_failed) }
+                }
+            }
+        }
+    }
+
+    /** 一键解散合集：将全部子篇移回作者顶层并清理空目录，撤销时完整恢复合集与封面。 */
+    fun dissolveFolder(
+        folderRelPath: String,
+        folderTitle: String,
+        chapters: List<Chapter>,
+        onFolderEmptied: () -> Unit,
+        onFolderRestored: (String) -> Unit,
+    ) {
+        val currentManga = successState?.manga ?: return
+        if (!currentManga.isLocal() || chapters.isEmpty()) return
+        viewModelScope.launchIO {
+            val service = LocalFolderOrganizationService(context)
+            when (val outcome = service.moveChaptersOutOfFolder(currentManga, folderRelPath, chapters)) {
+                is LocalFolderOrganizationService.Outcome.Success -> {
+                    if (outcome.movedCount <= 0) return@launchIO
+                    if (outcome.folderEmptied) {
+                        withUIContext { onFolderEmptied() }
+                    }
+                    val msg = context.stringResource(MR.strings.local_folder_dissolved_undo, folderTitle)
                     val snapshot = outcome.undoSnapshot
                     if (snapshot != null) {
                         val wasEmptied = outcome.folderEmptied
