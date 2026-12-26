@@ -477,4 +477,165 @@ class ChapterGridDragStateTest {
             ),
         )
     }
+
+    @Test
+    fun `center zone inset distinguishes dwell center from reorder outer edge`() {
+        val bounds = mapOf(cell(0, 0f, 0f, size = 100f), cell(1, 110f, 0f, size = 100f))
+        // Center of cell 0 (50, 75) lies well inside 22% inset (x in 22..78, y in 33..117).
+        assertEquals(0, gridCenterZoneSlot(Offset(50f, 75f), bounds, FOLDER_CENTER_INSET_FRACTION) { true })
+        // Near left edge (12, 75) lies in outer 22% reorder band, must not trigger center dwell.
+        assertNull(gridCenterZoneSlot(Offset(12f, 75f), bounds, FOLDER_CENTER_INSET_FRACTION) { true })
+        // Near top edge (50, 20) lies in outer 22% reorder band.
+        assertNull(gridCenterZoneSlot(Offset(50f, 20f), bounds, FOLDER_CENTER_INSET_FRACTION) { true })
+    }
+
+    @Test
+    fun `reversal hysteresis leaves reorder band before center bullseye and inward speed prevents fleeing`() {
+        // Col 2 center at x=160, Col 3 rect [220..320] (center x=270, pitch=110).
+        val col2Center = Offset(160f, 75f)
+        val col3Center = Offset(270f, 75f)
+        val bounds = mapOf(cell(1, 110f, 0f, size = 100f), cell(2, 220f, 0f, size = 100f))
+        // At x=235 (15% inside Col 3), reversal seam is crossed AND outside 22% bullseye (x=242..298).
+        val probe = Offset(235f, 75f)
+        assertTrue(crossedBackOverSeam(probe, col2Center, col3Center, SWAP_REVERSAL_HYSTERESIS_FRACTION))
+        assertNull(gridCenterZoneSlot(probe, bounds, FOLDER_CENTER_INSET_FRACTION) { true })
+        // Moving rightward toward Col 3 center produces positive inward speed > 35 dp/s -> target stays put.
+        assertTrue(
+            computeInwardSpeedDpPerSec(Offset(300f, 0f), col2Center, col3Center, density = 3f) >=
+                FOLDER_INWARD_APPROACH_DP_PER_SEC,
+        )
+        // Stopped at the seam produces 0 inward speed -> allows seam swap after park timeout.
+        assertEquals(0f, computeInwardSpeedDpPerSec(Offset.Zero, col2Center, col3Center, density = 3f), 0.01f)
+    }
+
+    @Test
+    fun `top drag bar strictly rejects pointers below viewportTopY so upward auto-scroll is never hijacked`() {
+        val topBarCover = Rect(40f, 30f, 180f, 88f)
+        val topBarCancel = Rect(200f, 30f, 300f, 88f)
+        // Pointer clearly inside TopAppBar hits the pill.
+        assertEquals(
+            MangaDetailDropTarget.WORK_COVER,
+            resolveTopBarDropTarget(
+                pointerRoot = Offset(100f, 60f),
+                viewportTopY = 100f,
+                topBarCoverBounds = topBarCover,
+                topBarExitBounds = null,
+                topBarCancelBounds = topBarCancel,
+                isDragging = true,
+                coverTargetKind = MangaDetailDropTarget.WORK_COVER,
+                exitEnabled = false,
+                topBarSlopPx = 6f,
+            ),
+        )
+        // Pointer pushed all the way up to status bar band above Cancel still hits Cancel cleanly.
+        assertEquals(
+            MangaDetailDropTarget.CANCEL_DRAG,
+            resolveTopBarDropTarget(
+                pointerRoot = Offset(240f, 10f),
+                viewportTopY = 100f,
+                topBarCoverBounds = topBarCover,
+                topBarExitBounds = null,
+                topBarCancelBounds = topBarCancel,
+                isDragging = true,
+                coverTargetKind = MangaDetailDropTarget.WORK_COVER,
+                exitEnabled = false,
+                topBarSlopPx = 6f,
+            ),
+        )
+        // Pointer in the upward auto-scroll zone just below TopAppBar (y=112) must NEVER be captured.
+        assertEquals(
+            MangaDetailDropTarget.NONE,
+            resolveTopBarDropTarget(
+                pointerRoot = Offset(100f, 112f),
+                viewportTopY = 100f,
+                topBarCoverBounds = topBarCover,
+                topBarExitBounds = null,
+                topBarCancelBounds = topBarCancel,
+                isDragging = true,
+                coverTargetKind = MangaDetailDropTarget.WORK_COVER,
+                exitEnabled = false,
+                topBarSlopPx = 6f,
+            ),
+        )
+    }
+
+    @Test
+    fun `auto scroll speed eases in gently and boosts smoothly during edge cruise`() {
+        assertEquals(0f, computeAutoScrollSpeedDpPerSec(0f, 0f), 0.01f)
+        val gentle = computeAutoScrollSpeedDpPerSec(0.2f, 0f)
+        val edge = computeAutoScrollSpeedDpPerSec(1f, 0f)
+        val cruising = computeAutoScrollSpeedDpPerSec(1f, 1.5f)
+        assertTrue(gentle in 150f..260f)
+        assertTrue(edge > gentle * 5f)
+        assertTrue(cruising > edge * 1.8f)
+    }
+
+    @Test
+    fun `approaching near rim covers gutter slop so col 3 dragging left to col 2 never flees early`() {
+        val col3Center = Offset(270f, 75f)
+        val col2Rect = Rect(110f, 0f, 210f, 150f)
+        // Inside the 4-6px gutter right outside col 2's right edge: with slopPx=10f, MUST still be guarded!
+        assertTrue(isApproachingTargetNearRim(Offset(214f, 75f), col3Center, col2Rect, slopPx = 10f))
+        // Inside col 2's right (near) edge -> guarded.
+        assertTrue(isApproachingTargetNearRim(Offset(200f, 75f), col3Center, col2Rect, slopPx = 10f))
+        // Past col 2's center on its left (far) edge -> not near rim, swaps immediately.
+        assertFalse(isApproachingTargetNearRim(Offset(120f, 75f), col3Center, col2Rect, slopPx = 10f))
+        // Retreating rightward back toward col 3 produces negative inward speed (< retreat threshold).
+        assertTrue(
+            computeInwardSpeedDpPerSec(Offset(180f, 0f), col3Center, col2Rect.center, density = 3f) <=
+                FOLDER_RETREAT_GUARD_DP_PER_SEC,
+        )
+    }
+
+    @Test
+    fun `locked folder dwell holds across wider 80 percent cushion against minor thumb drift`() {
+        val bounds = mapOf(cell(1, 110f, 0f, size = 100f))
+        // At x=196 (14% from right edge): outside 22% entry bullseye (132..188), inside 10% locked hold (120..200).
+        assertNull(gridCenterZoneSlot(Offset(196f, 75f), bounds, FOLDER_CENTER_INSET_FRACTION) { true })
+        assertEquals(1, gridCenterZoneSlot(Offset(196f, 75f), bounds, FOLDER_LOCKED_HOLD_INSET_FRACTION) { true })
+    }
+
+    @Test
+    fun `exit folder drop target switches from inline header bar to floating pill when scrolled off`() {
+        val inlineExit = Rect(0f, 120f, 400f, 176f)
+        val scrolledOffExit = Rect(0f, -80f, 400f, -24f)
+        val floatingExit = Rect(210f, 108f, 370f, 152f)
+
+        assertEquals(
+            MangaDetailDropTarget.EXIT_FOLDER,
+            resolveExitFolderDropTarget(
+                pointerRoot = Offset(120f, 145f),
+                inlineExitBounds = inlineExit,
+                floatingExitBounds = floatingExit,
+                viewportTopY = 100f,
+                isDraggingForExit = true,
+                exitEnabled = true,
+                slopPx = 12f,
+            ),
+        )
+        assertEquals(
+            MangaDetailDropTarget.EXIT_FOLDER,
+            resolveExitFolderDropTarget(
+                pointerRoot = Offset(280f, 130f),
+                inlineExitBounds = scrolledOffExit,
+                floatingExitBounds = floatingExit,
+                viewportTopY = 100f,
+                isDraggingForExit = true,
+                exitEnabled = true,
+                slopPx = 12f,
+            ),
+        )
+        assertEquals(
+            MangaDetailDropTarget.NONE,
+            resolveExitFolderDropTarget(
+                pointerRoot = Offset(280f, 130f),
+                inlineExitBounds = scrolledOffExit,
+                floatingExitBounds = floatingExit,
+                viewportTopY = 100f,
+                isDraggingForExit = true,
+                exitEnabled = false,
+                slopPx = 12f,
+            ),
+        )
+    }
 }

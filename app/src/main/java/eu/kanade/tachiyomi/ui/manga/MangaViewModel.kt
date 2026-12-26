@@ -38,6 +38,7 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
+import eu.kanade.tachiyomi.data.local.LocalFolderOrganizationService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.LocalFolder
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
@@ -1359,13 +1360,34 @@ class MangaViewModel(
         if (successState == null) return
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(Dispatchers.IO + NonCancellable) {
+                var didCommit = false
+                var previousSorting = Manga.CHAPTER_SORTING_SOURCE
+                var previousSortDirection = Manga.CHAPTER_SORT_DESC
+                var previousChapterOrders: Map<Long, Long> = emptyMap()
+                var previousFolderOrders: Map<String, Long> = emptyMap()
                 chapterReorderMutex.withLock {
                     val manga = getMangaAndChapters.awaitMangaOrNull(mangaId)
                         ?: return@withContext
-                    val currentIds = getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = false)
+                    val allChapters = getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = false)
+                    val currentIds = allChapters
                         .sortedWith(getChapterSort(manga))
                         .map { it.id }
                     val finalIds = mergeVisibleChapterOrder(currentIds, orderedIds)
+                    if (finalIds == currentIds) return@withLock
+
+                    previousSorting = manga.sorting
+                    previousSortDirection = if (manga.sortDescending()) {
+                        Manga.CHAPTER_SORT_DESC
+                    } else {
+                        Manga.CHAPTER_SORT_ASC
+                    }
+                    previousChapterOrders = allChapters.associate { it.id to it.customOrder }
+                    val folderStore = localFolderStore
+                    previousFolderOrders = if (folderStore != null && manga.isLocal()) {
+                        folderStore.getByMangaId(mangaId).associate { it.folderRelPath to it.customOrder }
+                    } else {
+                        emptyMap()
+                    }
 
                     // Save the selected mode before rewriting every chapter position. On large
                     // local series this prevents leaving the screen mid-save from retaining the
@@ -1382,10 +1404,8 @@ class MangaViewModel(
                             ChapterUpdate(id = id, customOrder = (index + 1).toLong())
                         },
                     )
-                    val folderStore = localFolderStore
                     if (folderStore != null && manga.isLocal()) {
-                        val chapterById = getMangaAndChapters.awaitChapters(mangaId, applyScanlatorFilter = false)
-                            .associateBy { it.id }
+                        val chapterById = allChapters.associateBy { it.id }
                         val seenFolders = LinkedHashSet<String>()
                         var topRank = 0L
                         val nowMs = System.currentTimeMillis()
@@ -1399,6 +1419,39 @@ class MangaViewModel(
                                 }
                             } else {
                                 topRank += 1L
+                            }
+                        }
+                    }
+                    didCommit = true
+                }
+                if (didCommit) {
+                    val undoMsg = context.stringResource(MR.strings.manga_chapters_reordered_undo)
+                    withUIContext {
+                        undoPill.show(undoMsg) {
+                            withContext(Dispatchers.IO + NonCancellable) {
+                                chapterReorderMutex.withLock {
+                                    val latestManga = getMangaAndChapters.awaitMangaOrNull(mangaId)
+                                        ?: return@withLock
+                                    setMangaChapterFlags.awaitSetSortingAndDirection(
+                                        latestManga,
+                                        previousSorting,
+                                        previousSortDirection,
+                                    )
+                                    if (previousChapterOrders.isNotEmpty()) {
+                                        updateChapter.awaitAll(
+                                            previousChapterOrders.map { (id, order) ->
+                                                ChapterUpdate(id = id, customOrder = order)
+                                            },
+                                        )
+                                    }
+                                    val folderStore = localFolderStore
+                                    if (folderStore != null && previousFolderOrders.isNotEmpty()) {
+                                        val nowMs = System.currentTimeMillis()
+                                        for ((rel, order) in previousFolderOrders) {
+                                            folderStore.setCustomOrder(mangaId, rel, order, nowMs)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2461,6 +2514,144 @@ class MangaViewModel(
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e) { "Failed to set folder cover from chapter ${chapter.url}" }
                 withUIContext { context.toast(MR.strings.local_folder_cover_set_failed) }
+            }
+        }
+    }
+
+    /** 将同作品内指定分话移入已有三层合集子目录，保留章节 ID 与全部元数据并挂全局撤销条。 */
+    fun absorbChaptersIntoFolder(
+        chapters: List<Chapter>,
+        targetFolderRelPath: String,
+        targetFolderTitle: String,
+    ) {
+        val currentManga = successState?.manga ?: return
+        if (!currentManga.isLocal() || chapters.isEmpty()) return
+        viewModelScope.launchIO {
+            val service = LocalFolderOrganizationService(context)
+            when (val outcome = service.moveChaptersToFolder(currentManga, chapters, targetFolderRelPath)) {
+                is LocalFolderOrganizationService.Outcome.Success -> {
+                    if (outcome.movedCount <= 0) return@launchIO
+                    val msg = if (outcome.movedCount == 1) {
+                        context.stringResource(MR.strings.local_folder_absorbed_one_undo)
+                    } else {
+                        context.stringResource(
+                            MR.strings.local_folder_absorbed_many_undo,
+                            outcome.movedCount,
+                        )
+                    }
+                    val snapshot = outcome.undoSnapshot
+                    if (snapshot != null) {
+                        withUIContext {
+                            undoPill.show(msg) { service.undo(snapshot) }
+                        }
+                    }
+                }
+                is LocalFolderOrganizationService.Outcome.AlreadyExists -> {
+                    withUIContext {
+                        context.toast(
+                            context.stringResource(MR.strings.local_folder_already_exists, outcome.folderName),
+                        )
+                    }
+                }
+                is LocalFolderOrganizationService.Outcome.Failure -> {
+                    withUIContext { context.toast(MR.strings.local_folder_organize_failed) }
+                }
+            }
+        }
+    }
+
+    /** 将同作品内多张单篇卡片原地打包新建三层合集子目录并挂全局撤销条。 */
+    fun createFolderFromChapters(
+        chapters: List<Chapter>,
+        folderName: String,
+        targetCustomOrder: Long? = null,
+    ) {
+        val currentManga = successState?.manga ?: return
+        if (!currentManga.isLocal() || chapters.isEmpty()) return
+        viewModelScope.launchIO {
+            val service = LocalFolderOrganizationService(context)
+            when (
+                val outcome = service.createFolderFromChapters(
+                    manga = currentManga,
+                    chapters = chapters,
+                    folderName = folderName,
+                    targetCustomOrder = targetCustomOrder,
+                )
+            ) {
+                is LocalFolderOrganizationService.Outcome.Success -> {
+                    if (outcome.movedCount <= 0) return@launchIO
+                    val msg = context.stringResource(
+                        MR.strings.local_folder_created_undo,
+                        outcome.movedCount,
+                    )
+                    val snapshot = outcome.undoSnapshot
+                    if (snapshot != null) {
+                        withUIContext {
+                            undoPill.show(msg) { service.undo(snapshot) }
+                        }
+                    }
+                }
+                is LocalFolderOrganizationService.Outcome.AlreadyExists -> {
+                    withUIContext {
+                        context.toast(
+                            context.stringResource(MR.strings.local_folder_already_exists, outcome.folderName),
+                        )
+                    }
+                }
+                is LocalFolderOrganizationService.Outcome.Failure -> {
+                    withUIContext { context.toast(MR.strings.local_folder_organize_failed) }
+                }
+            }
+        }
+    }
+
+    /** 将合集内指定分话移回作者顶层；合集搬空时自动通知 UI 退出合集，撤销时完整复原合集与封面。 */
+    fun ejectChaptersFromFolder(
+        folderRelPath: String,
+        folderTitle: String,
+        chapters: List<Chapter>,
+        onFolderEmptied: () -> Unit,
+        onFolderRestored: (String) -> Unit,
+    ) {
+        val currentManga = successState?.manga ?: return
+        if (!currentManga.isLocal() || chapters.isEmpty()) return
+        viewModelScope.launchIO {
+            val service = LocalFolderOrganizationService(context)
+            when (val outcome = service.moveChaptersOutOfFolder(currentManga, folderRelPath, chapters)) {
+                is LocalFolderOrganizationService.Outcome.Success -> {
+                    if (outcome.movedCount <= 0) return@launchIO
+                    if (outcome.folderEmptied) {
+                        withUIContext { onFolderEmptied() }
+                    }
+                    val msg = when {
+                        outcome.folderEmptied -> context.stringResource(
+                            MR.strings.local_folder_ejected_emptied_undo,
+                        )
+                        outcome.movedCount == 1 -> context.stringResource(MR.strings.local_folder_ejected_one_undo)
+                        else -> context.stringResource(MR.strings.local_folder_ejected_many_undo, outcome.movedCount)
+                    }
+                    val snapshot = outcome.undoSnapshot
+                    if (snapshot != null) {
+                        val wasEmptied = outcome.folderEmptied
+                        withUIContext {
+                            undoPill.show(msg) {
+                                if (service.undo(snapshot) && wasEmptied) {
+                                    withUIContext { onFolderRestored(folderRelPath) }
+                                }
+                            }
+                        }
+                    }
+                }
+                is LocalFolderOrganizationService.Outcome.AlreadyExists -> {
+                    withUIContext {
+                        context.toast(
+                            context.stringResource(MR.strings.local_folder_already_exists, outcome.folderName),
+                        )
+                    }
+                }
+                is LocalFolderOrganizationService.Outcome.Failure -> {
+                    withUIContext { context.toast(MR.strings.local_folder_organize_failed) }
+                }
             }
         }
     }

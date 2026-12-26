@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,8 +47,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -72,7 +78,9 @@ import eu.kanade.tachiyomi.source.mienna.isLocalLike
 import eu.kanade.tachiyomi.source.mienna.isMienna
 import eu.kanade.tachiyomi.ui.manga.ChapterList
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
+import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.service.ChapterTitleSortRules
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
@@ -241,25 +249,57 @@ fun partitionLocalChaptersByFolder(
         )
     }
 
-    // 按当前 chapters 的真实展示顺序混排输出，确保合集可与直属单篇无缝共行、自由拖拽换位
+    // 按名称排序时，合集按自身名称（displayTitle）与直属单篇混排，与 PC 端保持完全一致；
+    // 其余排序（手动序 / 导入日期 / 来源序等）保持当前 chapters 的真实展示顺序混排输出。
     val seenFolders = HashSet<String>(groupByRel.size)
-    val topLevelItems = ArrayList<ChapterList.Item>(direct.size + groupByRel.size)
-    val orderedFolders = ArrayList<LocalFolderUiGroup>(groupByRel.size)
+    val rawTopLevel = ArrayList<Pair<ChapterList.Item, LocalFolderUiGroup?>>(direct.size + groupByRel.size)
     val folderByRepId = HashMap<Long, LocalFolderUiGroup>(groupByRel.size)
 
     for (item in chapters) {
         val folderRel = extractFolderRel(item)
         if (folderRel == null) {
-            topLevelItems.add(item)
+            rawTopLevel.add(item to null)
         } else if (seenFolders.add(folderRel)) {
             val group = groupByRel[folderRel] ?: continue
-            orderedFolders.add(group)
             folderByRepId[group.representativeId] = group
             val repItem = group.chapters.first()
-            topLevelItems.add(
-                if (repItem.selected == group.selected) repItem else repItem.copy(selected = group.selected),
-            )
+            val syncedRep = if (repItem.selected == group.selected) repItem else repItem.copy(selected = group.selected)
+            rawTopLevel.add(syncedRep to group)
         }
+    }
+
+    val sortedTopLevel = if (manga.sorting == Manga.CHAPTER_SORTING_ALPHABET) {
+        val desc = manga.sortDescending()
+        val titleOf: (Pair<ChapterList.Item, LocalFolderUiGroup?>) -> String = { (item, group) ->
+            if (group != null) {
+                group.displayTitle
+            } else {
+                item.chapter.translatedNameOrNull.takeIf { useTranslated } ?: item.chapter.name
+            }
+        }
+        val origTitleOf: (Pair<ChapterList.Item, LocalFolderUiGroup?>) -> String = { (item, group) ->
+            group?.originalTitle ?: item.chapter.name
+        }
+        rawTopLevel.sortedWith { a, b ->
+            val ta = titleOf(a)
+            val tb = titleOf(b)
+            val cmp = ChapterTitleSortRules.sortKey(ta)
+                .compareToCaseInsensitiveNaturalOrder(ChapterTitleSortRules.sortKey(tb))
+                .takeIf { it != 0 }
+                ?: ta.compareToCaseInsensitiveNaturalOrder(tb).takeIf { it != 0 }
+                ?: origTitleOf(a).compareToCaseInsensitiveNaturalOrder(origTitleOf(b)).takeIf { it != 0 }
+                ?: a.first.id.compareTo(b.first.id)
+            if (desc) -cmp else cmp
+        }
+    } else {
+        rawTopLevel
+    }
+
+    val topLevelItems = ArrayList<ChapterList.Item>(sortedTopLevel.size)
+    val orderedFolders = ArrayList<LocalFolderUiGroup>(groupByRel.size)
+    for ((item, group) in sortedTopLevel) {
+        topLevelItems.add(item)
+        if (group != null) orderedFolders.add(group)
     }
 
     return PartitionedLocalChapters(
@@ -280,12 +320,56 @@ fun LocalFolderInlineHeader(
     enabled: Boolean,
     onBackToAuthor: () -> Unit,
     modifier: Modifier = Modifier,
+    onBoundsChanged: ((LayoutCoordinates) -> Unit)? = null,
+    onDisposed: (() -> Unit)? = null,
+    isExitDropAvailable: Boolean = false,
+    isExitDropHighlighted: Boolean = false,
+    exitHintLabel: String? = null,
+    exitReleaseLabel: String? = null,
 ) {
+    if (onDisposed != null) {
+        DisposableEffect(onDisposed) {
+            onDispose { onDisposed() }
+        }
+    }
+    val shape = RoundedCornerShape(12.dp)
+    val labelText = when {
+        isExitDropHighlighted && !exitReleaseLabel.isNullOrBlank() -> exitReleaseLabel
+        isExitDropAvailable && !exitHintLabel.isNullOrBlank() -> exitHintLabel
+        else -> mangaTitle
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (isExitDropAvailable || isExitDropHighlighted) {
+                    Modifier.padding(horizontal = 8.dp)
+                } else {
+                    Modifier
+                },
+            )
+            .clip(shape)
+            .then(
+                when {
+                    isExitDropHighlighted ->
+                        Modifier.background(MaterialTheme.colorScheme.primaryContainer)
+                    isExitDropAvailable ->
+                        Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                    else -> Modifier
+                },
+            )
+            .then(
+                if (onBoundsChanged != null) {
+                    Modifier.onGloballyPositioned(onBoundsChanged)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(enabled = enabled, onClick = onBackToAuthor)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(
+                horizontal = if (isExitDropAvailable || isExitDropHighlighted) 8.dp else 16.dp,
+                vertical = 12.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -293,12 +377,20 @@ fun LocalFolderInlineHeader(
             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
             contentDescription = stringResource(MR.strings.local_folder_back_to_list),
             modifier = Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = when {
+                isExitDropHighlighted -> MaterialTheme.colorScheme.onPrimaryContainer
+                isExitDropAvailable -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+            },
         )
         Text(
-            text = mangaTitle,
+            text = labelText,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = when {
+                isExitDropHighlighted -> MaterialTheme.colorScheme.onPrimaryContainer
+                isExitDropAvailable -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -307,7 +399,11 @@ fun LocalFolderInlineHeader(
             text = stringResource(MR.strings.local_folder_chapter_count, folder.totalCount),
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (isExitDropHighlighted) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
             maxLines = 1,
         )
     }
@@ -634,6 +730,52 @@ fun EditFolderTranslatedTitleDialog(
         confirmButton = {
             TextButton(onClick = { onSave(value.trim()) }) {
                 Text(text = stringResource(MR.strings.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissRequest) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
+}
+
+/**
+ * 两张或多张单篇叠放新建合集的极简命名弹窗（自动预填公共前缀并全选，取消即放弃）。
+ */
+@Composable
+fun CreateLocalFolderDialog(
+    initialName: String,
+    chapterCount: Int,
+    onDismissRequest: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var fieldValue by remember(initialName) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialName,
+                selection = TextRange(0, initialName.length),
+            ),
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        title = { Text(text = stringResource(MR.strings.local_folder_create_dialog_title)) },
+        text = {
+            OutlinedTextField(
+                value = fieldValue,
+                onValueChange = { fieldValue = it },
+                singleLine = true,
+                placeholder = { Text(stringResource(MR.strings.local_folder_create_dialog_hint)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(fieldValue.text.trim()) },
+                enabled = fieldValue.text.trim().isNotEmpty(),
+            ) {
+                Text(text = stringResource(MR.strings.action_ok))
             }
         },
         dismissButton = {

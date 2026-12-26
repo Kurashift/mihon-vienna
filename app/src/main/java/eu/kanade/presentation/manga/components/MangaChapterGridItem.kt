@@ -1,8 +1,10 @@
 package eu.kanade.presentation.manga.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,7 +59,9 @@ import kotlin.math.abs
 import kotlin.math.sign
 
 private const val LIFT_SCALE = 0.05f
-private const val DROP_HOVER_SCALE = 0.78f
+private const val DROP_HOVER_IN_GRID_SCALE = 0.76f
+private const val DROP_HOVER_EXTERNAL_SCALE = 0.60f
+private const val DROP_HOVER_CANCEL_SCALE = 0.54f
 private val LIFT_ELEVATION = 8.dp
 private val COVER_SHAPE = RoundedCornerShape(4.dp)
 
@@ -68,6 +73,14 @@ private const val READ_FADE_MILLIS = 180
 
 /** Kept bright enough to read as red against the dark corner scrim in both themes. */
 internal val GOOD_DOUJIN_HEART_COLOR = Color(0xFFF44336)
+
+/** 网格卡片作为三层合集拖拽目标时的视觉状态。 */
+enum class ChapterCardFolderDropState {
+    NONE,
+    DWELL_PENDING,
+    ABSORB_FOLDER,
+    STACK_CREATE,
+}
 
 @Composable
 fun MangaChapterGridItem(
@@ -87,7 +100,13 @@ fun MangaChapterGridItem(
     onLongClick: (() -> Unit)?,
     onChapterSwipe: (LibraryPreferences.ChapterSwipeAction) -> Unit,
     dragging: Boolean = false,
+    elevated: Boolean = dragging,
     dropTargetLabel: String? = null,
+    dropTargetIsCancel: Boolean = false,
+    dropTargetIsExternal: Boolean = false,
+    folderDropState: ChapterCardFolderDropState = ChapterCardFolderDropState.NONE,
+    folderDwellProgress: Float = 0f,
+    folderTargetBadge: String? = null,
     dragOffset: () -> Offset = { Offset.Zero },
     settleOffset: () -> Offset = { Offset.Zero },
     onTitlePlaced: ((LayoutCoordinates) -> Unit)? = null,
@@ -99,13 +118,38 @@ fun MangaChapterGridItem(
     // 瞬时切换时两张卡各自都已经是正确尺寸——被挤开的那张此刻正被位移留在原处——接缝因此
     // 看不出来。
     val lift = if (dragging) 1f else 0f
-    // 悬浮到主封面/合集封面落点时轻柔缩小卡片，让用户看清封面磁吸反馈；
-    // 仅在同一张 dragging 卡片上生效，且在 graphicsLayer 内读取避免重组。
+    // 悬浮到顶栏/外部落点或网格内合集落点时按语义明显收缩并调整透明度，让用户一眼确认已命中；
+    // 仅在同一张 dragging 卡片上生效，且在 graphicsLayer 内读取避免逐帧重组。
     val hoveringDrop = dragging && dropTargetLabel != null
     val dropScale = animateFloatAsState(
-        targetValue = if (hoveringDrop) DROP_HOVER_SCALE else 1f,
-        animationSpec = tween(durationMillis = 140),
+        targetValue = when {
+            !hoveringDrop -> 1f
+            dropTargetIsCancel -> DROP_HOVER_CANCEL_SCALE
+            dropTargetIsExternal -> DROP_HOVER_EXTERNAL_SCALE
+            else -> DROP_HOVER_IN_GRID_SCALE
+        },
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "chapterGridDropScale",
+    )
+    val dropAlpha = animateFloatAsState(
+        targetValue = when {
+            !hoveringDrop -> 1f
+            dropTargetIsCancel -> 0.55f
+            dropTargetIsExternal -> 0.85f
+            else -> 1f
+        },
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "chapterGridDropAlpha",
+    )
+    val folderTargetScale = animateFloatAsState(
+        targetValue = when (folderDropState) {
+            ChapterCardFolderDropState.ABSORB_FOLDER -> 1.06f
+            ChapterCardFolderDropState.STACK_CREATE -> 1.045f
+            ChapterCardFolderDropState.DWELL_PENDING -> 1f + 0.035f * folderDwellProgress.coerceIn(0f, 1f)
+            ChapterCardFolderDropState.NONE -> 1f
+        },
+        animationSpec = tween(durationMillis = 120),
+        label = "chapterGridFolderTargetScale",
     )
     // 拖拽中 1:1 贴着手指走，其余时候是零。
     //
@@ -180,12 +224,17 @@ fun MangaChapterGridItem(
     // 抬起缩放与拖拽跟手必须挂在最外层节点：包了快滑盒之后，卡片拖动时连同盒内的裁切
     // 一起平移，不会被格子边界裁掉；抬起期间也仍然盖在同排邻居上面。
     val liftModifier = modifier
-        // 放大后会压到同排邻居，抬起期间要盖在它们上面。
-        .zIndex(if (dragging) 1f else 0f)
+        // 拖拽及松手回弹期间都持续保持 zIndex=1f，避免松手归位瞬间钻到邻居卡片下面。
+        .zIndex(if (elevated) 1f else 0f)
         .graphicsLayer {
-            val scale = if (dragging) (1f + LIFT_SCALE * lift) * dropScale.value else 1f
+            val scale = if (dragging) {
+                (1f + LIFT_SCALE * lift) * dropScale.value
+            } else {
+                folderTargetScale.value
+            }
             scaleX = scale
             scaleY = scale
+            alpha = if (dragging) dropAlpha.value else 1f
             // While the finger owns the card it is pinned to the pointer, so a glide of its own
             // would only fight it. Everything it pushed aside keeps gliding into the new cell.
             val follow = followOffset?.invoke() ?: Offset.Zero
@@ -205,6 +254,25 @@ fun MangaChapterGridItem(
                     .fillMaxWidth()
                     .aspectRatio(2f / 3f)
                     .shadow(elevation = LIFT_ELEVATION * lift, shape = COVER_SHAPE)
+                    .then(
+                        when (folderDropState) {
+                            ChapterCardFolderDropState.ABSORB_FOLDER,
+                            ChapterCardFolderDropState.STACK_CREATE,
+                            -> Modifier.border(
+                                width = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = COVER_SHAPE,
+                            )
+                            ChapterCardFolderDropState.DWELL_PENDING -> Modifier.border(
+                                width = 1.5.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(
+                                    alpha = 0.35f + 0.55f * folderDwellProgress.coerceIn(0f, 1f),
+                                ),
+                                shape = COVER_SHAPE,
+                            )
+                            ChapterCardFolderDropState.NONE -> Modifier
+                        },
+                    )
                     .clip(COVER_SHAPE)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
@@ -279,25 +347,65 @@ fun MangaChapterGridItem(
                     )
                 }
 
-                if (hoveringDrop && dropTargetLabel != null) {
+                val bottomBannerText = when {
+                    hoveringDrop && dropTargetLabel != null -> dropTargetLabel
+                    !dragging &&
+                        (
+                            folderDropState == ChapterCardFolderDropState.ABSORB_FOLDER ||
+                                folderDropState == ChapterCardFolderDropState.STACK_CREATE
+                            ) &&
+                        !folderTargetBadge.isNullOrBlank() -> folderTargetBadge
+                    else -> null
+                }
+                if (bottomBannerText != null) {
+                    val isCancelBanner = hoveringDrop && dropTargetIsCancel
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
+                            .background(
+                                if (isCancelBanner) {
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.94f)
+                                } else {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                                },
+                            )
                             .padding(horizontal = 4.dp, vertical = 3.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = dropTargetLabel,
+                            text = bottomBannerText,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = if (isCancelBanner) {
+                                    MaterialTheme.colorScheme.onError
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimary
+                                },
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 10.sp,
                                 lineHeight = 12.sp,
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (
+                    !dragging &&
+                    folderDropState == ChapterCardFolderDropState.DWELL_PENDING &&
+                    folderDwellProgress > 0.02f
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Color.Black.copy(alpha = 0.28f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(folderDwellProgress.coerceIn(0f, 1f))
+                                .height(3.dp)
+                                .background(MaterialTheme.colorScheme.primary),
                         )
                     }
                 }
