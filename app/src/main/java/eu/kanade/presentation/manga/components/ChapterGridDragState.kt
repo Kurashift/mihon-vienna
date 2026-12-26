@@ -18,6 +18,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -169,6 +170,21 @@ class ChapterGridDragState(
 
     val isMultiStackDrag: Boolean
         get() = draggingId != null && draggingStackIds.size > 1
+
+    /** 按下瞬间捕获的被拖卡片真实像素宽高，供顶层浮空预览层精确等尺寸绘制（滚出视口也不归零）。 */
+    var draggedCardSizePx by mutableStateOf(Size.Zero)
+        private set
+
+    fun draggingCenterInRoot(): Offset? {
+        if (draggingId == null || !movedAfterLongPress) return null
+        return pointerRoot - grabOffset
+    }
+
+    fun isOverlayActiveFor(id: Long): Boolean =
+        draggingId == id &&
+            movedAfterLongPress &&
+            draggedCardSizePx.width > 0f &&
+            draggedCardSizePx.height > 0f
 
     /** 当前拖拽是否悬浮在外部非排序落点（如顶栏设为封面/移出合集/取消，或原位封面/返回条）。 */
     var activeExternalDrop by mutableStateOf(MangaDetailDropTarget.NONE)
@@ -387,7 +403,9 @@ class ChapterGridDragState(
         lastSwapTo = -1
         lastSwapNanos = 0L
         val slot = items.indexOfFirst { it.id == id }
-        grabOffset = downRoot - (slotBounds[slot]?.center ?: downRoot)
+        val initialBounds = slotBounds[slot]
+        draggedCardSizePx = initialBounds?.size ?: Size.Zero
+        grabOffset = downRoot - (initialBounds?.center ?: downRoot)
     }
 
     fun endDrag() {

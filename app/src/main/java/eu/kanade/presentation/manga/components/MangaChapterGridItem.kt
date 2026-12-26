@@ -69,8 +69,8 @@ import kotlin.math.sign
 
 private const val LIFT_SCALE = 0.05f
 private const val DROP_HOVER_IN_GRID_SCALE = 0.76f
-private const val DROP_HOVER_EXTERNAL_SCALE = 0.60f
-private const val DROP_HOVER_CANCEL_SCALE = 0.54f
+private const val DROP_HOVER_EXTERNAL_SCALE = 0.56f
+private const val DROP_HOVER_CANCEL_SCALE = 0.46f
 private val LIFT_ELEVATION = 8.dp
 private val COVER_SHAPE = RoundedCornerShape(4.dp)
 
@@ -123,6 +123,7 @@ fun MangaChapterGridItem(
     dropTargetLabel: String? = null,
     dropTargetIsCancel: Boolean = false,
     dropTargetIsExternal: Boolean = false,
+    hiddenForOverlay: Boolean = false,
     folderDropState: ChapterCardFolderDropState = ChapterCardFolderDropState.NONE,
     folderDwellProgress: Float = 0f,
     folderTargetBadge: String? = null,
@@ -158,7 +159,7 @@ fun MangaChapterGridItem(
     val dropAlpha = animateFloatAsState(
         targetValue = when {
             !hoveringDrop -> 1f
-            dropTargetIsCancel -> 0.55f
+            dropTargetIsCancel -> 0.65f
             dropTargetIsExternal -> 0.85f
             else -> 1f
         },
@@ -325,7 +326,11 @@ fun MangaChapterGridItem(
             }
             scaleX = scale
             scaleY = scale
-            alpha = if (elevated) dropAlpha.value else 1f
+            alpha = when {
+                hiddenForOverlay -> 0f
+                elevated -> dropAlpha.value
+                else -> 1f
+            }
             // While the finger owns the card it is pinned to the pointer, so a glide of its own
             // would only fight it. Everything it pushed aside keeps gliding into the new cell.
             val follow = followOffset?.invoke() ?: Offset.Zero
