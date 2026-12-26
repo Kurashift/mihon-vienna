@@ -2843,8 +2843,12 @@ private fun SharedMangaBottomActionMenu(
     modifier: Modifier = Modifier,
 ) {
     val lastSelection = remember { SelectionMemory() }
-    val liveRanges = remember(selected, chapterList, singleSelectedFolder) {
-        if (singleSelectedFolder == null && selected.size == 1) readRangeActions(chapterList, selected[0]) else null
+    val liveRanges = remember(selected, chapterList, singleSelectedFolder, goodDoujinEnabled) {
+        if (!goodDoujinEnabled && singleSelectedFolder == null && selected.size == 1) {
+            readRangeActions(chapterList, selected[0])
+        } else {
+            null
+        }
     }
     if (selected.isNotEmpty()) {
         lastSelection.items = selected
@@ -2989,7 +2993,14 @@ private fun SharedMangaBottomActionMenu(
         }.takeIf { actedOn.fastAny { !it.chapter.read } },
         onMarkAsUnreadClicked = {
             onMultiMarkAsReadClicked(actedOn.fastMap { it.chapter }, false)
-        }.takeIf { actedOn.fastAny { it.chapter.read } },
+        }.takeIf {
+            if (goodDoujinEnabled) {
+                actedOn.fastAll { it.chapter.read }
+            } else {
+                actedOn.fastAny { it.chapter.read }
+            }
+        },
+        directReadToggle = goodDoujinEnabled,
         readRanges = ranges,
         onMarkRangeClicked = onMultiMarkAsReadClicked,
         onDownloadClicked = {

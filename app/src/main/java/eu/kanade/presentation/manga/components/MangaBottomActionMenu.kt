@@ -107,6 +107,7 @@ fun MangaBottomActionMenu(
     onRemoveFromGoodDoujinClicked: (() -> Unit)? = null,
     onMarkAsReadClicked: (() -> Unit)? = null,
     onMarkAsUnreadClicked: (() -> Unit)? = null,
+    directReadToggle: Boolean = false,
     readRanges: ReadRangeActions? = null,
     onMarkRangeClicked: ((chapters: List<Chapter>, read: Boolean) -> Unit)? = null,
     onDownloadClicked: (() -> Unit)? = null,
@@ -195,21 +196,46 @@ fun MangaBottomActionMenu(
                         onClick = onPersonalListsClicked,
                     )
                 }
-                ReadStatusGroup(
-                    // The self toggle and the before/after shortcuts all act on the same read
-                    // state, so they share one slot. "Read selected" and "mark as unread" never
-                    // coexist: the self row is whichever one applies. The ranges only exist for a
-                    // single selection, and a direction with nothing left to change is dropped, so
-                    // the slot collapses back to a plain button whenever no range has work to do.
-                    onMarkAsReadClicked = onMarkAsReadClicked,
-                    onMarkAsUnreadClicked = onMarkAsUnreadClicked,
-                    selectedCount = selectedCount,
-                    readRanges = readRanges,
-                    onMarkRangeClicked = onMarkRangeClicked,
-                    confirm = confirm,
-                    confirmAction = ChapterBottomAction.READ,
-                    onLongClickItem = onLongClickItem,
-                )
+                if (directReadToggle) {
+                    ActionGroup(
+                        // 本地/Mienna 短篇本子库采用一键直点切换已读/未读，不弹「此前/此后」二级菜单。
+                        actions = listOfNotNull(
+                            onMarkAsReadClicked?.let { onClick ->
+                                BottomBarAction(
+                                    title = stringResource(MR.strings.action_read_selected),
+                                    icon = if (selectedCount == 1) Icons.Outlined.Done else Icons.Outlined.DoneAll,
+                                    onClick = onClick,
+                                )
+                            },
+                            onMarkAsUnreadClicked?.let { onClick ->
+                                BottomBarAction(
+                                    title = stringResource(MR.strings.action_mark_as_unread),
+                                    icon = Icons.Outlined.RemoveDone,
+                                    onClick = onClick,
+                                )
+                            },
+                        ),
+                        confirm = confirm,
+                        confirmAction = ChapterBottomAction.READ,
+                        onLongClickItem = onLongClickItem,
+                    )
+                } else {
+                    ReadStatusGroup(
+                        // The self toggle and the before/after shortcuts all act on the same read
+                        // state, so they share one slot. "Read selected" and "mark as unread" never
+                        // coexist: the self row is whichever one applies. The ranges only exist for a
+                        // single selection, and a direction with nothing left to change is dropped, so
+                        // the slot collapses back to a plain button whenever no range has work to do.
+                        onMarkAsReadClicked = onMarkAsReadClicked,
+                        onMarkAsUnreadClicked = onMarkAsUnreadClicked,
+                        selectedCount = selectedCount,
+                        readRanges = readRanges,
+                        onMarkRangeClicked = onMarkRangeClicked,
+                        confirm = confirm,
+                        confirmAction = ChapterBottomAction.READ,
+                        onLongClickItem = onLongClickItem,
+                    )
+                }
                 if (onDownloadClicked != null) {
                     Button(
                         title = stringResource(MR.strings.action_download),
