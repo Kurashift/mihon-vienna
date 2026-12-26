@@ -43,7 +43,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +103,7 @@ import eu.kanade.presentation.components.BottomNavFabLift
 import eu.kanade.presentation.components.RandomGestureFab
 import eu.kanade.presentation.components.TitleSelectionController
 import eu.kanade.presentation.components.rememberAtListEnd
+import eu.kanade.presentation.manga.components.BottomBarMoveAction
 import eu.kanade.presentation.manga.components.ChapterCardFolderDropState
 import eu.kanade.presentation.manga.components.ChapterCardPulseKind
 import eu.kanade.presentation.manga.components.ChapterDownloadAction
@@ -121,6 +127,7 @@ import eu.kanade.presentation.manga.components.MangaInfoBox
 import eu.kanade.presentation.manga.components.MangaToolbar
 import eu.kanade.presentation.manga.components.PartitionedLocalChapters
 import eu.kanade.presentation.manga.components.PickFolderCoverChapterDialog
+import eu.kanade.presentation.manga.components.PickTargetLocalFolderDialog
 import eu.kanade.presentation.manga.components.ReadRangeActions
 import eu.kanade.presentation.manga.components.chapterGridDragSource
 import eu.kanade.presentation.manga.components.chapterGridSlotBounds
@@ -245,13 +252,23 @@ fun MangaScreen(
         chapters: List<Chapter>,
         folderRelPath: String,
         folderTitle: String,
-    ) -> Unit = { _, _, _ -> },
+        sourceFolderRelPath: String?,
+        onSourceFolderEmptied: (() -> Unit)?,
+        onSourceFolderRestored: ((String) -> Unit)?,
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onCreateFolderFromChapters: (
         chapters: List<Chapter>,
         folderName: String,
         targetCustomOrder: Long?,
     ) -> Unit = { _, _, _ -> },
     onEjectChaptersFromFolder: (
+        folderRelPath: String,
+        folderTitle: String,
+        chapters: List<Chapter>,
+        onFolderEmptied: () -> Unit,
+        onFolderRestored: (String) -> Unit,
+    ) -> Unit = { _, _, _, _, _ -> },
+    onDissolveFolder: (
         folderRelPath: String,
         folderTitle: String,
         chapters: List<Chapter>,
@@ -361,6 +378,9 @@ fun MangaScreen(
     var pendingCreateFolderRequest by remember {
         mutableStateOf<PendingCreateLocalFolder?>(null)
     }
+    var pendingPickTargetFolder by remember {
+        mutableStateOf<PendingPickTargetLocalFolder?>(null)
+    }
     // 异步移出/移入/新建合集 I/O 期间的乐观隐藏集合，避免后台尚未刷新 Flow 前卡片闪回原位露脸再消失。
     var pendingMutationHiddenIds by remember(state.manga.id, activeFolderRelPath) {
         mutableStateOf<Set<Long>>(emptySet())
@@ -457,6 +477,107 @@ fun MangaScreen(
         onAllChapterSelected(false)
         editingTitleFolder = folder
     }
+    val onRequestDirectCreateFolder: (List<Chapter>) -> Unit = { selectedChapters ->
+        val unique = selectedChapters.distinctBy { it.id }
+        // 严格要求 >= 2 篇才允许新建合集，避免手滑建出单篇合集
+        if (unique.size >= 2) {
+            val displayTitleOf: (Chapter) -> String = { ch ->
+                ch.translatedName?.takeIf { it.isNotBlank() } ?: ch.name
+            }
+            val initial = suggestLocalFolderName(
+                titles = unique.map(displayTitleOf),
+                fallbackTitle = displayTitleOf(unique.first()),
+            )
+            pendingCreateFolderRequest = PendingCreateLocalFolder(
+                chapters = unique,
+                draggedIds = emptySet(),
+                targetChapterId = null,
+                initialName = initial,
+                targetCustomOrder = unique.first().sourceOrder.toLong(),
+                clearSelectionOnConfirm = true,
+            )
+        }
+    }
+    val onDissolveLocalFolder: (LocalFolderUiGroup) -> Unit = { folder ->
+        val chaptersToEject = folder.chapters.map { it.chapter }
+        if (chaptersToEject.isNotEmpty()) {
+            val ejectedIds = folder.chapters.mapTo(hashSetOf()) { it.id }
+            val isInsideTarget = activeFolder?.folderRelPath == folder.folderRelPath
+            if (state.isAnySelected) {
+                onAllChapterSelected(false)
+            }
+            if (isInsideTarget) {
+                pendingMutationHiddenIds = pendingMutationHiddenIds + ejectedIds
+                exitCatchPulse = chaptersToEject.size to System.currentTimeMillis()
+                exitingFolderHold = folder.copy(chapters = emptyList()) to ejectedIds
+            }
+            onDissolveFolder(
+                folder.folderRelPath,
+                folder.displayTitle,
+                chaptersToEject,
+                {
+                    if (isInsideTarget && exitingFolderHold == null) {
+                        exitingFolderHold = folder.copy(chapters = emptyList()) to ejectedIds
+                    } else if (!isInsideTarget) {
+                        landedChapterPulse = ejectedIds to System.currentTimeMillis()
+                    }
+                },
+                { restoredRel ->
+                    exitingFolderHold = null
+                    folderExitTransition = FolderExitTransitionPhase.IDLE
+                    if (isInsideTarget) {
+                        activeFolderRelPath = restoredRel
+                    }
+                },
+            )
+        }
+    }
+    val onEjectSelectedFromActiveFolder: (List<Chapter>) -> Unit = { chapters ->
+        val curFolder = activeFolder
+        if (curFolder != null && chapters.isNotEmpty()) {
+            val ejectedIds = chapters.mapTo(hashSetOf()) { it.id }
+            val willEmpty = chapters.size >= curFolder.chapters.size
+            pendingMutationHiddenIds = pendingMutationHiddenIds + ejectedIds
+            exitCatchPulse = chapters.size to System.currentTimeMillis()
+            if (willEmpty) {
+                exitingFolderHold = curFolder.copy(chapters = emptyList()) to ejectedIds
+            }
+            if (state.isAnySelected) {
+                onAllChapterSelected(false)
+            }
+            onEjectChaptersFromFolder(
+                curFolder.folderRelPath,
+                curFolder.displayTitle,
+                chapters,
+                {
+                    if (exitingFolderHold == null) {
+                        exitingFolderHold = curFolder.copy(chapters = emptyList()) to ejectedIds
+                    }
+                },
+                { restoredRel ->
+                    exitingFolderHold = null
+                    folderExitTransition = FolderExitTransitionPhase.IDLE
+                    activeFolderRelPath = restoredRel
+                },
+            )
+        }
+    }
+    val onOpenPickTargetFolder: (String, List<Chapter>, Set<String>, String?) -> Unit = {
+            title,
+            chapters,
+            excludedRels,
+            sourceFolderRel,
+        ->
+        val candidates = partitionedFolders.folders.filter { it.folderRelPath !in excludedRels }
+        if (candidates.isNotEmpty() && chapters.isNotEmpty()) {
+            pendingPickTargetFolder = PendingPickTargetLocalFolder(
+                title = title,
+                chapters = chapters.distinctBy { it.id },
+                candidateFolders = candidates,
+                sourceFolderRelPath = sourceFolderRel,
+            )
+        }
+    }
 
     val onPersonalListsChaptersClicked: (List<Chapter>) -> Unit = { chapters ->
         if (chapters.isNotEmpty()) {
@@ -517,6 +638,11 @@ fun MangaScreen(
                         )
                     }
                 }
+                MangaDetailDropTarget.CREATE_FOLDER -> {
+                    if (items.size >= 2 && singleFolder == null) {
+                        onRequestDirectCreateFolder(items.map { it.chapter })
+                    }
+                }
                 MangaDetailDropTarget.CANCEL_DRAG,
                 MangaDetailDropTarget.NONE,
                 -> Unit
@@ -539,6 +665,9 @@ fun MangaScreen(
                 draggedItems.map { it.chapter },
                 targetFolder.folderRelPath,
                 targetFolder.displayTitle,
+                null,
+                null,
+                null,
             )
         }
     }
@@ -622,6 +751,10 @@ fun MangaScreen(
             onDropExternalForItems = onDropExternalForItems,
             onAbsorbItemsIntoFolder = onAbsorbItemsIntoFolder,
             onRequestStackCreateFolder = onRequestStackCreateFolder,
+            onRequestDirectCreateFolder = onRequestDirectCreateFolder,
+            onDissolveLocalFolder = onDissolveLocalFolder,
+            onEjectSelectedFromActiveFolder = onEjectSelectedFromActiveFolder,
+            onOpenPickTargetFolder = onOpenPickTargetFolder,
             onEditChapterTranslatedTitle = onEditChapterTranslatedTitle,
             onEditFolderTranslatedTitle = onEditFolderTitleFromSelection,
             onChapterSelected = onChapterSelected,
@@ -696,6 +829,10 @@ fun MangaScreen(
             onDropExternalForItems = onDropExternalForItems,
             onAbsorbItemsIntoFolder = onAbsorbItemsIntoFolder,
             onRequestStackCreateFolder = onRequestStackCreateFolder,
+            onRequestDirectCreateFolder = onRequestDirectCreateFolder,
+            onDissolveLocalFolder = onDissolveLocalFolder,
+            onEjectSelectedFromActiveFolder = onEjectSelectedFromActiveFolder,
+            onOpenPickTargetFolder = onOpenPickTargetFolder,
             onEditChapterTranslatedTitle = onEditChapterTranslatedTitle,
             onEditFolderTranslatedTitle = onEditFolderTitleFromSelection,
             onChapterSelected = onChapterSelected,
@@ -760,11 +897,15 @@ fun MangaScreen(
             initialName = req.initialName,
             chapterCount = req.chapters.size,
             onDismissRequest = {
-                activeGridDragStateRef[0]?.cancelCreateStandby(req.draggedIds, req.targetChapterId)
+                req.targetChapterId?.let { targetId ->
+                    activeGridDragStateRef[0]?.cancelCreateStandby(req.draggedIds, targetId)
+                }
                 pendingCreateFolderRequest = null
             },
             onConfirm = { name ->
-                activeGridDragStateRef[0]?.confirmCreateStandby(req.draggedIds)
+                if (req.draggedIds.isNotEmpty()) {
+                    activeGridDragStateRef[0]?.confirmCreateStandby(req.draggedIds)
+                }
                 pendingCreateFolderRequest = null
                 val cleanName = name.trim()
                 if (cleanName.isNotEmpty()) {
@@ -777,6 +918,52 @@ fun MangaScreen(
                     onAllChapterSelected(false)
                 }
                 onCreateFolderFromChapters(req.chapters, name, req.targetCustomOrder)
+            },
+        )
+    }
+
+    pendingPickTargetFolder?.let { req ->
+        PickTargetLocalFolderDialog(
+            title = req.title,
+            folders = req.candidateFolders,
+            onDismissRequest = { pendingPickTargetFolder = null },
+            onSelectFolder = { targetFolder ->
+                pendingPickTargetFolder = null
+                if (state.isAnySelected) {
+                    onAllChapterSelected(false)
+                }
+                folderPulseEvent = FolderPulseEvent(
+                    folderRelPath = targetFolder.folderRelPath,
+                    kind = ChapterCardPulseKind.SWALLOW,
+                    count = req.chapters.size,
+                    key = System.currentTimeMillis(),
+                )
+                val srcRel = req.sourceFolderRelPath
+                onAbsorbChaptersIntoFolder(
+                    req.chapters,
+                    targetFolder.folderRelPath,
+                    targetFolder.displayTitle,
+                    srcRel,
+                    if (srcRel != null) {
+                        {
+                            if (activeFolderRelPath == srcRel) {
+                                activeFolderRelPath = null
+                                folderExitTransition = FolderExitTransitionPhase.ENTERING
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    if (srcRel != null) {
+                        { restoredRel ->
+                            exitingFolderHold = null
+                            folderExitTransition = FolderExitTransitionPhase.IDLE
+                            activeFolderRelPath = restoredRel
+                        }
+                    } else {
+                        null
+                    },
+                )
             },
         )
     }
@@ -967,6 +1154,10 @@ private fun MangaScreenSmallImpl(
     onDropExternalForItems: (List<ChapterList.Item>, LocalFolderUiGroup?, MangaDetailDropTarget) -> Unit,
     onAbsorbItemsIntoFolder: (List<ChapterList.Item>, LocalFolderUiGroup) -> Unit,
     onRequestStackCreateFolder: (List<ChapterList.Item>, ChapterList.Item) -> Unit,
+    onRequestDirectCreateFolder: (List<Chapter>) -> Unit,
+    onDissolveLocalFolder: (LocalFolderUiGroup) -> Unit,
+    onEjectSelectedFromActiveFolder: (List<Chapter>) -> Unit,
+    onOpenPickTargetFolder: (String, List<Chapter>, Set<String>, String?) -> Unit,
     onEditChapterTranslatedTitle: (ChapterList.Item) -> Unit,
     onEditFolderTranslatedTitle: (LocalFolderUiGroup) -> Unit,
 
@@ -1055,6 +1246,7 @@ private fun MangaScreenSmallImpl(
     val folderCenterInteractEnabled = folderOrgEnabled && activeFolder == null
     dropCoordinator.updateTargetKind(coverDropTargetKind)
     dropCoordinator.updateExitFolderEnabled(exitFolderDropEnabled)
+    dropCoordinator.updateCreateFolderEnabled(folderCenterInteractEnabled)
     val coverDropHintLabel = stringResource(
         if (activeFolder != null) MR.strings.local_folder_cover_drop_hint else MR.strings.manga_cover_drop_hint,
     )
@@ -1140,6 +1332,12 @@ private fun MangaScreenSmallImpl(
                     onClickClearHistory = onClearHistoryClicked,
                     onClickEditNotes = onEditNotesClicked,
                     onClickDeleteLocalFiles = onDeleteLocalMangaClicked,
+                    onClickEditFolderTitle = activeFolder
+                        ?.takeIf { folderOrgEnabled }
+                        ?.let { folder -> { onEditFolderTranslatedTitle(folder) } },
+                    onClickDissolveFolder = activeFolder
+                        ?.takeIf { folderOrgEnabled }
+                        ?.let { folder -> { onDissolveLocalFolder(folder) } },
                     actionModeCounter = selection.selectedChapterCount,
                     onCancelActionMode = { onAllChapterSelected(false) },
                     onSelectAll = selection.onSelectAllVisible,
@@ -1161,6 +1359,11 @@ private fun MangaScreenSmallImpl(
                         exitLabel = exitFolderDockLabel,
                         onExitPlaced = dropCoordinator::onFloatingExitPlaced,
                         onExitDisposed = dropCoordinator::clearFloatingExitBounds,
+                        showCreateSlot = dropCoordinator.showTopBarCreateSlot,
+                        createHighlighted = dropCoordinator.isTopBarCreateHighlighted,
+                        createLabel = createFolderReleaseLabel,
+                        onCreatePlaced = dropCoordinator::onFloatingCreatePlaced,
+                        onCreateDisposed = dropCoordinator::clearFloatingCreateBounds,
                         cancelHighlighted = dropCoordinator.isTopBarCancelHighlighted,
                         cancelLabel = cancelDragDockLabel,
                         onCancelPlaced = dropCoordinator::onFloatingCancelPlaced,
@@ -1180,7 +1383,12 @@ private fun MangaScreenSmallImpl(
         bottomBar = {
             SharedMangaBottomActionMenu(
                 selected = selection.selectedChapters,
+                selectedVisibleItems = selection.selectedVisibleItems,
+                folderByRepId = selection.folderByRepId,
                 singleSelectedFolder = selection.singleSelectedFolder,
+                activeFolder = activeFolder,
+                allFolders = partitionedFolders.folders,
+                folderOrgEnabled = folderOrgEnabled,
                 suppressed = isDraggingChapter,
                 goodDoujinEnabled = state.manga.isLocalLike(),
                 isLocalManga = state.manga.isLocal(),
@@ -1192,6 +1400,10 @@ private fun MangaScreenSmallImpl(
                 onMultiDeleteClicked = onMultiDeleteClicked,
                 onDeleteLocalChaptersClicked = onDeleteLocalChaptersClicked,
                 onMoveChaptersClicked = onMoveChaptersClicked,
+                onRequestDirectCreateFolder = onRequestDirectCreateFolder,
+                onDissolveLocalFolder = onDissolveLocalFolder,
+                onEjectSelectedFromActiveFolder = onEjectSelectedFromActiveFolder,
+                onOpenPickTargetFolder = onOpenPickTargetFolder,
                 goodDoujinChapterIds = goodDoujinChapterIds,
                 onPersonalListsClicked = onChaptersPersonalListsClicked,
                 onEditChapterTranslatedTitle = onEditChapterTranslatedTitle,
@@ -1631,6 +1843,10 @@ fun MangaScreenLargeImpl(
     onDropExternalForItems: (List<ChapterList.Item>, LocalFolderUiGroup?, MangaDetailDropTarget) -> Unit,
     onAbsorbItemsIntoFolder: (List<ChapterList.Item>, LocalFolderUiGroup) -> Unit,
     onRequestStackCreateFolder: (List<ChapterList.Item>, ChapterList.Item) -> Unit,
+    onRequestDirectCreateFolder: (List<Chapter>) -> Unit,
+    onDissolveLocalFolder: (LocalFolderUiGroup) -> Unit,
+    onEjectSelectedFromActiveFolder: (List<Chapter>) -> Unit,
+    onOpenPickTargetFolder: (String, List<Chapter>, Set<String>, String?) -> Unit,
     onEditChapterTranslatedTitle: (ChapterList.Item) -> Unit,
     onEditFolderTranslatedTitle: (LocalFolderUiGroup) -> Unit,
 
@@ -1710,6 +1926,7 @@ fun MangaScreenLargeImpl(
     val folderCenterInteractEnabled = folderOrgEnabled && activeFolder == null
     dropCoordinator.updateTargetKind(coverDropTargetKind)
     dropCoordinator.updateExitFolderEnabled(exitFolderDropEnabled)
+    dropCoordinator.updateCreateFolderEnabled(folderCenterInteractEnabled)
     val coverDropHintLabel = stringResource(
         if (activeFolder != null) MR.strings.local_folder_cover_drop_hint else MR.strings.manga_cover_drop_hint,
     )
@@ -1786,6 +2003,12 @@ fun MangaScreenLargeImpl(
                     onClickClearHistory = onClearHistoryClicked,
                     onClickEditNotes = onEditNotesClicked,
                     onClickDeleteLocalFiles = onDeleteLocalMangaClicked,
+                    onClickEditFolderTitle = activeFolder
+                        ?.takeIf { folderOrgEnabled }
+                        ?.let { folder -> { onEditFolderTranslatedTitle(folder) } },
+                    onClickDissolveFolder = activeFolder
+                        ?.takeIf { folderOrgEnabled }
+                        ?.let { folder -> { onDissolveLocalFolder(folder) } },
                     onCancelActionMode = { onAllChapterSelected(false) },
                     actionModeCounter = selection.selectedChapterCount,
                     onSelectAll = selection.onSelectAllVisible,
@@ -1807,6 +2030,11 @@ fun MangaScreenLargeImpl(
                         exitLabel = exitFolderDockLabel,
                         onExitPlaced = dropCoordinator::onFloatingExitPlaced,
                         onExitDisposed = dropCoordinator::clearFloatingExitBounds,
+                        showCreateSlot = dropCoordinator.showTopBarCreateSlot,
+                        createHighlighted = dropCoordinator.isTopBarCreateHighlighted,
+                        createLabel = createFolderReleaseLabel,
+                        onCreatePlaced = dropCoordinator::onFloatingCreatePlaced,
+                        onCreateDisposed = dropCoordinator::clearFloatingCreateBounds,
                         cancelHighlighted = dropCoordinator.isTopBarCancelHighlighted,
                         cancelLabel = cancelDragDockLabel,
                         onCancelPlaced = dropCoordinator::onFloatingCancelPlaced,
@@ -1830,7 +2058,12 @@ fun MangaScreenLargeImpl(
             ) {
                 SharedMangaBottomActionMenu(
                     selected = selection.selectedChapters,
+                    selectedVisibleItems = selection.selectedVisibleItems,
+                    folderByRepId = selection.folderByRepId,
                     singleSelectedFolder = selection.singleSelectedFolder,
+                    activeFolder = activeFolder,
+                    allFolders = partitionedFolders.folders,
+                    folderOrgEnabled = folderOrgEnabled,
                     suppressed = isDraggingChapter,
                     goodDoujinEnabled = state.manga.isLocalLike(),
                     isLocalManga = state.manga.isLocal(),
@@ -1842,6 +2075,10 @@ fun MangaScreenLargeImpl(
                     onMultiDeleteClicked = onMultiDeleteClicked,
                     onDeleteLocalChaptersClicked = onDeleteLocalChaptersClicked,
                     onMoveChaptersClicked = onMoveChaptersClicked,
+                    onRequestDirectCreateFolder = onRequestDirectCreateFolder,
+                    onDissolveLocalFolder = onDissolveLocalFolder,
+                    onEjectSelectedFromActiveFolder = onEjectSelectedFromActiveFolder,
+                    onOpenPickTargetFolder = onOpenPickTargetFolder,
                     goodDoujinChapterIds = goodDoujinChapterIds,
                     onPersonalListsClicked = onChaptersPersonalListsClicked,
                     onEditChapterTranslatedTitle = onEditChapterTranslatedTitle,
@@ -2195,6 +2432,7 @@ private class MangaVisibleSelectionState(
     val isAnySelected: Boolean,
     val isAnyChapterSelected: Boolean,
     val selectedChapterCount: Int,
+    val selectedVisibleItems: List<ChapterList.Item>,
     val selectedChapters: List<ChapterList.Item>,
     val singleSelectedFolder: LocalFolderUiGroup?,
     val onToggleVisibleItemSelection: (ChapterList.Item, Boolean, Boolean) -> Unit,
@@ -2263,6 +2501,7 @@ private fun rememberMangaVisibleSelectionState(
         isAnySelected = state.isAnySelected,
         isAnyChapterSelected = isAnyChapterSelected,
         selectedChapterCount = selectedVisibleItems.size,
+        selectedVisibleItems = selectedVisibleItems,
         selectedChapters = selectedChapters,
         singleSelectedFolder = singleSelectedFolder,
         onToggleVisibleItemSelection = onToggleVisibleItemSelection,
@@ -2384,6 +2623,7 @@ private fun rememberMangaChapterReorderController(
             dragging = currentCoverDropEnabled,
             allowCoverDrop = currentCoverDropEnabled && !isMulti,
             allowExitDrop = currentCoverDropEnabled && !stackHasFolder,
+            allowCreateDrop = currentFolderCenterInteractEnabled && isMulti && !stackHasFolder,
         )
     }
     val finishListDrag: (ChapterList.Item, LocalFolderUiGroup?, MangaDetailDropTarget) -> Boolean = {
@@ -2476,6 +2716,7 @@ private fun rememberMangaChapterReorderController(
                     dragging = active && currentCoverDropEnabled,
                     allowCoverDrop = active && currentCoverDropEnabled && !isMulti,
                     allowExitDrop = active && currentCoverDropEnabled && !stackHasFolder,
+                    allowCreateDrop = active && currentFolderCenterInteractEnabled && isMulti && !stackHasFolder,
                 )
             },
             onExternalDropChanged = { target ->
@@ -2573,7 +2814,12 @@ private fun rememberMangaChapterReorderController(
 @Composable
 private fun SharedMangaBottomActionMenu(
     selected: List<ChapterList.Item>,
+    selectedVisibleItems: List<ChapterList.Item> = emptyList(),
+    folderByRepId: Map<Long, LocalFolderUiGroup> = emptyMap(),
     singleSelectedFolder: LocalFolderUiGroup? = null,
+    activeFolder: LocalFolderUiGroup? = null,
+    allFolders: List<LocalFolderUiGroup> = emptyList(),
+    folderOrgEnabled: Boolean = false,
     suppressed: Boolean,
     goodDoujinEnabled: Boolean,
     isLocalManga: Boolean,
@@ -2585,6 +2831,10 @@ private fun SharedMangaBottomActionMenu(
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
     onDeleteLocalChaptersClicked: (List<Chapter>) -> Unit,
     onMoveChaptersClicked: (List<Chapter>) -> Unit,
+    onRequestDirectCreateFolder: (List<Chapter>) -> Unit = {},
+    onDissolveLocalFolder: (LocalFolderUiGroup) -> Unit = {},
+    onEjectSelectedFromActiveFolder: (List<Chapter>) -> Unit = {},
+    onOpenPickTargetFolder: (String, List<Chapter>, Set<String>, String?) -> Unit = { _, _, _, _ -> },
     goodDoujinChapterIds: Set<Long>,
     onPersonalListsClicked: ((List<Chapter>) -> Unit)?,
     onEditChapterTranslatedTitle: (ChapterList.Item) -> Unit,
@@ -2592,26 +2842,132 @@ private fun SharedMangaBottomActionMenu(
     fillFraction: Float,
     modifier: Modifier = Modifier,
 ) {
-    // The row keeps drawing the last real selection while it animates out. Recomputing the
-    // actions from an empty list instead would make every "all selected chapters share this
-    // state" check come out true — fastAll over nothing is vacuously true — which swaps the
-    // row for a different set of buttons on the very frame the bar starts collapsing. That
-    // is the flicker on leaving selection mode.
     val lastSelection = remember { SelectionMemory() }
     val liveRanges = remember(selected, chapterList, singleSelectedFolder) {
         if (singleSelectedFolder == null && selected.size == 1) readRangeActions(chapterList, selected[0]) else null
     }
     if (selected.isNotEmpty()) {
         lastSelection.items = selected
+        lastSelection.visibleItems = selectedVisibleItems
         lastSelection.singleSelectedFolder = singleSelectedFolder
         lastSelection.readRanges = liveRanges
     }
     val actedOn = if (selected.isNotEmpty()) selected else lastSelection.items
+    val actedVisible = if (selected.isNotEmpty()) selectedVisibleItems else lastSelection.visibleItems
     val effectiveSingleFolder = if (selected.isNotEmpty()) singleSelectedFolder else lastSelection.singleSelectedFolder
-    // The before/after entries follow the order the chapters are listed in, so they mean the
-    // same thing in the grid and under every sort. They are a single-selection affordance: a
-    // multi-selection gets none, and its read slot still opens a menu over the directions left.
     val ranges = if (selected.isNotEmpty()) liveRanges else lastSelection.readRanges
+
+    val selectedFolderRels = actedVisible.mapNotNull { folderByRepId[it.id]?.folderRelPath }.toSet()
+    val selectionHasFolder = selectedFolderRels.isNotEmpty()
+    val actedChapters = actedOn.fastMap { it.chapter }
+    val canMoveOtherAuthor = isLocalManga && actedOn.fastAny { !it.chapter.url.isSingleChapterChapterUrl() }
+    val createFolderLabel = stringResource(MR.strings.local_folder_action_create)
+    val moveIntoLabel = stringResource(MR.strings.local_folder_action_move_into)
+    val moveOtherFolderLabel = stringResource(MR.strings.local_folder_action_move_to_other)
+    val mergeFolderLabel = stringResource(MR.strings.local_folder_action_merge_into)
+    val ejectRootLabel = stringResource(MR.strings.local_folder_action_eject_to_root)
+    val dissolveLabel = stringResource(MR.strings.local_folder_action_dissolve)
+    val moveOtherAuthorLabel = stringResource(MR.strings.local_folder_action_move_other_author)
+    val pickTargetTitle = stringResource(MR.strings.local_folder_pick_target_title)
+
+    val moveMenuActions = buildList {
+        if (!isLocalManga) return@buildList
+        if (folderOrgEnabled) {
+            when {
+                activeFolder != null -> {
+                    add(
+                        BottomBarMoveAction(
+                            title = ejectRootLabel,
+                            icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                            onClick = { onEjectSelectedFromActiveFolder(actedChapters) },
+                        ),
+                    )
+                    val otherFolders = allFolders.filter { it.folderRelPath != activeFolder.folderRelPath }
+                    if (otherFolders.isNotEmpty()) {
+                        add(
+                            BottomBarMoveAction(
+                                title = moveOtherFolderLabel,
+                                icon = Icons.Outlined.Folder,
+                                onClick = {
+                                    onOpenPickTargetFolder(
+                                        pickTargetTitle,
+                                        actedChapters,
+                                        setOf(activeFolder.folderRelPath),
+                                        activeFolder.folderRelPath,
+                                    )
+                                },
+                            ),
+                        )
+                    }
+                }
+                effectiveSingleFolder != null -> {
+                    add(
+                        BottomBarMoveAction(
+                            title = dissolveLabel,
+                            icon = Icons.Outlined.FolderOpen,
+                            onClick = { onDissolveLocalFolder(effectiveSingleFolder) },
+                        ),
+                    )
+                    val otherFolders = allFolders.filter { it.folderRelPath != effectiveSingleFolder.folderRelPath }
+                    if (otherFolders.isNotEmpty()) {
+                        add(
+                            BottomBarMoveAction(
+                                title = mergeFolderLabel,
+                                icon = Icons.Outlined.Folder,
+                                onClick = {
+                                    onOpenPickTargetFolder(
+                                        pickTargetTitle,
+                                        actedChapters,
+                                        setOf(effectiveSingleFolder.folderRelPath),
+                                        null,
+                                    )
+                                },
+                            ),
+                        )
+                    }
+                }
+                else -> {
+                    if (!selectionHasFolder && actedChapters.size >= 2) {
+                        add(
+                            BottomBarMoveAction(
+                                title = createFolderLabel,
+                                icon = Icons.Outlined.CreateNewFolder,
+                                onClick = { onRequestDirectCreateFolder(actedChapters) },
+                            ),
+                        )
+                    }
+                    val targetFolders = allFolders.filter { it.folderRelPath !in selectedFolderRels }
+                    if (targetFolders.isNotEmpty()) {
+                        add(
+                            BottomBarMoveAction(
+                                title = moveIntoLabel,
+                                icon = Icons.Outlined.Folder,
+                                onClick = {
+                                    onOpenPickTargetFolder(
+                                        pickTargetTitle,
+                                        actedChapters,
+                                        selectedFolderRels,
+                                        null,
+                                    )
+                                },
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        if (canMoveOtherAuthor) {
+            add(
+                BottomBarMoveAction(
+                    title = moveOtherAuthorLabel,
+                    icon = Icons.Outlined.DriveFileMove,
+                    onClick = { onMoveChaptersClicked(actedChapters) },
+                    showDividerBefore = isNotEmpty(),
+                ),
+            )
+        }
+    }
+
     MangaBottomActionMenu(
         // A chapter is on the move: the bar would cover the row being dragged over.
         visible = selected.isNotEmpty() && !suppressed,
@@ -2631,8 +2987,6 @@ private fun SharedMangaBottomActionMenu(
         onMarkAsReadClicked = {
             onMultiMarkAsReadClicked(actedOn.fastMap { it.chapter }, true)
         }.takeIf { actedOn.fastAny { !it.chapter.read } },
-        // Unread stays offered whenever any selected chapter has read state to clear, so a mixed
-        // selection reaches the read menu with BOTH directions instead of collapsing into read.
         onMarkAsUnreadClicked = {
             onMultiMarkAsReadClicked(actedOn.fastMap { it.chapter }, false)
         }.takeIf { actedOn.fastAny { it.chapter.read } },
@@ -2646,23 +3000,14 @@ private fun SharedMangaBottomActionMenu(
         onDeleteClicked = {
             onMultiDeleteClicked(actedOn.fastMap { it.chapter })
         }.takeIf {
-            // Local manga chapters are all reported as "downloaded", but they are not
-            // managed by the download manager, so deleting them would do nothing. For local
-            // manga the slot is taken over by the local file deletion instead.
             !isLocalManga && actedOn.fastAny { it.downloadState == Download.State.DOWNLOADED }
         },
         onDeleteLocalFilesClicked = {
             onDeleteLocalChaptersClicked(actedOn.fastMap { it.chapter })
         }.takeIf {
-            // A folder-level single chapter is the work directory itself; erasing it erases the
-            // work, which is the same outcome as deleting the last chapter of a two-level work.
             isLocalManga
         },
-        onMoveClicked = {
-            onMoveChaptersClicked(actedOn.fastMap { it.chapter })
-        }.takeIf {
-            goodDoujinEnabled && actedOn.fastAny { !it.chapter.url.isSingleChapterChapterUrl() }
-        },
+        moveMenuActions = moveMenuActions,
         onEditTranslatedTitleClicked = when {
             effectiveSingleFolder != null -> {
                 { onEditFolderTranslatedTitle(effectiveSingleFolder) }
@@ -2721,6 +3066,7 @@ private fun readRangeActions(
  */
 private class SelectionMemory {
     var items: List<ChapterList.Item> = emptyList()
+    var visibleItems: List<ChapterList.Item> = emptyList()
     var singleSelectedFolder: LocalFolderUiGroup? = null
     var readRanges: ReadRangeActions? = null
 }
@@ -3500,6 +3846,7 @@ private fun ChapterGridCard(
                 gridDragState.activeExternalDrop == MangaDetailDropTarget.CANCEL_DRAG ->
                     stringResource(MR.strings.manga_drag_cancel_dock_label)
                 gridDragState.activeExternalDrop == MangaDetailDropTarget.EXIT_FOLDER -> exitFolderReleaseLabel
+                gridDragState.activeExternalDrop == MangaDetailDropTarget.CREATE_FOLDER -> createFolderReleaseLabel
                 gridDragState.activeExternalDrop != MangaDetailDropTarget.NONE -> coverDropReleaseLabel
                 gridDragState.absorbingTargetId != null -> absorbFolderReleaseLabel
                 gridDragState.creatingFolderTargetId != null -> createFolderReleaseLabel
@@ -3772,10 +4119,17 @@ data class FolderPulseEvent(
 data class PendingCreateLocalFolder(
     val chapters: List<Chapter>,
     val draggedIds: Set<Long>,
-    val targetChapterId: Long,
+    val targetChapterId: Long?,
     val initialName: String,
     val targetCustomOrder: Long?,
     val clearSelectionOnConfirm: Boolean = false,
+)
+
+private data class PendingPickTargetLocalFolder(
+    val title: String,
+    val chapters: List<Chapter>,
+    val candidateFolders: List<LocalFolderUiGroup>,
+    val sourceFolderRelPath: String?,
 )
 
 private const val LOCAL_CHAPTER_GRID_COLUMNS = 3

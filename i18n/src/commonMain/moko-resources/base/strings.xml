@@ -1794,6 +1794,15 @@
     <string name="local_folder_organize_failed">Failed to organize collection</string>
     <string name="local_folder_already_exists">Collection "%1$s" already exists</string>
     <string name="local_folder_open_author_page">Open author page</string>
+    <string name="local_folder_action_create">New collection…</string>
+    <string name="local_folder_action_move_into">Move to collection…</string>
+    <string name="local_folder_action_move_to_other">Move to another collection…</string>
+    <string name="local_folder_action_merge_into">Merge into collection…</string>
+    <string name="local_folder_action_eject_to_root">Move out to author folder</string>
+    <string name="local_folder_action_dissolve">Dissolve collection</string>
+    <string name="local_folder_action_move_other_author">Move to another author…</string>
+    <string name="local_folder_pick_target_title">Choose collection</string>
+    <string name="local_folder_dissolved_undo">Dissolved "%1$s"</string>
     <string name="personal_list_clear_confirm_title">Clear "%1$s"?</string>
     <string name="personal_list_clear_confirm_message">Remove all %1$d entries from "%2$s"? Local files will not be deleted.</string>
     <string name="good_doujin_clear_confirm_title">Clear Treasured?</string>

@@ -90,6 +90,13 @@ import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import kotlin.time.Duration.Companion.seconds
 
+data class BottomBarMoveAction(
+    val title: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit,
+    val showDividerBefore: Boolean = false,
+)
+
 @Composable
 fun MangaBottomActionMenu(
     visible: Boolean,
@@ -108,6 +115,7 @@ fun MangaBottomActionMenu(
     onEditTranslatedTitleClicked: (() -> Unit)? = null,
     onPersonalListsClicked: (() -> Unit)? = null,
     onMoveClicked: (() -> Unit)? = null,
+    moveMenuActions: List<BottomBarMoveAction> = emptyList(),
     selectedCount: Int = 0,
 ) {
     AnimatedVisibility(
@@ -214,14 +222,45 @@ fun MangaBottomActionMenu(
                 // Single-selection actions sit after the ones that survive multi-selection, so
                 // entering selection mode drops the trailing buttons as one contiguous group
                 // instead of tearing a hole in the middle of the row.
-                if (onMoveClicked != null) {
+                if (moveMenuActions.size > 1) {
+                    var moveExpanded by remember { mutableStateOf(false) }
                     Button(
                         title = stringResource(MR.strings.action_move_to),
                         icon = Icons.Outlined.DriveFileMove,
                         toConfirm = confirm.isShowing(ChapterBottomAction.MOVE),
                         onLongClick = { onLongClickItem(ChapterBottomAction.MOVE) },
-                        onClick = onMoveClicked,
-                    )
+                        onClick = { moveExpanded = true },
+                    ) {
+                        BottomBarDropdownMenu(
+                            expanded = moveExpanded,
+                            onDismissRequest = { moveExpanded = false },
+                        ) {
+                            moveMenuActions.forEachIndexed { idx, action ->
+                                if (action.showDividerBefore && idx > 0) {
+                                    HorizontalDivider()
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(action.title) },
+                                    leadingIcon = { Icon(action.icon, contentDescription = null) },
+                                    onClick = {
+                                        moveExpanded = false
+                                        action.onClick()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val directMoveClick = moveMenuActions.singleOrNull()?.onClick ?: onMoveClicked
+                    if (directMoveClick != null) {
+                        Button(
+                            title = stringResource(MR.strings.action_move_to),
+                            icon = Icons.Outlined.DriveFileMove,
+                            toConfirm = confirm.isShowing(ChapterBottomAction.MOVE),
+                            onLongClick = { onLongClickItem(ChapterBottomAction.MOVE) },
+                            onClick = directMoveClick,
+                        )
+                    }
                 }
                 if (onEditTranslatedTitleClicked != null) {
                     Button(

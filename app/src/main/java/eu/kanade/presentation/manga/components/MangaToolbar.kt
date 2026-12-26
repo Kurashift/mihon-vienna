@@ -55,6 +55,8 @@ fun MangaToolbar(
     onClickClearHistory: () -> Unit,
     onClickEditNotes: () -> Unit,
     onClickDeleteLocalFiles: (() -> Unit)? = null,
+    onClickEditFolderTitle: (() -> Unit)? = null,
+    onClickDissolveFolder: (() -> Unit)? = null,
 
     // For action mode
     actionModeCounter: Int,
@@ -175,6 +177,26 @@ fun MangaToolbar(
                             title = stringResource(MR.strings.label_more),
                             icon = Icons.Outlined.MoreVert,
                             content = { dismiss ->
+                                val folderActions = listOfNotNull(
+                                    onClickEditFolderTitle?.let {
+                                        stringResource(MR.strings.local_folder_edit_translated_title) to it
+                                    },
+                                    onClickDissolveFolder?.let {
+                                        stringResource(MR.strings.local_folder_action_dissolve) to it
+                                    },
+                                )
+                                folderActions.forEach { (title, action) ->
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { androidx.compose.material3.Text(title) },
+                                        onClick = {
+                                            dismiss()
+                                            action()
+                                        },
+                                    )
+                                }
+                                if (folderActions.isNotEmpty()) {
+                                    androidx.compose.material3.HorizontalDivider()
+                                }
                                 listOfNotNull(
                                     onClickEditCategory?.let {
                                         stringResource(MR.strings.action_edit_categories) to it

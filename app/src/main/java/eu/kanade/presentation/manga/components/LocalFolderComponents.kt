@@ -785,3 +785,78 @@ fun CreateLocalFolderDialog(
         },
     )
 }
+
+/**
+ * 极简目标合集选择弹窗（用于底栏「移入合集 / 移到其他合集 / 合并到其他合集」），点选即执行并挂撤销条。
+ */
+@Composable
+fun PickTargetLocalFolderDialog(
+    title: String,
+    folders: List<LocalFolderUiGroup>,
+    onSelectFolder: (LocalFolderUiGroup) -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        title = { Text(text = title) },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(
+                    items = folders,
+                    key = { it.folderRelPath },
+                ) { folder ->
+                    val coverRequest = remember(folder.folderRelPath, folder.coverUpdatedAt, folder.coverModel) {
+                        folder.buildCoverRequest(context)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectFolder(folder) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AsyncImage(
+                            model = coverRequest,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            error = ColorPainter(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            modifier = Modifier
+                                .width(40.dp)
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(4.dp)),
+                        )
+                        Text(
+                            text = folder.displayTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = stringResource(MR.strings.local_folder_chapter_count, folder.totalCount),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismissRequest) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
+}
