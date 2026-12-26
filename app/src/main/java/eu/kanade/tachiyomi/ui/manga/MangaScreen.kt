@@ -377,6 +377,7 @@ class MangaScreen(
                 editTranslatedTitleChapterId = item.chapter.id
             },
             onEditFolderTranslatedTitle = viewModel::updateFolderTranslatedTitle,
+            onUpdateMangaCoverFromChapter = viewModel::updateMangaCoverFromChapter,
             onUpdateFolderCover = viewModel::updateFolderCoverFromUri,
             onUpdateFolderCoverFromChapter = viewModel::updateFolderCoverFromChapter,
             onResetFolderCover = viewModel::resetFolderCover,

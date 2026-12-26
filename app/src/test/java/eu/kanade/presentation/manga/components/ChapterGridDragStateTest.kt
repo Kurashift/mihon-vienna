@@ -403,4 +403,78 @@ class ChapterGridDragStateTest {
         assertTrue(abs(shift.y) < 0.5f, "left ${shift.y} px to travel")
         assertTrue(abs(speed.y) < 12f, "still moving at ${speed.y} px/s")
     }
+
+    @Test
+    fun `inline cover visibility flips to floating dock once scrolled past threshold`() {
+        val visibleCover = Rect(16f, 120f, 156f, 330f)
+        assertTrue(isInlineCoverVisibleInViewport(visibleCover, viewportTopY = 100f))
+
+        // Only 20px left under the app bar (< 36px threshold): should switch to floating dock.
+        val mostlyHiddenCover = Rect(16f, -90f, 156f, 120f)
+        assertFalse(isInlineCoverVisibleInViewport(mostlyHiddenCover, viewportTopY = 100f))
+
+        assertFalse(isInlineCoverVisibleInViewport(null, viewportTopY = 100f))
+    }
+
+    @Test
+    fun `cover drop hit-test prefers inline cover when visible and floating dock when off-screen`() {
+        val inlineCover = Rect(16f, 120f, 156f, 330f)
+        val scrolledOffCover = Rect(16f, -200f, 156f, 10f)
+        val floatingDock = Rect(180f, 108f, 380f, 162f)
+
+        assertEquals(
+            MangaDetailDropTarget.WORK_COVER,
+            resolveCoverDropTarget(
+                pointerRoot = Offset(80f, 200f),
+                inlineCoverBounds = inlineCover,
+                floatingCoverBounds = floatingDock,
+                viewportTopY = 100f,
+                isDraggingSingleItem = true,
+                targetKind = MangaDetailDropTarget.WORK_COVER,
+                slopPx = 12f,
+            ),
+        )
+
+        // When inline cover is visible, hovering the hidden floating dock rect must not hit.
+        assertEquals(
+            MangaDetailDropTarget.NONE,
+            resolveCoverDropTarget(
+                pointerRoot = Offset(260f, 130f),
+                inlineCoverBounds = inlineCover,
+                floatingCoverBounds = floatingDock,
+                viewportTopY = 100f,
+                isDraggingSingleItem = true,
+                targetKind = MangaDetailDropTarget.WORK_COVER,
+                slopPx = 12f,
+            ),
+        )
+
+        // Once scrolled off-screen, the floating dock takes over seamlessly (including folder mode).
+        assertEquals(
+            MangaDetailDropTarget.FOLDER_COVER,
+            resolveCoverDropTarget(
+                pointerRoot = Offset(260f, 130f),
+                inlineCoverBounds = scrolledOffCover,
+                floatingCoverBounds = floatingDock,
+                viewportTopY = 100f,
+                isDraggingSingleItem = true,
+                targetKind = MangaDetailDropTarget.FOLDER_COVER,
+                slopPx = 12f,
+            ),
+        )
+
+        // Disabled when not dragging a single item.
+        assertEquals(
+            MangaDetailDropTarget.NONE,
+            resolveCoverDropTarget(
+                pointerRoot = Offset(80f, 200f),
+                inlineCoverBounds = inlineCover,
+                floatingCoverBounds = floatingDock,
+                viewportTopY = 100f,
+                isDraggingSingleItem = false,
+                targetKind = MangaDetailDropTarget.WORK_COVER,
+                slopPx = 12f,
+            ),
+        )
+    }
 }

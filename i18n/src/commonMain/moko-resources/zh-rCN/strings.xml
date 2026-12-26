@@ -1613,6 +1613,15 @@
     <string name="local_folder_cover_update_failed">更新合集封面失败</string>
     <string name="local_folder_cover_read_chapter_failed">未能读取该篇封面</string>
     <string name="local_folder_cover_set_failed">设置合集封面失败</string>
+    <string name="local_folder_cover_updated">已设为合集封面</string>
+    <string name="local_folder_cover_drop_hint">拖到此处设为合集封面</string>
+    <string name="local_folder_cover_drop_release">松手设为合集封面</string>
+    <string name="local_folder_cover_drop_dock_label">设为合集封面</string>
+    <string name="manga_cover_updated_from_chapter">已设为主封面</string>
+    <string name="manga_cover_set_failed">设置主封面失败</string>
+    <string name="manga_cover_drop_hint">拖到此处设为主封面</string>
+    <string name="manga_cover_drop_release">松手设为主封面</string>
+    <string name="manga_cover_drop_dock_label">设为主封面</string>
     <string name="local_folder_open_author_page">打开作者页</string>
     <string name="personal_list_clear_confirm_title">清空「%1$s」？</string>
     <string name="personal_list_clear_confirm_message">从「%2$s」移除全部 %1$d 条记录？不会删除本地文件。</string>

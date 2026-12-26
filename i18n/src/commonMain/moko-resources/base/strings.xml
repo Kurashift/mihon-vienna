@@ -1765,6 +1765,15 @@
     <string name="local_folder_cover_update_failed">Failed to update collection cover</string>
     <string name="local_folder_cover_read_chapter_failed">Unable to read chapter cover</string>
     <string name="local_folder_cover_set_failed">Failed to set collection cover</string>
+    <string name="local_folder_cover_updated">Set as collection cover</string>
+    <string name="local_folder_cover_drop_hint">Drop to set collection cover</string>
+    <string name="local_folder_cover_drop_release">Release for collection cover</string>
+    <string name="local_folder_cover_drop_dock_label">Set collection cover</string>
+    <string name="manga_cover_updated_from_chapter">Set as main cover</string>
+    <string name="manga_cover_set_failed">Failed to set main cover</string>
+    <string name="manga_cover_drop_hint">Drop to set cover</string>
+    <string name="manga_cover_drop_release">Release for main cover</string>
+    <string name="manga_cover_drop_dock_label">Set as main cover</string>
     <string name="local_folder_open_author_page">Open author page</string>
     <string name="personal_list_clear_confirm_title">Clear "%1$s"?</string>
     <string name="personal_list_clear_confirm_message">Remove all %1$d entries from "%2$s"? Local files will not be deleted.</string>
