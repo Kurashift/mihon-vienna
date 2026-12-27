@@ -1235,6 +1235,11 @@
     <string name="local_library_chapter_title_translations_imported">已匯入 %1$d 個篇目譯名，略過 %2$d 個空白或未符合的項目</string>
     <string name="chapter_title_translation_export_failed">篇目譯名匯出失敗</string>
     <string name="chapter_title_translation_imported">已匯入 %1$d 個篇目譯名，略過 %2$d 個空白或未符合的項目</string>
+    <string name="chapter_title_translation_imported_hidden">已匯入 %1$d 個譯名，目前未顯示</string>
+    <string name="chapter_translated_title_saved_hidden">譯名已儲存，目前未顯示</string>
+    <string name="local_library_translations_imported_title">已匯入 %1$d 個譯名</string>
+    <string name="local_library_translations_imported_hidden_body">目前未顯示譯名。</string>
+    <string name="action_show_translated_titles">顯示譯名</string>
     <string name="chapter_title_translation_import_failed">篇目譯名匯入失敗</string>
     <string name="edit_chapter_translated_title">編輯譯名</string>
     <string name="chapter_translated_title">譯名</string>

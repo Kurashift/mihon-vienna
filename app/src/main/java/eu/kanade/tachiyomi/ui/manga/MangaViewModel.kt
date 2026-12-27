@@ -132,6 +132,7 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaWithChapterCount
 import tachiyomi.domain.manga.model.applyFilter
+import tachiyomi.domain.manga.model.isTranslatedChapterDisplayMode
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
@@ -1934,14 +1935,35 @@ class MangaViewModel(
                 if (plan.updates.isNotEmpty()) {
                     updateChapter.awaitAll(plan.updates)
                 }
-                withUIContext {
-                    snackbarHostState.showSnackbarReplacing(
-                        context.stringResource(
-                            MR.strings.chapter_title_translation_imported,
-                            plan.updates.size,
-                            plan.ignoredCount,
-                        ),
-                    )
+                val currentManga = successState?.manga
+                if (
+                    plan.updates.isNotEmpty() &&
+                    currentManga?.isLocal() == true &&
+                    !isTranslatedChapterDisplayMode(currentManga.displayMode)
+                ) {
+                    val result = withUIContext {
+                        snackbarHostState.showSnackbarReplacing(
+                            message = context.stringResource(
+                                MR.strings.chapter_title_translation_imported_hidden,
+                                plan.updates.size,
+                            ),
+                            actionLabel = context.stringResource(MR.strings.action_show_translated_titles),
+                            duration = SnackbarDuration.Long,
+                        )
+                    }
+                    if (result == SnackbarResult.ActionPerformed) {
+                        setDisplayMode(Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY)
+                    }
+                } else {
+                    withUIContext {
+                        snackbarHostState.showSnackbarReplacing(
+                            context.stringResource(
+                                MR.strings.chapter_title_translation_imported,
+                                plan.updates.size,
+                                plan.ignoredCount,
+                            ),
+                        )
+                    }
                 }
             }.onFailure { error ->
                 logcat(LogPriority.ERROR, error)
@@ -1955,13 +1977,31 @@ class MangaViewModel(
     }
 
     fun updateChapterTranslatedTitle(chapter: Chapter, translatedTitle: String) {
+        val trimmed = translatedTitle.trim()
         viewModelScope.launchIO {
             updateChapter.await(
                 ChapterUpdate(
                     id = chapter.id,
-                    translatedName = translatedTitle.trim(),
+                    translatedName = trimmed,
                 ),
             )
+            showSavedTranslationHiddenSnackbarIfNeeded(trimmed)
+        }
+    }
+
+    private suspend fun showSavedTranslationHiddenSnackbarIfNeeded(savedTitle: String) {
+        if (savedTitle.isEmpty()) return
+        val currentManga = successState?.manga ?: return
+        if (!currentManga.isLocal() || isTranslatedChapterDisplayMode(currentManga.displayMode)) return
+        val result = withUIContext {
+            snackbarHostState.showSnackbarReplacing(
+                message = context.stringResource(MR.strings.chapter_translated_title_saved_hidden),
+                actionLabel = context.stringResource(MR.strings.action_show_translated_titles),
+                duration = SnackbarDuration.Long,
+            )
+        }
+        if (result == SnackbarResult.ActionPerformed) {
+            setDisplayMode(Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY)
         }
     }
 
@@ -2281,6 +2321,7 @@ class MangaViewModel(
                 Injekt.get<eu.kanade.tachiyomi.data.mienna.MiennaSyncService>()
                     .markLocalDirtyAndScheduleSync()
             }
+            showSavedTranslationHiddenSnackbarIfNeeded(translatedTitle.trim())
         }
     }
 

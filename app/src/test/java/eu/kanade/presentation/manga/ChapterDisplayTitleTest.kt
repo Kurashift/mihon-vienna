@@ -1,10 +1,15 @@
 package eu.kanade.presentation.manga
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.isTranslatedChapterDisplayMode
 
 class ChapterDisplayTitleTest {
 
@@ -115,5 +120,21 @@ class ChapterDisplayTitleTest {
 
         assertEquals("译名", result.title)
         assertEquals("原名", result.originalTitle)
+    }
+
+    @Test
+    fun `isTranslatedChapterDisplayMode recognizes only translated modes across mixed flags`() {
+        val otherFlags = Manga.CHAPTER_SORTING_ALPHABET or Manga.CHAPTER_SORT_ASC
+        assertFalse(isTranslatedChapterDisplayMode(Manga.CHAPTER_DISPLAY_NAME or otherFlags))
+        assertFalse(isTranslatedChapterDisplayMode(Manga.CHAPTER_DISPLAY_NUMBER or otherFlags))
+        assertTrue(isTranslatedChapterDisplayMode(Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY or otherFlags))
+        assertTrue(isTranslatedChapterDisplayMode(Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL or otherFlags))
+    }
+
+    @Test
+    fun `localChapterDisplayMode defaults to translated only`() {
+        val prefs = LibraryPreferences(InMemoryPreferenceStore())
+        assertEquals(Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY, prefs.localChapterDisplayMode.defaultValue())
+        assertEquals(Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY, prefs.localChapterDisplayMode.get())
     }
 }

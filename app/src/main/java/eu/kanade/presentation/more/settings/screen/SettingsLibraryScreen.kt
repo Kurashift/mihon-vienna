@@ -35,6 +35,7 @@ import tachiyomi.domain.library.service.LibraryPreferences.Companion.MANGA_NON_R
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MANGA_OUTSIDE_RELEASE_PERIOD
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MARK_DUPLICATE_CHAPTER_READ_EXISTING
 import tachiyomi.domain.library.service.LibraryPreferences.Companion.MARK_DUPLICATE_CHAPTER_READ_NEW
+import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
@@ -61,6 +62,20 @@ object SettingsLibraryScreen : SearchableSettings {
             Preference.PreferenceGroup(
                 title = stringResource(MR.strings.local_works_settings),
                 preferenceItems = listOf(
+                    Preference.PreferenceItem.ListPreference(
+                        preference = libraryPreferences.localChapterDisplayMode,
+                        entries = linkedMapOf(
+                            Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY to
+                                stringResource(MR.strings.chapter_display_translated_only),
+                            Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL to
+                                stringResource(MR.strings.chapter_display_translated_and_original),
+                            Manga.CHAPTER_DISPLAY_NAME to
+                                stringResource(MR.strings.chapter_display_original_only),
+                            Manga.CHAPTER_DISPLAY_NUMBER to
+                                stringResource(MR.strings.show_chapter_number),
+                        ),
+                        title = stringResource(MR.strings.chapter_display_title_section),
+                    ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = base.localChapterCoversEnabled,
                         title = stringResource(MR.strings.local_chapter_covers),

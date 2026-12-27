@@ -46,3 +46,13 @@ fun shouldDisplayChapterNumber(sourceId: Long, localDisplayMode: Long): Boolean 
     if (sourceId != LOCAL_SOURCE_ID) return true
     return localDisplayMode and Manga.CHAPTER_DISPLAY_MASK == Manga.CHAPTER_DISPLAY_NUMBER
 }
+
+/**
+ * Returns whether [displayMode] shows translated chapter titles (either alone or alongside the
+ * original title). Accepts either a raw `chapterFlags` value or a masked display mode constant.
+ */
+fun isTranslatedChapterDisplayMode(displayMode: Long): Boolean {
+    val mode = displayMode and Manga.CHAPTER_DISPLAY_MASK
+    return mode == Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY ||
+        mode == Manga.CHAPTER_DISPLAY_TRANSLATED_AND_ORIGINAL
+}

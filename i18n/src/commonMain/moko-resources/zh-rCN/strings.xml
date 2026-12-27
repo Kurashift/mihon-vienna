@@ -290,6 +290,11 @@
     <string name="local_library_chapter_title_translations_imported">已导入 %1$d 个篇目译名，忽略 %2$d 个空白或未匹配条目</string>
     <string name="chapter_title_translation_export_failed">篇目译名导出失败</string>
     <string name="chapter_title_translation_imported">已导入 %1$d 个篇目译名，忽略 %2$d 个空白或未匹配条目</string>
+    <string name="chapter_title_translation_imported_hidden">已导入 %1$d 个译名，当前未显示</string>
+    <string name="chapter_translated_title_saved_hidden">译名已保存，当前未显示</string>
+    <string name="local_library_translations_imported_title">已导入 %1$d 个译名</string>
+    <string name="local_library_translations_imported_hidden_body">当前未显示译名。</string>
+    <string name="action_show_translated_titles">显示译名</string>
     <string name="chapter_title_translation_import_failed">篇目译名导入失败</string>
     <string name="edit_chapter_translated_title">编辑译名</string>
     <string name="chapter_translated_title">译名</string>

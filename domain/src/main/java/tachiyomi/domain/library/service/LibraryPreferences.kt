@@ -174,7 +174,7 @@ class LibraryPreferences(
 
     val localChapterDisplayMode: Preference<Long> = preferenceStore.getLong(
         "default_local_chapter_display_mode",
-        Manga.CHAPTER_DISPLAY_NAME,
+        Manga.CHAPTER_DISPLAY_TRANSLATED_ONLY,
     )
 
     val sortChapterByAscendingOrDescending: Preference<Long> = preferenceStore.getLong(
