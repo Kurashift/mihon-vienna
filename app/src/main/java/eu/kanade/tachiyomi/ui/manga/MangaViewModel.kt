@@ -571,11 +571,21 @@ class MangaViewModel(
                     .getOrThrow()
 
                 if (manualFetch && fetchChapters && state.source is LocalSource && update.hasUnremovedLocalChapters) {
-                    val result = localLibraryChapterRefreshService.refresh(
+                    val forcedUrls = setOf(state.manga.url)
+                    val incrementalResult = localLibraryChapterRefreshService.refresh(
                         local = state.source,
-                        quiet = false,
-                        forceObserveMangaUrls = setOf(state.manga.url),
+                        quiet = true,
+                        forceObserveMangaUrls = forcedUrls,
                     )
+                    val result = if (incrementalResult == LocalChapterRefreshResult.PARTIAL) {
+                        localLibraryChapterRefreshService.refresh(
+                            local = state.source,
+                            quiet = false,
+                            forceObserveMangaUrls = forcedUrls,
+                        )
+                    } else {
+                        incrementalResult
+                    }
                     val refreshNotice = when (result) {
                         LocalChapterRefreshResult.STORAGE_UNAVAILABLE ->
                             MR.strings.local_source_refresh_unavailable
