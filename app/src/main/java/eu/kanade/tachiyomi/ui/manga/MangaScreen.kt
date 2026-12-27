@@ -394,6 +394,8 @@ class MangaScreen(
 
         if (showChapterTitleTranslationDialog) {
             ChapterTitleTranslationDialog(
+                displayMode = successState.manga.displayMode,
+                onDisplayModeChanged = viewModel::setDisplayMode,
                 onDismissRequest = { showChapterTitleTranslationDialog = false },
                 onExportCurrentManga = { format, onlyUntranslated ->
                     showChapterTitleTranslationDialog = false
