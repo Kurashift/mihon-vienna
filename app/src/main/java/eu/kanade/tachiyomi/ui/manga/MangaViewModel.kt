@@ -37,8 +37,10 @@ import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.data.local.LocalChapterRefreshResult
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
 import eu.kanade.tachiyomi.data.local.LocalFolderOrganizationService
+import eu.kanade.tachiyomi.data.local.LocalLibraryChapterRefreshService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.LocalFolder
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
@@ -179,6 +181,7 @@ class MangaViewModel(
     private val localRandomScope: LocalRandomScope = Injekt.get(),
     private val filterChaptersForDownload: FilterChaptersForDownload = Injekt.get(),
     private val updateMangaFromRemote: UpdateMangaFromRemote = Injekt.get(),
+    private val localLibraryChapterRefreshService: LocalLibraryChapterRefreshService = Injekt.get(),
     private val deletionService: LocalEntryDeletionService = Injekt.get(),
     private val miennaLanApiClient: MiennaLanApiClient? = runCatching {
         Injekt.get<MiennaLanApiClient>()
@@ -566,6 +569,31 @@ class MangaViewModel(
                     manualFetch = manualFetch,
                 )
                     .getOrThrow()
+
+                if (manualFetch && fetchChapters && state.source is LocalSource && update.hasUnremovedLocalChapters) {
+                    val result = localLibraryChapterRefreshService.refresh(
+                        local = state.source,
+                        quiet = false,
+                        forceObserveMangaUrls = setOf(state.manga.url),
+                    )
+                    val refreshNotice = when (result) {
+                        LocalChapterRefreshResult.STORAGE_UNAVAILABLE ->
+                            MR.strings.local_source_refresh_unavailable
+                        LocalChapterRefreshResult.PARTIAL,
+                        LocalChapterRefreshResult.BUSY,
+                        -> MR.strings.local_source_refresh_partial
+                        LocalChapterRefreshResult.UPDATED,
+                        LocalChapterRefreshResult.NO_CHANGES,
+                        -> null
+                    }
+                    if (refreshNotice != null) {
+                        viewModelScope.launch {
+                            snackbarHostState.showSnackbarReplacing(
+                                message = context.stringResource(refreshNotice),
+                            )
+                        }
+                    }
+                }
 
                 if (manualFetch) {
                     downloadNewChapters(update.newChapters)

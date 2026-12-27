@@ -826,6 +826,9 @@ class LocalSource(
                     if (isSingleChapterEntryName(it)) {
                         observation.state.chapterFileNames.orEmpty().isNotEmpty() ||
                             observation.snapshot.isConfirmedEmpty
+                    } else if (it.contains('/')) {
+                        fileSystem.resolveRelativeEntryState(directory, it) ==
+                            LocalSourceDirectoryEntryState.MISSING
                     } else {
                         lookup(it) == LocalSourceDirectoryEntryState.MISSING
                     }
@@ -1847,6 +1850,7 @@ class LocalSource(
     suspend fun scanChapterChanges(
         lastSuccessfulBaseDirectoryLastModified: Long = -1L,
         reuseUnchangedFolders: Boolean = false,
+        forceObserveMangaUrls: Set<String> = emptySet(),
     ): LocalChapterSyncScan = withIOContext {
         ensureBaseDirectoryIdentity(preferCached = true)
         val revision = listingRevision.value
@@ -1928,10 +1932,11 @@ class LocalSource(
                         val previous = previousStates[name]
                         val cached = cachedStates[name]
                         val pending = name in savedIndex?.pending.orEmpty()
-                        val canReuse = reuseUnchangedFolders && !pending &&
+                        val forced = name in forceObserveMangaUrls
+                        val canReuse = !forced && reuseUnchangedFolders && !pending &&
                             previous?.chapterFileNames != null && previous.directoryLastModified == modified &&
                             (previous.chapterFileNames.isEmpty() || name in listingIndex?.entries.orEmpty())
-                        if (reuseUnchangedFolders &&
+                        if (!forced && reuseUnchangedFolders &&
                             (modified <= 0L || (previous == null && name in knownDirectoryNames))
                         ) {
                             return@withPermit name to null
@@ -1943,13 +1948,13 @@ class LocalSource(
                             modified = modified,
                             knownNames = previousChapterFileNames[name].orEmpty(),
                             previouslyPopulated = (listingIndex?.entries?.get(name)?.chapterCount ?: 0) > 0,
-                            fresh = reuseUnchangedFolders,
+                            fresh = forced || reuseUnchangedFolders,
                             lastKnownSinglePages = previous?.singleChapterPageNames.orEmpty(),
                         ) ?: return@withPermit name to null
                         val state = observation.state
                         val baseline = previous?.fingerprint ?: legacy?.fingerprint ?: cached?.fingerprint
                         val listingEntry = listingIndex?.entries?.get(name)
-                        val changed = pending || baseline != state.fingerprint ||
+                        val changed = forced || pending || baseline != state.fingerprint ||
                             listingEntry?.chapterCount != state.chapterFileNames.orEmpty().size ||
                             (listingEntry != null && !listingEntry.coverLookedUp) ||
                             (!reuseUnchangedFolders && listingEntry != null && listingEntry.coverUri == null)

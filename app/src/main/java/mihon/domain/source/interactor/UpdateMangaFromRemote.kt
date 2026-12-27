@@ -109,6 +109,10 @@ class UpdateMangaFromRemote(
             }
         }
         awaitUpdateFromSource(manga, update.manga, manualFetch)
+        val sourceUrls = update.chapters.mapTo(hashSetOf()) { it.url }
+        val hasUnremovedLocalChapters = source.isLocal() &&
+            localScan == null &&
+            chapters.any { it.url !in sourceUrls }
         val newChapters = syncChaptersWithSource.await(
             rawSourceChapters = update.chapters,
             manga = manga,
@@ -144,7 +148,11 @@ class UpdateMangaFromRemote(
         // succeeded, so report it against the entry we started from instead of failing it.
         val updatedManga = mangaRepository.getMangaByIdOrNull(manga.id) ?: manga
 
-        return RemoteMangaUpdate(manga = updatedManga, newChapters = newChapters)
+        return RemoteMangaUpdate(
+            manga = updatedManga,
+            newChapters = newChapters,
+            hasUnremovedLocalChapters = hasUnremovedLocalChapters,
+        )
     }
 
     private suspend fun awaitUpdateFromSource(

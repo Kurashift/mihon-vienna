@@ -47,6 +47,7 @@ import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.local.LocalChapterTransferService
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
+import eu.kanade.tachiyomi.data.local.LocalLibraryChapterRefreshService
 import eu.kanade.tachiyomi.data.manga.LocalFolderStore
 import eu.kanade.tachiyomi.data.manga.LocalRandomScope
 import eu.kanade.tachiyomi.data.mienna.MiennaLanApiClient
@@ -296,6 +297,18 @@ class AppModule(
         addSingletonFactory { LocalSourceFileSystem(get()) }
         addSingletonFactory { LocalChapterTransferService(app, get(), get(), get()) }
         addSingletonFactory { LocalEntryDeletionService() }
+        addSingletonFactory {
+            LocalLibraryChapterRefreshService(
+                context = app,
+                mangaRepository = get(),
+                chapterRepository = get(),
+                historyRepository = get(),
+                networkToLocalManga = get(),
+                updateMangaFromRemote = get(),
+                deletionService = get(),
+                coverManager = get(),
+            )
+        }
         addSingletonFactory { LocalCoverManager(app, get()) }
         addSingletonFactory { LocalFolderStore(get()) }
         addSingletonFactory {
