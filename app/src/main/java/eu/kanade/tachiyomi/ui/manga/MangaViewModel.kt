@@ -181,7 +181,9 @@ class MangaViewModel(
     private val localRandomScope: LocalRandomScope = Injekt.get(),
     private val filterChaptersForDownload: FilterChaptersForDownload = Injekt.get(),
     private val updateMangaFromRemote: UpdateMangaFromRemote = Injekt.get(),
-    private val localLibraryChapterRefreshService: LocalLibraryChapterRefreshService = Injekt.get(),
+    private val localLibraryChapterRefreshService: LocalLibraryChapterRefreshService? = runCatching {
+        Injekt.get<LocalLibraryChapterRefreshService>()
+    }.getOrNull(),
     private val deletionService: LocalEntryDeletionService = Injekt.get(),
     private val miennaLanApiClient: MiennaLanApiClient? = runCatching {
         Injekt.get<MiennaLanApiClient>()
@@ -571,36 +573,39 @@ class MangaViewModel(
                     .getOrThrow()
 
                 if (manualFetch && fetchChapters && state.source is LocalSource && update.hasUnremovedLocalChapters) {
-                    val forcedUrls = setOf(state.manga.url)
-                    val incrementalResult = localLibraryChapterRefreshService.refresh(
-                        local = state.source,
-                        quiet = true,
-                        forceObserveMangaUrls = forcedUrls,
-                    )
-                    val result = if (incrementalResult == LocalChapterRefreshResult.PARTIAL) {
-                        localLibraryChapterRefreshService.refresh(
+                    val refreshService = localLibraryChapterRefreshService
+                    if (refreshService != null) {
+                        val forcedUrls = setOf(state.manga.url)
+                        val incrementalResult = refreshService.refresh(
                             local = state.source,
-                            quiet = false,
+                            quiet = true,
                             forceObserveMangaUrls = forcedUrls,
                         )
-                    } else {
-                        incrementalResult
-                    }
-                    val refreshNotice = when (result) {
-                        LocalChapterRefreshResult.STORAGE_UNAVAILABLE ->
-                            MR.strings.local_source_refresh_unavailable
-                        LocalChapterRefreshResult.PARTIAL,
-                        LocalChapterRefreshResult.BUSY,
-                        -> MR.strings.local_source_refresh_partial
-                        LocalChapterRefreshResult.UPDATED,
-                        LocalChapterRefreshResult.NO_CHANGES,
-                        -> null
-                    }
-                    if (refreshNotice != null) {
-                        viewModelScope.launch {
-                            snackbarHostState.showSnackbarReplacing(
-                                message = context.stringResource(refreshNotice),
+                        val result = if (incrementalResult == LocalChapterRefreshResult.PARTIAL) {
+                            refreshService.refresh(
+                                local = state.source,
+                                quiet = false,
+                                forceObserveMangaUrls = forcedUrls,
                             )
+                        } else {
+                            incrementalResult
+                        }
+                        val refreshNotice = when (result) {
+                            LocalChapterRefreshResult.STORAGE_UNAVAILABLE ->
+                                MR.strings.local_source_refresh_unavailable
+                            LocalChapterRefreshResult.PARTIAL,
+                            LocalChapterRefreshResult.BUSY,
+                            -> MR.strings.local_source_refresh_partial
+                            LocalChapterRefreshResult.UPDATED,
+                            LocalChapterRefreshResult.NO_CHANGES,
+                            -> null
+                        }
+                        if (refreshNotice != null) {
+                            viewModelScope.launch {
+                                snackbarHostState.showSnackbarReplacing(
+                                    message = context.stringResource(refreshNotice),
+                                )
+                            }
                         }
                     }
                 }
