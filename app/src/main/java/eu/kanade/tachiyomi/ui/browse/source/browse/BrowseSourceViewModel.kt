@@ -28,10 +28,10 @@ import eu.kanade.domain.track.interactor.AddTracks
 import eu.kanade.presentation.category.components.writableCategoryIds
 import eu.kanade.tachiyomi.data.backup.create.PreClearBackup
 import eu.kanade.tachiyomi.data.cache.CoverCache
-import eu.kanade.tachiyomi.data.local.LocalChapterTransferJob
 import eu.kanade.tachiyomi.data.local.LocalDeletionReport
 import eu.kanade.tachiyomi.data.local.LocalDeletionUnit
 import eu.kanade.tachiyomi.data.local.LocalEntryDeletionService
+import eu.kanade.tachiyomi.data.local.LocalLibraryChapterRefreshService
 import eu.kanade.tachiyomi.data.manga.GoodDoujinStore
 import eu.kanade.tachiyomi.data.manga.MangaCoverUpdateStore
 import eu.kanade.tachiyomi.data.manga.MangaMark
@@ -129,6 +129,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
+import eu.kanade.tachiyomi.data.local.LocalChapterRefreshResult as ChapterRefreshResult
 import eu.kanade.tachiyomi.source.model.Filter as SourceModelFilter
 
 class BrowseSourceViewModel(
@@ -158,6 +159,7 @@ class BrowseSourceViewModel(
     getIncognitoState: GetIncognitoState = Injekt.get(),
     private val preferenceStore: PreferenceStore = Injekt.get(),
     private val updateMangaFromRemote: UpdateMangaFromRemote = Injekt.get(),
+    private val localLibraryChapterRefreshService: LocalLibraryChapterRefreshService = Injekt.get(),
     private val randomSelectionCooldown: RandomSelectionCooldown = Injekt.get(),
     val mangaCoverUpdateStore: MangaCoverUpdateStore = Injekt.get(),
     private val undoPill: UndoPillService = Injekt.get(),
@@ -171,7 +173,6 @@ class BrowseSourceViewModel(
 
     companion object {
         private const val CLEAR_HISTORY_BATCH_SIZE = 500
-        private const val LOCAL_REFRESH_CONCURRENCY = 6
 
         /**
          * The load states of a list that is already complete: nothing is loading, and there is
@@ -532,14 +533,6 @@ class BrowseSourceViewModel(
                 availableDates = listControls.value.availableDates,
             ),
         )
-
-    enum class ChapterRefreshResult {
-        UPDATED,
-        NO_CHANGES,
-        PARTIAL,
-        STORAGE_UNAVAILABLE,
-        BUSY,
-    }
 
     private val manualRefreshRequested = MutableStateFlow(false)
     val isRefreshingChapters: StateFlow<Boolean> = manualRefreshRequested
@@ -2548,205 +2541,13 @@ class BrowseSourceViewModel(
         }
     }
 
-    private suspend fun runChapterRefresh(local: LocalSource, quiet: Boolean): ChapterRefreshResult = withIOContext {
-        try {
-            if (deletionService.progress.value != null || LocalChapterTransferJob.isRunning(context)) {
-                return@withIOContext ChapterRefreshResult.BUSY
-            }
-            val scan = local.scanChapterChanges(
-                lastSuccessfulBaseDirectoryLastModified = 0L,
-                reuseUnchangedFolders = quiet,
-            )
-            if (!scan.isRootReadable) return@withIOContext ChapterRefreshResult.STORAGE_UNAVAILABLE
-            if (!scan.isReliable) return@withIOContext ChapterRefreshResult.PARTIAL
-            if (!local.isCurrentChapterScan(scan) || deletionService.progress.value != null ||
-                LocalChapterTransferJob.isRunning(context)
-            ) {
-                return@withIOContext ChapterRefreshResult.PARTIAL
-            }
-            val complete = scan.unavailableMangaUrls.isEmpty()
-            if (complete && (scan.changedMangaUrls.isNotEmpty() || scan.removedMangaUrls.isNotEmpty())) {
-                relocateMovedLocalChapters(scan)
-            }
-            val unconfirmedNames = if (complete) {
-                emptySet()
-            } else {
-                pendingLocalMoveNames(
-                    scan.previousChapterFileNamesByMangaUrl,
-                    scan.chapterFileNamesByMangaUrl,
-                )
-            }
-            val candidates = scan.changedMangaUrls.filter { url ->
-                // A missing chapter may have moved into one of the unreadable works.
-                complete || canRefreshLocalWorkDuringPartialScan(
-                    previous = scan.previousChapterFileNamesByMangaUrl[url].orEmpty(),
-                    current = scan.chapterFileNamesByMangaUrl[url].orEmpty(),
-                    unconfirmedNames = unconfirmedNames,
-                )
-            }
-            val semaphore = Semaphore(LOCAL_REFRESH_CONCURRENCY)
-            val successful = coroutineScope {
-                candidates.map { url ->
-                    async {
-                        semaphore.withPermit {
-                            val manga = mangaRepository.getMangaByUrlAndSourceId(url, sourceId)
-                            if (manga == null || updateMangaFromRemote(
-                                    source = local,
-                                    manga = manga,
-                                    fetchChapters = true,
-                                    localScan = scan,
-                                ).isSuccess
-                            ) {
-                                url
-                            } else {
-                                null
-                            }
-                        }
-                    }
-                }.awaitAll().filterNotNull().toSet()
-            }
-            val removed = if (complete) scan.removedMangaUrls else emptySet()
-            if (deletionService.progress.value != null || LocalChapterTransferJob.isRunning(context)) {
-                return@withIOContext ChapterRefreshResult.PARTIAL
-            }
-            val commit = local.commitChapterRefresh(scan, successful, removed)
-                ?: return@withIOContext ChapterRefreshResult.PARTIAL
-            if (commit.changed) {
-                refreshVisibleSnapshots()
-                invalidatePagingSources()
-            }
-            when {
-                !commit.indexSaved || !complete || successful.size != scan.changedMangaUrls.size ->
-                    ChapterRefreshResult.PARTIAL
-                commit.changed -> ChapterRefreshResult.UPDATED
-                else -> ChapterRefreshResult.NO_CHANGES
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logcat(LogPriority.ERROR, e) { "Local library refresh failed" }
-            ChapterRefreshResult.PARTIAL
+    private suspend fun runChapterRefresh(local: LocalSource, quiet: Boolean): ChapterRefreshResult {
+        val result = localLibraryChapterRefreshService.refresh(local = local, quiet = quiet)
+        if (result == ChapterRefreshResult.UPDATED) {
+            refreshVisibleSnapshots()
+            invalidatePagingSources()
         }
-    }
-
-    private suspend fun relocateMovedLocalChapters(scan: tachiyomi.source.local.LocalChapterSyncScan) {
-        val mangaUrlById = mangaRepository.getMangaIdsBySourceId(sourceId)
-            .entries.associate { (url, id) -> id to url }
-        if (mangaUrlById.isEmpty()) return
-        val mangaByUrl = mutableMapOf<String, Manga>()
-        val allStoredChapters = chapterRepository
-            .getChaptersByMangaIds(mangaUrlById.keys.toList())
-        val coverManager = Injekt.get<LocalChapterCoverManager>()
-        val historyByMangaId = mutableMapOf<Long, Map<Long, java.util.Date?>>()
-        suspend fun readAt(mangaId: Long, chapterId: Long): java.util.Date? {
-            val histories = historyByMangaId[mangaId] ?: historyRepository
-                .getHistoryByMangaId(mangaId)
-                .associate { it.chapterId to it.readAt }
-                .also { historyByMangaId[mangaId] = it }
-            return histories[chapterId]
-        }
-
-        val duplicateGroups = findExactLocalChapterDuplicateGroups(allStoredChapters)
-        duplicateGroups.forEach { duplicates ->
-            val keeper = duplicates.minBy(Chapter::id)
-            val preferredProgressId = duplicates
-                .mapNotNull { chapter -> readAt(chapter.mangaId, chapter.id)?.let { it to chapter.id } }
-                .maxByOrNull { it.first }
-                ?.second
-            val merged = mergeExactLocalChapterDuplicates(duplicates, preferredProgressId)
-            // 漫画可能已被删除（比如本地文件刚被清理掉），拿不到就跳过这组，
-            // 否则 awaitAsOne 会抛 "ResultSet returned null"。
-            val mangaTitle = runCatching { mangaRepository.getMangaById(keeper.mangaId) }
-                .getOrNull()?.title ?: return@forEach
-            duplicates.filterNot { it.id == keeper.id }.forEach { duplicate ->
-                coverManager.copyCustomCover(keeper.id, duplicate.id)
-                chapterRepository.mergeRelocatedChapter(merged, duplicate.id)
-                coverManager.deleteCustomCover(duplicate.id)
-            }
-        }
-
-        if (scan.chapterFileNamesByMangaUrl.isEmpty()) return
-        val duplicateIds = duplicateGroups.flatMap { group ->
-            val keeperId = group.minOf(Chapter::id)
-            group.map(Chapter::id).filterNot { it == keeperId }
-        }.toHashSet()
-        val storedChapters = allStoredChapters
-            .filterNot { it.id in duplicateIds }
-            .mapNotNull { chapter ->
-                val mangaUrl = mangaUrlById[chapter.mangaId] ?: return@mapNotNull null
-                StoredLocalChapter(
-                    chapterId = chapter.id,
-                    mangaId = chapter.mangaId,
-                    mangaUrl = mangaUrl,
-                    fileName = chapter.url.substringAfter('/', chapter.url),
-                )
-            }
-        val candidates = (
-            detectLocalChapterMoves(
-                storedChapters = storedChapters,
-                previousFileNamesByMangaUrl = scan.previousChapterFileNamesByMangaUrl,
-                currentFileNamesByMangaUrl = scan.chapterFileNamesByMangaUrl,
-            ) + detectStaleLocalChapterMoves(
-                storedChapters = storedChapters,
-                currentFileNamesByMangaUrl = scan.chapterFileNamesByMangaUrl,
-            )
-            ).distinctBy(LocalChapterMoveCandidate::chapterId)
-        if (candidates.isEmpty()) return
-
-        candidates.forEach { candidate ->
-            val targetManga = mangaByUrl[candidate.newMangaUrl] ?: (
-                mangaRepository.getMangaByUrlAndSourceId(candidate.newMangaUrl, sourceId)
-                    ?: networkToLocalManga(
-                        Manga.create().copy(
-                            source = sourceId,
-                            url = candidate.newMangaUrl,
-                            title = candidate.newMangaUrl,
-                        ),
-                    )
-                ).also { mangaByUrl[candidate.newMangaUrl] = it }
-            val oldChapterUrl = "${candidate.oldMangaUrl}/${candidate.fileName}"
-            val newChapterUrl = "${candidate.newMangaUrl}/${candidate.fileName}"
-            val chapter = chapterRepository.getChapterById(candidate.chapterId) ?: return@forEach
-            val duplicate = candidate.duplicateChapterId
-                ?.let { chapterRepository.getChapterById(it) }
-                ?.takeIf { it.mangaId == targetManga.id && it.url == newChapterUrl }
-            if (duplicate != null) {
-                // Keep both files until the database transaction succeeds. A failed merge must
-                // not delete the duplicate chapter's only custom cover.
-                coverManager.copyCustomCover(chapter.id, duplicate.id)
-            }
-            coverManager.migrateLegacyCover(
-                chapterId = candidate.chapterId,
-                oldChapterUrl = oldChapterUrl,
-                newChapterUrl = newChapterUrl,
-            )
-            if (duplicate == null) {
-                chapterRepository.relocateAll(
-                    listOf(
-                        ChapterUpdate(
-                            id = candidate.chapterId,
-                            mangaId = targetManga.id,
-                            url = newChapterUrl,
-                        ),
-                    ),
-                )
-            } else {
-                val oldReadAt = readAt(chapter.mangaId, chapter.id)
-                val duplicateReadAt = readAt(duplicate.mangaId, duplicate.id)
-                chapterRepository.mergeRelocatedChapter(
-                    chapterUpdate = mergeMovedLocalChapter(
-                        chapter = chapter,
-                        duplicate = duplicate,
-                        targetMangaId = targetManga.id,
-                        targetUrl = newChapterUrl,
-                        preferDuplicateProgress = duplicateReadAt != null &&
-                            (oldReadAt == null || duplicateReadAt.after(oldReadAt)),
-                    ),
-                    duplicateChapterId = duplicate.id,
-                )
-                coverManager.deleteCustomCover(duplicate.id)
-            }
-        }
+        return result
     }
 
     /**
